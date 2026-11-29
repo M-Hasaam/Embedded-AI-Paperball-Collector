@@ -33,7 +33,7 @@
       "servos": [
         {
           "i": 0,
-          "angle": 90,
+          "angle": 100,
           "speed": 600
         },
         {
