@@ -2680,6 +2680,7 @@ class Dashboard:
         self.odometer = Odometer()     # the distance along the way from the two wheel counters
         self.hand_stop = ""            # why driving forward by hand was just slowed, stopped or refused
         self.hand_slowed = False       # hand driving is limited to HAND_SLOW_PCT because of an obstacle
+        self.guard_bypassed = False    # the drive pad's button: hand driving ignores the front sensor (never saved)
         self.runner = PathRunner(self.tracker, self._runner_send, lambda: self.dist_cm, RunnerCar(self),
                                  lambda: self.path_settings, self._runner_finished,
                                  self.pose)
@@ -2873,7 +2874,7 @@ class Dashboard:
         drive_card, dr = self._card(right, "Drive  (arrows / WASD)")
         drive_card.grid(row=2, column=0, sticky="ew", pady=(10, 0))
         for c in range(3):
-            dr.columnconfigure(c, weight=1)
+            dr.columnconfigure(c, weight=1, uniform="pad")     # equal, so a button whose text changes moves nothing
         # corner buttons: turn in place by an exact angle with the gyro (to test how accurate it is)
         for label, delta, r, c in (("↶ 90°", 90, 0, 0), ("↷ -90°", -90, 0, 2), ("↶ 180°", 180, 2, 0)):
             self._button(dr, label, lambda dlt=delta: self.turn_by(dlt)).grid(row=r, column=c, padx=3, pady=3, sticky="nsew")
@@ -2887,6 +2888,10 @@ class Dashboard:
                 b.bind("<ButtonPress-1>", lambda e, k=cmd: self._drive_button(k))
                 b.bind("<ButtonRelease-1>", lambda e: self._drive_button_release())
                 b.bind("<Leave>", lambda e: self._drive_button_release())  # only stops if the button was held
+        # the pad's free corner: switch off the obstacle guard of hand driving (it costs no height there)
+        self.guard_button = self._button(dr, "", self._toggle_guard_bypass)
+        self.guard_button.grid(row=2, column=2, padx=3, pady=3, sticky="nsew")
+        self._show_guard_bypass()
         # one speed slider for all wheels (sent as P<percent>)
         self.speed_dragging, self.last_speed_send, self.pending_speed = False, 0.0, None
         # two speed sliders side by side: driving straight (P<percent>) and turning on the spot (Q<percent>)
@@ -3645,6 +3650,7 @@ class Dashboard:
                 self._post(self._send_guard)      # and the overload guard settings
                 self._post(self._send_wheel_rule)  # and which wheel counter to trust
                 self._post(self._reset_elbow_bypass)   # and the elbow limit is on (a bypass never survives a reconnect)
+                self._post(self._reset_guard_bypass)   # and so is the distance guard of hand driving
                 self._post(lambda s=time.monotonic() - started: self.car_text.set(f"Connected to AI_Car ({s:.1f} s)"))
                 while not self.stop_event.is_set() and client.is_connected:
                     await asyncio.sleep(0.1)
@@ -3708,6 +3714,8 @@ class Dashboard:
     def _distance_ahead(self, now):
         """The front sensor's reading if hand driving is guarded and the reading is fresh, else None."""
         s = getattr(self, "path_settings", None)
+        if getattr(self, "guard_bypassed", False):
+            return None
         if s is None or s.manual_guard != "on" or self.dist_cm is None or self.dist_stamp is None:
             return None
         return self.dist_cm if now - self.dist_stamp <= HAND_FRESH_S else None
@@ -3727,6 +3735,28 @@ class Dashboard:
         if self.hand_slowed:
             self.hand_slowed = False
             self._send(f"P{self.car_speed_pct()}")
+
+    def _toggle_guard_bypass(self):
+        """The drive pad's 'Bypass distance guard' button: hand driving ignores the front sensor until it is pressed again.
+        A slow-down or a creep the guard has under way ends at once. Paths still stop for obstacles."""
+        self.guard_bypassed = not self.guard_bypassed
+        if self.guard_bypassed:
+            Dashboard._hand_full_speed(self)
+            if self.runner.active and self.runner.label == "Approach":
+                self.runner.abort("distance guard bypassed")
+            self.hand_stop = ""
+        self.runner._log(time.monotonic(), f"HAND guard {'bypassed' if self.guard_bypassed else 'back on'}")
+        self._show_guard_bypass()
+
+    def _reset_guard_bypass(self):
+        """After every (re)connect the guard is on again, like the elbow limit."""
+        if self.guard_bypassed:
+            Dashboard._toggle_guard_bypass(self)
+
+    def _show_guard_bypass(self):
+        off = self.guard_bypassed
+        self.guard_button.configure(text="Distance guard OFF" if off else "Bypass distance guard",
+                                    bg=WARN if off else CARD_HI, fg=BG if off else TEXT)
 
     def _obstacle_guard(self, now):
         """While the car is driven forward by hand: slow it down as an obstacle comes near, then brake and let the car creep up

@@ -335,6 +335,78 @@ class HandApproachTest(unittest.TestCase):
         self.assertFalse(self.app.runner.active)
 
 
+class GuardBypassTest(unittest.TestCase):
+    """The 'Bypass distance guard' button in the drive pad: hand driving ignores the front sensor until it is pressed again."""
+
+    def make(self, wall):
+        HandApproachTest.make(self, wall)
+        self.sent, car = [], self.car
+
+        def write(command):
+            self.sent.append(command)
+            car.write(command)
+
+        self.app._write = write
+        self.shown = []
+        self.app.guard_bypassed = False
+        self.app._show_guard_bypass = lambda: self.shown.append(self.app.guard_bypassed)
+
+    run_for = HandApproachTest.run_for
+
+    def toggle(self):
+        dashboard.Dashboard._toggle_guard_bypass(self.app)
+
+    def test_bypassed_forward_is_just_forward_even_at_the_obstacle(self):
+        self.make(6.0)
+        self.toggle()
+        self.app._send("U")
+        self.run_for(0.1)
+        self.assertEqual(self.sent, ["U"])                            # no slowing, no braking, no creeping
+        self.assertFalse(self.app.runner.active)
+        self.assertEqual(self.shown, [True])
+
+    def test_pressing_it_again_brings_the_guard_back(self):
+        self.make(6.0)
+        self.toggle()
+        self.toggle()
+        self.app._send("U")
+        self.assertTrue(self.app.runner.active)
+        self.assertNotIn("U", self.sent)
+        self.assertEqual(self.shown, [True, False])
+
+    def test_it_gives_the_full_speed_back_at_once(self):
+        self.make(50.0)
+        self.app._send("U")
+        self.assertTrue(self.app.hand_slowed)
+        self.sent.clear()
+        self.toggle()
+        self.assertEqual(self.sent, ["P100"])
+        self.assertFalse(self.app.hand_slowed)
+        self.assertEqual(self.app.hand_stop, "")
+
+    def test_it_ends_a_creep_the_guard_is_doing(self):
+        self.make(16.0)
+        self.app._send("U")
+        self.assertTrue(self.app.runner.active)
+        self.toggle()
+        self.assertFalse(self.app.runner.active)
+        self.run_for(3.0)
+        self.assertEqual(self.car.drives, [])
+
+    def test_a_path_that_is_running_keeps_running(self):
+        self.make(150.0)
+        self.app.runner.start([["goto", 0.0, 40.0]], "Run path", 0.0, path=True)
+        self.toggle()
+        self.assertTrue(self.app.runner.active)
+
+    def test_a_reconnect_turns_the_guard_back_on(self):
+        self.make(150.0)
+        self.toggle()
+        dashboard.Dashboard._reset_guard_bypass(self.app)
+        self.assertFalse(self.app.guard_bypassed)
+        self.assertEqual(self.shown, [True, False])
+
+
 class AutomationUndisturbedTest(unittest.TestCase):
     """While Collect or Moves pick up and release, the arm or the ball sits in front of the sensor. The obstacle guard is for
     driving by hand only: it must leave their arm moves, drives and turns exactly as they are."""
