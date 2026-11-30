@@ -8,6 +8,7 @@
 #include <math.h>
 #include "gyro_still.h" // decides from the readings whether the car really stands still (for the gyro's zero point)
 #include "drive_wheels.h" // how far a straight drive has gone when the two wheel counts differ
+#include "tof_recover.h" // getting the gripper's distance sensor going again after a loose plug
 
 // HC-SR04 ultrasonic sensor pins.
 // The sensor is powered from the S3's 3V3 pin (on the converter's 5V it sent the S3 into a brownout restart loop
@@ -89,6 +90,9 @@ BLECharacteristic* pTofCharacteristic = nullptr;
 VL53L0X tof;
 bool tofOk = false;
 unsigned long lastTofRead = 0, lastTofRetry = 0, lastTofGood = 0;   // lastTofGood: when the sensor last gave a new measurement
+unsigned long lastTofProbe = 0;                                      // when a missing sensor was last asked for
+TofSettle tofSettle;                                                 // a missing sensor must answer steadily before it is set up
+TofBlind tofBlind;                                                   // a sensor that shows nothing for long is started again
 
 bool deviceConnected = false;
 unsigned long lastDistanceRead = 0;
@@ -936,6 +940,33 @@ bool tofClearBus() {
   return digitalRead(TOF_SDA_PIN) == HIGH;
 }
 
+void tofBeginBus() {
+  Wire1.begin(TOF_SDA_PIN, TOF_SCL_PIN);
+  Wire1.setClock(100000);       // 100 kHz: slower than the MPU's 400 kHz on purpose, the wires run along the moving arm
+  Wire1.setTimeOut(5);          // ms a transfer may take (the default 50 ms makes an empty bus very slow)
+}
+
+// Why the sensor did not answer the last time it was asked (said with "not found").
+const char* tofWhy = "check SDA/SCL/power";
+
+// Is something answering at the sensor's address? A data line left held low is freed first. Quiet: it runs several times a
+// second while the sensor is missing.
+bool tofAnswers() {
+  Wire1.end();
+  pinMode(TOF_SDA_PIN, INPUT_PULLUP);
+  pinMode(TOF_SCL_PIN, INPUT_PULLUP);
+  delay(2);
+  if (digitalRead(TOF_SCL_PIN) == LOW) { tofWhy = "SCL is held low: short to GND, or no power on the sensor board?"; return false; }
+  if (digitalRead(TOF_SDA_PIN) == LOW && !tofClearBus()) {
+    tofWhy = "SDA stays low: short to GND, or the sensor is stuck, power-cycle it";
+    return false;
+  }
+  tofWhy = "check SDA/SCL/power";
+  tofBeginBus();
+  Wire1.beginTransmission(0x29);
+  return Wire1.endTransmission() == 0;
+}
+
 // Starts the gripper's VL53L0X on Wire1 and says on the serial port why it failed. A missing sensor just means tofOk stays false
 // and updateTof() tries again. A data line held low is first freed with clock pulses (that stayed "not found" for good before,
 // until the whole board was restarted).
@@ -954,9 +985,7 @@ bool tofInit(bool scan) {
                          : "VL53L0X: SDA is held low and stays low (short to GND, or the sensor is stuck: power-cycle it)");
     if (!freed) return false;
   }
-  Wire1.begin(TOF_SDA_PIN, TOF_SCL_PIN);
-  Wire1.setClock(100000);       // 100 kHz: slower than the MPU's 400 kHz on purpose, the wires run along the moving arm
-  Wire1.setTimeOut(5);          // ms a transfer may take (the default 50 ms makes an empty bus very slow)
+  tofBeginBus();
   tof.setBus(&Wire1);
   tof.setTimeout(100);
   Wire1.beginTransmission(0x29);
@@ -980,25 +1009,48 @@ bool tofInit(bool scan) {
   for (int i = 0; i < 10 && tof.readReg(0xC0) == 0x00; i++) delay(2);
   delay(2);
   if (!tof.init()) { Serial.println("VL53L0X: it answers but its start-up (init) failed"); return false; }
+  // The library does not check that what it wrote arrived, so a few settings are read back (a plug that makes poor contact).
+  if (!tofSettingsArrived(tof.readReg(0x01), tof.readReg(0x0A), tof.getSignalRateLimit())) {
+    Serial.println("VL53L0X: its settings did not all arrive (loose plug?), it will be started again");
+    return false;
+  }
   tof.startContinuous(50);
   lastTofGood = millis();
+  tofBlind.started(lastTofGood);
+  return true;
+}
+
+// No servo is on its way to a new angle.
+bool armStill() {
+  for (int i = 0; i < NUM_SERVOS; i++)
+    if (servoAttached[i] && currentAngles[i] != targetAngles[i]) return false;
   return true;
 }
 
 // Reads the gripper sensor about every TOF_INTERVAL_MS and notifies the BLE client: millimetres as text, "-1" = nothing in
-// range, "NA" = sensor not found. While it is missing it is looked for again every TOF_RETRY_MS (wired after boot), but only
-// while the car stands still: a start-up attempt can take a few hundred ms, which must never happen while it drives.
+// range, "NA" = sensor not found. While it is missing (not wired at boot, or a plug came loose) it is asked for every
+// TOF_PROBE_MS and set up once it has answered steadily (see tof_recover.h), and "not found" is said every TOF_RETRY_MS. All
+// of that only while the car stands still: a start-up attempt can take a few hundred ms, which must never happen while it
+// drives. A sensor that shows nothing for long while neither the car nor the arm moves is started again.
+const unsigned long TOF_PROBE_MS = 250;
 const unsigned long TOF_RETRY_MS = 3000;
 void updateTof() {
   unsigned long now = millis();
-  if (turnActive) { lastTofGood = now; return; }       // keep the turn loop fast; a sensor read or init can take a few ms
+  if (turnActive) { lastTofGood = now; tofSettle.reset(); tofBlind.started(now); return; }   // keep the turn loop fast
+  bool idle = !motorState[0] && !motorState[1] && !motorState[2] && !motorState[3] && driveState == 0;
   if (!tofOk) {
-    bool idle = !motorState[0] && !motorState[1] && !motorState[2] && !motorState[3] && driveState == 0;
-    if (idle && now - lastTofRetry >= TOF_RETRY_MS) {
-      lastTofRetry = now;
+    if (!idle) { tofSettle.reset(); return; }
+    if (now - lastTofProbe < TOF_PROBE_MS) return;
+    lastTofProbe = now;
+    if (tofSettle.steady(tofAnswers(), now)) {
+      tofSettle.reset();
       tofOk = tofInit(false);
-      Serial.println(tofOk ? "VL53L0X ready" : "VL53L0X not found (check SDA/SCL/power)");
-      if (!tofOk && deviceConnected && pTofCharacteristic) {
+      if (tofOk) { Serial.println("VL53L0X ready"); return; }
+    }
+    if (!tofSettle.answering && now - lastTofRetry >= TOF_RETRY_MS) {
+      lastTofRetry = now;
+      Serial.printf("VL53L0X not found (%s)\n", tofWhy);
+      if (deviceConnected && pTofCharacteristic) {
         pTofCharacteristic->setValue((uint8_t*)"NA", 2);
         pTofCharacteristic->notify();
       }
@@ -1012,7 +1064,8 @@ void updateTof() {
     if (now - lastTofGood >= TOF_STALL_MS) {
       Serial.println("VL53L0X stopped answering: restarting it");
       tofOk = false;
-      lastTofRetry = now - TOF_RETRY_MS + 500;         // first retry in 0.5 s
+      tofSettle.reset();
+      lastTofRetry = now;
       if (deviceConnected && pTofCharacteristic) {
         pTofCharacteristic->setValue((uint8_t*)"NA", 2);
         pTofCharacteristic->notify();
@@ -1023,7 +1076,13 @@ void updateTof() {
   lastTofRead = now;
   lastTofGood = now;
   uint16_t mm = tof.readRangeContinuousMillimeters();
-  if (tof.timeoutOccurred()) { tofOk = false; lastTofRetry = now - TOF_RETRY_MS + 500; return; }   // answered badly: restart it
+  if (tof.timeoutOccurred()) { tofOk = false; tofSettle.reset(); lastTofRetry = now; return; }   // answered badly: restart it
+  if (tofBlind.restartDue(mm <= TOF_MAX_MM, idle && armStill(), now)) {
+    Serial.println("VL53L0X: nothing in view for a while, starting it again in case it started badly");
+    tofOk = tofInit(false);
+    if (!tofOk) { tofSettle.reset(); lastTofRetry = now - TOF_RETRY_MS; }   // if it no longer answers, say so at once
+    return;
+  }
   char buf[12];
   if (mm > TOF_MAX_MM) snprintf(buf, sizeof(buf), "-1");   // the library returns 65535 on a timeout and ~8190 for "nothing"
   else snprintf(buf, sizeof(buf), "%u", (unsigned)mm);
@@ -1743,7 +1802,7 @@ void setup() {
 
   tofOk = tofInit(true);
   lastTofRetry = millis();
-  Serial.println(tofOk ? "VL53L0X ready" : "VL53L0X not found (it is looked for again every 3 s while the car stands still)");
+  Serial.println(tofOk ? "VL53L0X ready" : "VL53L0X not found (it is looked for again while the car stands still)");
 
   // Servo signals are not started here: each servo starts when it is first commanded (see attachServo).
 
