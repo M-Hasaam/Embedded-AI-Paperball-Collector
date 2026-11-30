@@ -1,6 +1,7 @@
 """The simulated car and its sensors, with the errors the real one has. `SimCar` holds the truth (position, true heading, the clock);
 `CarAPI` is the only thing the brain gets, and it offers just what the real car has: the gyro heading, the ultrasonic distance, the
-camera, the gripper sensor, and commands to turn, drive, pick and drop. There are no encoders and no position.
+camera, the gripper sensor, and commands to turn, drive, pick and drop. A drive reports what the two wheel encoders counted; there
+is no position.
 
 Distances are centimetres, angles degrees counter-clockwise from +x (so a bearing + = to the left, like the real car's turns).
 """
@@ -13,6 +14,7 @@ from sim.world import Ball
 
 SENSOR_OFFSET = 8.0          # the ultrasonic, the camera lens and the gripper are this far ahead of the car's centre
 TICK = 0.1                   # seconds per step while driving
+DRIVE_SPEEDS = (100, 50)     # percent of full power: the only settings where the real encoders count correctly
 CAM_HALF_FOV = 18.0          # 36 degrees across, measured on the real car
 CAM_RANGE = 220.0            # a ball is found out to about this far
 TAG_RANGE = 500.0
@@ -41,9 +43,14 @@ class Noise:
     gyro_bias_dps: float = 0.05        # leftover gyro drift after calibration (magnitude varies a bit, sign is random)
     gyro_jitter: float = 0.02          # random walk, degrees per sqrt(second)
     turn_resid_deg: float = 1.0        # a gyro turn ends this far (sigma) from its target
-    speed_cm_s: float = 30.0           # what the brain believes the car's speed is
-    speed_err: float = 0.08            # the real speed differs by this (sigma, fixed per run)
+    speed_cm_s: float = 30.0           # the usual speed at 100 % power (half of it at 50 %)
+    speed_err: float = 0.08            # the real speed differs by this (sigma, fixed per run): it changes how long a drive takes
     hop_jitter: float = 0.03           # step-to-step variation
+    enc_pulse_cm: float = 0.55         # one encoder pulse (40 a turn, 7 cm wheel): readings are whole pulses
+    enc_scale_sigma: float = 0.015     # each wheel reads long or short by this share (sigma, fixed per run) ...
+    enc_jitter: float = 0.005          # ... and a little differently on every drive
+    enc_right_climb: float = 0.15      # on this share of the drives the right encoder starts counting extra pulses part way
+    enc_stop_sigma_cm: float = 0.8     # the car rolls this far (sigma) off its target after the stop command (half at 50 %)
     veer_deg_per_cm: float = 0.03      # the path bends this much to the left per cm even with the gyro assist
     veer_sigma: float = 0.02
     us_sigma_cm: float = 1.0
@@ -67,7 +74,8 @@ class Noise:
     @classmethod
     def perfect(cls):
         return cls(gyro_bias_dps=0.0, gyro_jitter=0.0, turn_resid_deg=0.0, speed_err=0.0, hop_jitter=0.0, veer_deg_per_cm=0.0,
-                   veer_sigma=0.0, us_sigma_cm=0.0, us_dropout=0.0, thin_hit=1.0, ball_us_hit=1.0, cam_detect=1.0,
+                   veer_sigma=0.0, enc_pulse_cm=0.0, enc_scale_sigma=0.0, enc_jitter=0.0, enc_right_climb=0.0,
+                   enc_stop_sigma_cm=0.0, us_sigma_cm=0.0, us_dropout=0.0, thin_hit=1.0, ball_us_hit=1.0, cam_detect=1.0,
                    cam_far_penalty=0.0, cam_bearing_sigma=0.0, cam_dist_sigma=0.0, cam_false_pos=0.0, tag_detect=1.0,
                    tag_bearing_sigma=0.0, tag_dist_sigma=0.0, pick_success=1.0, jaw_flip=0.0)
 
@@ -87,6 +95,7 @@ class SimCar:
         self.bias = n.gyro_bias_dps * self.rng.uniform(0.5, 1.5) * self.rng.choice((-1, 1))
         self.speed = n.speed_cm_s * (1 + self.rng.gauss(0, n.speed_err))
         self.veer = max(0.0, self.rng.gauss(n.veer_deg_per_cm, n.veer_sigma)) if n.veer_deg_per_cm else 0.0
+        self.enc_scale = (1 + self.rng.gauss(0, n.enc_scale_sigma), 1 + self.rng.gauss(0, n.enc_scale_sigma))    # (left, right)
         self.holding = False
         self.delivered = 0
         self.bumps = 0
@@ -119,35 +128,54 @@ class SimCar:
         self.h = target + self.rng.gauss(0, self.noise.turn_resid_deg) - self.gyro_err
         self.path.append((self.x, self.y, self.t, self.h))
 
-    def drive(self, cm):
-        """Drive forward (cm > 0) or back for the time that distance takes at the speed the car believes it has. Forward drives stop
-        early when the ultrasonic sees something close (the guard). Returns the signed driving time in seconds: the only thing the
-        car knows about how far it went."""
-        n = self.noise
+    def drive(self, cm, speed=100):
+        """Drive forward (cm > 0) or back at 100 or 50 % power, the way the real car's M command does: it counts both encoders and
+        stops when the SLOWER one has counted the distance. Forward drives stop early when the ultrasonic sees something close (the
+        guard). Returns what the encoders counted, (left, right) in signed cm: the only thing the car knows about how far it went."""
+        if speed not in DRIVE_SPEEDS:
+            raise ValueError(f"the encoders only count correctly at {DRIVE_SPEEDS} percent, not {speed}")
+        n, rng = self.noise, self.rng
         sign = 1 if cm >= 0 else -1
-        ticks = int(round(abs(cm) / n.speed_cm_s / TICK))
-        elapsed = 0.0
-        for _ in range(ticks):
+        goal = abs(cm)
+        if goal > 0 and n.enc_stop_sigma_cm:
+            goal = max(0.0, goal + rng.gauss(0, n.enc_stop_sigma_cm * speed / 100.0))        # where the car really comes to rest
+        scale = [k * (1 + rng.gauss(0, n.enc_jitter)) for k in self.enc_scale]
+        climb_from, climb = None, 0.0
+        if goal > 0 and rng.random() < n.enc_right_climb:                   # the right encoder starts counting extra part way
+            climb_from, climb = rng.uniform(0.0, 0.5) * goal, rng.uniform(0.15, 0.6)
+        nominal = n.speed_cm_s * speed / 100.0
+        real = self.speed * speed / 100.0
+        counted = [0.0, 0.0]
+        went = 0.0
+        while goal - min(counted) > 1e-9:
             if sign > 0:
                 us = self._ultrasonic()
                 if us is not None and us < self.GUARD_CM:
                     break
-            step = self.speed * TICK * (1 + self.rng.gauss(0, n.hop_jitter)) * sign
+            step = real * TICK * (1 + rng.gauss(0, n.hop_jitter))
+            extra = climb if climb_from is not None and went >= climb_from else 0.0
+            rates = (scale[0], scale[1] * (1 + extra))
+            step = min(step, max((goal - c) / r for c, r in zip(counted, rates)))        # the last step ends exactly on the target
+            if step <= 1e-9:
+                break
             a = math.radians(self.h)
-            nx, ny = self.x + step * math.cos(a), self.y + step * math.sin(a)
+            nx, ny = self.x + sign * step * math.cos(a), self.y + sign * step * math.sin(a)
             if self.world.blocked(nx, ny, self.RADIUS, self.t) and not self.world.blocked(self.x, self.y, self.RADIUS, self.t):
                 self.bumps += 1                                              # (a car an obstacle was put on top of may drive out)
                 self.events.append(("bump", self.t, self.x, self.y, None))
                 break
             self.x, self.y = nx, ny
-            self.h += self.veer * abs(step)
-            self.driven_cm += abs(step)
+            self.h += self.veer * step
+            went += step
+            counted = [c + step * r for c, r in zip(counted, rates)]
+            self.driven_cm += step
             if self.holding:
-                self.driven_since_pick += abs(step)
-            self._tick(TICK, "drive")
-            elapsed += TICK
+                self.driven_since_pick += step
+            self._tick(step / real if real > 0 else step / nominal, "drive")
             self.path.append((self.x, self.y, self.t, self.h))
-        return sign * elapsed
+        if n.enc_pulse_cm:
+            counted = [int(c / n.enc_pulse_cm + 0.5) * n.enc_pulse_cm for c in counted]
+        return sign * counted[0], sign * counted[1]
 
     # -- sensors --
     def _sensor_xy(self):
@@ -286,8 +314,8 @@ class CarAPI:
     def turn(self, delta_deg):
         return self._car.turn(delta_deg)
 
-    def drive(self, cm):
-        return self._car.drive(cm)
+    def drive(self, cm, speed=100):
+        return self._car.drive(cm, speed)
 
     def ultrasonic(self):
         return self._car.ultrasonic()

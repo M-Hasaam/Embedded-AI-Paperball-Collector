@@ -1,5 +1,6 @@
 """The roaming algorithm. It knows only what the real car knows (CarAPI: gyro heading, ultrasonic, camera, gripper sensor) and keeps its
-own rough guess of where it is: gyro heading plus driving time x believed speed, corrected every time the bin's tag is seen.
+own rough guess of where it is: gyro heading plus the distance the wheel encoders counted. Every time the bin's tag is seen the position
+is corrected, and after a long enough drive the tag also shows how far the gyro's heading has crept, which is taken out.
 
 It also keeps a map (sim/gridmap.py) of what it has measured: the floor it has seen to be free, the cells where something is, and the
 floor the camera has looked at. With it:
@@ -20,7 +21,13 @@ from sim.car import SENSOR_OFFSET, wrap
 from sim.gridmap import GridMap
 from sim.lanes import lane_route
 
-SPEED = 30.0                  # cm/s the brain believes the car drives at (the car's own figure)
+SLOW_UNDER_CM = 30.0          # drives shorter than this are at 50 % power (finer stops), longer ones at 100 %
+ENC_AGREE = 0.06              # the two encoders agree when they are this close (share of the distance) ...
+ENC_SLACK_CM = 1.2            # ... or within a couple of pulses
+HEAD_FIX_FAR_CM = 80.0        # the heading is corrected from the tag only from farther than this (close by, the angle says too little) ...
+HEAD_FIX_EVERY_S = 20.0       # ... this long after the last time the tag was used ...
+HEAD_FIX_MAX_DEG = 25.0       # ... and only when it disagrees by less than this (more means the position guess is wrong, not the heading)
+WALL_ARRIVE_CM = 30.0         # blocked by something this close to a destination counts as having got there
 SCAN_STEPS = 12               # a full scan looks every 30 degrees
 HOP_GO = 80.0                 # the longest hop while following a planned path (an ultrasonic check before each)
 HOP_HOME = 100.0              # the longest hop on the tag's final approach
@@ -42,6 +49,15 @@ MAX_LANE_PASSES = 4           # (the lane search gives up on reaching that after
 FETCH_TRIES = 2               # a ball that is remembered but not there when the car comes back is tried this many times
 SAME_BALL_CM = 45.0           # two sightings closer than this are the same ball
 UNREACHABLE_S = 120.0         # a ball we could not get to is left alone this long
+
+
+def travelled(left, right):
+    """How far the car went (signed cm), from what each encoder counted. Two that agree are averaged. When they do not, one of
+    them has been counting pulses that are not there (the right one does), so the smaller reading is the one to believe."""
+    low, high = sorted((left, right), key=abs)
+    if abs(high - low) <= max(ENC_SLACK_CM, ENC_AGREE * abs(high)):
+        return (left + right) / 2.0
+    return low
 
 
 @dataclass
@@ -78,6 +94,8 @@ class Brain:
         self.coverage_log = []                                      # (time, how much floor has been looked at, 0..1)
         self.map.unknown_cost = 1.5 if strategy == "map" else 3.0           # the map search likes straight lines across unexplored floor; the
                                                                     # lane search, which follows the walls, does better preferring floor it has seen
+        self.heading_fix = 0.0                      # what to add to the gyro's reading (learned from the bin's tag)
+        self._tag_time = 0.0                        # when the tag was last used
         self.carrying = False
         self.est_trail = [(self.x, self.y)]
         self.est_log = [(0.0, self.x, self.y)]          # the same with the time: for the 'where the car thinks it is' ghost
@@ -97,8 +115,11 @@ class Brain:
     def _over(self):
         return self.car.time() >= self.deadline
 
+    def _heading(self):
+        return wrap(self.car.heading() + self.heading_fix)
+
     def _face(self, heading, tol=1.0):
-        delta = wrap(heading - self.car.heading())
+        delta = wrap(heading - self._heading())
         if abs(delta) > tol:
             self.car.turn(delta)
 
@@ -107,7 +128,7 @@ class Brain:
         vals = [self.car.ultrasonic() for _ in range(3)]
         seen = [v for v in vals if v is not None]
         r = min(seen) if seen else None
-        h = self.car.heading()
+        h = self._heading()
         self.map.ray(self.x, self.y, h, None if r is None else r + SENSOR_OFFSET, now=self.car.time())
         self.map.record_blocked(self.car.time())
         self.map.clear_blocked_near(0.0, 0.0, BIN_RADIUS + 25.0)    # the bin is where we are going, not something in the way
@@ -117,7 +138,7 @@ class Brain:
     def _look(self):
         """One camera picture: the map notes the floor it covered, and the bin's tag (if in it) corrects the position guess."""
         look = self.car.look()
-        h = self.car.heading()
+        h = self._heading()
         if look.tag is not None:
             self._fix(look.tag)
         limit = US_RANGE
@@ -128,9 +149,17 @@ class Brain:
         return look
 
     def _fix(self, tag):
-        """The bin's tag gives the bearing and distance of the bin: that places the car, which cancels the drift."""
+        """The bin's tag gives the bearing and distance of the bin: that places the car, which cancels the drift. After a long drive it
+        also tells the heading's creep: the encoders say where the car is, so the tag should be at a known angle."""
         bearing, dist = tag
-        psi = math.radians(self.car.heading() + bearing)
+        now = self.car.time()
+        if math.hypot(self.x, self.y) > HEAD_FIX_FAR_CM and now - self._tag_time > HEAD_FIX_EVERY_S:
+            expected = wrap(math.degrees(math.atan2(-self.y, -self.x)) - self._heading())
+            off = wrap(bearing - expected)
+            if abs(off) < HEAD_FIX_MAX_DEG:
+                self.heading_fix = wrap(self.heading_fix - off)
+        self._tag_time = now
+        psi = math.radians(self._heading() + bearing)
         d = dist + SENSOR_OFFSET
         nx, ny = -d * math.cos(psi), -d * math.sin(psi)
         self.x, self.y = 0.7 * nx + 0.3 * self.x, 0.7 * ny + 0.3 * self.y
@@ -138,12 +167,11 @@ class Brain:
         self.est_log.append((self.car.time(), self.x, self.y))
 
     def _move(self, cm):
-        """Drive and update the position guess from the driving time (not the commanded distance: a hop can stop early)."""
-        h0 = self.car.heading()
-        elapsed = self.car.drive(cm)
-        h1 = self.car.heading()
+        """Drive and update the position guess from the encoders (not the commanded distance: a hop can stop early)."""
+        h0 = self._heading()
+        d = travelled(*self.car.drive(cm, 50 if abs(cm) < SLOW_UNDER_CM else 100))
+        h1 = self._heading()
         mid = math.radians(h0 + wrap(h1 - h0) / 2.0)
-        d = elapsed * SPEED
         self.x += d * math.cos(mid)
         self.y += d * math.sin(mid)
         self.est_trail.append((self.x, self.y))
@@ -157,7 +185,7 @@ class Brain:
         if recover and cm > 0 and d < 0.4 * cm:
             r = self._range()                                       # the guard stopped us: the reading marks what is there
             if r is None or r > 30.0:                               # nothing seen, yet we stopped: we touched something the sensor misses
-                a = math.radians(self.car.heading())
+                a = math.radians(self._heading())
                 bx, by = self.x + 12.0 * math.cos(a), self.y + 12.0 * math.sin(a)
                 if math.hypot(bx, by) > BIN_RADIUS + 25.0:
                     self.map.block(bx, by, now=self.car.time())
@@ -190,7 +218,7 @@ class Brain:
         if around is not None:
             self._face(wrap(around - span / 2.0))
         for i in range(n):
-            h = self.car.heading()
+            h = self._heading()
             self._range()
             look = self._look()
             if look.tag is not None:
@@ -228,6 +256,8 @@ class Brain:
             free = r if r is not None else US_RANGE
             hop = min(seg, hop_max, free - 20.0)
             if hop < 8.0:
+                if math.hypot(goal[0] - self.x, goal[1] - self.y) <= stop_within + WALL_ARRIVE_CM:
+                    return "arrived"                 # the destination is by a wall or a thing: this is as close as it gets
                 # the path leads straight into something (a wall shows on the map as a few dots, so the planner thinks there is a gap):
                 # slide along it to the free side, then plan again from there
                 stuck += 1
@@ -246,7 +276,7 @@ class Brain:
     def _sidestep(self, toward):
         """Something is right ahead: turn 90 degrees to the side that is nearer the way we want to go (the other if that is blocked)
         and slide along it for a bit. `toward` is the (dx, dy) we were heading in."""
-        h = self.car.heading()
+        h = self._heading()
         want = math.degrees(math.atan2(toward[1], toward[0]))
         first = 90.0 if wrap(want - h) >= 0 else -90.0              # the side the goal lies on
         for off in (first, -first):
@@ -378,7 +408,7 @@ class Brain:
                 if self.car.in_jaws():
                     self.carrying = True
                     self.picks += 1
-                    self._forget_near(*self._ball_xy(self.car.heading(), PICK_AIM))      # the one in the gripper is no longer waiting
+                    self._forget_near(*self._ball_xy(self._heading(), PICK_AIM))      # the one in the gripper is no longer waiting
                     self._note("collect: picked")
                     return True
                 tries += 1
@@ -415,7 +445,7 @@ class Brain:
     def _spot_ball(self):
         """Take a picture of what is ahead; True (and `spotted` set) if a ball is in it that lies inside the arena and that we have not given
         up on. (A ball seen outside the arena is a phantom: the camera sometimes sees one that is not there.)"""
-        h = self.car.heading()
+        h = self._heading()
         seen = []
         for b, d in self._look().balls:
             if self._inside(self._ball_xy(wrap(h + b), d)) and not self._is_unreachable(self._ball_xy(wrap(h + b), d)):
@@ -439,7 +469,7 @@ class Brain:
                 return False
             look = self._look()
             for b, d in look.balls:                                 # a ball seen on the way home: come back for it (once it has been seen twice)
-                self._remember(wrap(self.car.heading() + b), d, trusted=False)
+                self._remember(wrap(self._heading() + b), d, trusted=False)
             if look.tag is not None:
                 bearing, dist = look.tag
                 if dist <= DROP_AT and abs(bearing) <= 10:
@@ -457,7 +487,7 @@ class Brain:
                 hop = min(HOP_HOME, max(6.0, dist - 28.0))
                 if dist < 120.0:
                     self.map.clear_blocked_near(0.0, 0.0, 110.0)    # the tag places us exactly: obstacles remembered here are ghosts
-                a = math.radians(self.car.heading())
+                a = math.radians(self._heading())
                 ahead = (self.x + hop * math.cos(a), self.y + hop * math.sin(a))
                 if self.map.line_free((self.x, self.y), ahead) and self._clear_ahead(hop, bin_centre=dist + SENSOR_OFFSET):
                     self._hop(hop)

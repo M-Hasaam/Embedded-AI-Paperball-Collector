@@ -8,6 +8,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sim.gridmap import CELL, GridMap  # noqa: E402
 
 
+class InsideTheArenaTest(unittest.TestCase):
+    def wall_across(self):
+        m = GridMap()
+        m.set_arena(0, 0, 200, 200)
+        for y in range(10, 200, 20):
+            m.block(110, y)                                          # a barrier from one wall of the arena to the other
+        return m
+
+    def test_a_path_does_not_go_round_through_the_outside_of_the_arena(self):
+        self.assertIsNone(self.wall_across().plan((30, 100), (190, 100)))
+
+    def test_a_car_that_thinks_it_is_outside_can_still_plan_its_way_in(self):
+        m = GridMap()
+        m.set_arena(0, 0, 200, 200)
+        self.assertIsNotNone(m.plan((-90, 100), (150, 100)))
+
+    def test_a_destination_just_outside_can_still_be_reached(self):
+        m = GridMap()
+        m.set_arena(0, 0, 200, 200)
+        self.assertIsNotNone(m.plan((100, 100), (210, 100)))
+
+
 class RayTest(unittest.TestCase):
     def test_a_reading_marks_the_floor_in_front_as_free_and_the_thing_it_hit_as_blocked(self):
         m = GridMap()

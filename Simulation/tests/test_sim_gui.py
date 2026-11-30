@@ -44,6 +44,14 @@ class NoiseFromSlidersTest(unittest.TestCase):
         values["gyro"] = 0.2
         self.assertEqual(gui.build_noise(values, perfect=False).gyro_bias_dps, 0.2)
 
+    def test_the_encoder_errors_have_sliders(self):
+        values = {s.key: s.default for s in gui.SLIDERS}
+        values["encoder"] = 4.0                                # each wheel reads 4 % long or short
+        values["climb"] = 60                                   # the right encoder climbs on most drives
+        built = gui.build_noise(values, perfect=False)
+        self.assertAlmostEqual(built.enc_scale_sigma, 0.04)
+        self.assertAlmostEqual(built.enc_right_climb, 0.6)
+
 
 class WindowTest(unittest.TestCase):
     def setUp(self):

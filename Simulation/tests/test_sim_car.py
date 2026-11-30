@@ -21,17 +21,20 @@ class MotionTest(unittest.TestCase):
         self.assertAlmostEqual(car.h, 90.0, places=6)
         self.assertAlmostEqual(car.heading(), 90.0, places=6)
 
-    def test_a_perfect_drive_goes_the_distance_in_the_time_the_car_expects(self):
+    def test_a_perfect_drive_goes_the_distance_and_both_encoders_say_so(self):
         car = make()
-        elapsed = car.drive(60)
-        self.assertAlmostEqual(elapsed * car.noise.speed_cm_s, 60.0, delta=3.1)       # whole 0.1 s ticks
-        self.assertAlmostEqual(car.x, 100 + 60, delta=3.1)
+        left, right = car.drive(60)
+        self.assertAlmostEqual(left, 60.0, places=6)
+        self.assertAlmostEqual(right, 60.0, places=6)
+        self.assertAlmostEqual(car.x, 100 + 60, places=6)
         self.assertAlmostEqual(car.y, 150, places=6)
 
     def test_driving_backwards(self):
         car = make()
-        car.drive(-30)
-        self.assertLess(car.x, 100)
+        left, right = car.drive(-30)
+        self.assertAlmostEqual(car.x, 70.0, places=6)
+        self.assertAlmostEqual(left, -30.0, places=6)
+        self.assertAlmostEqual(right, -30.0, places=6)
 
     def test_the_gyro_drifts_while_time_passes(self):
         n = Noise.perfect()
@@ -338,11 +341,96 @@ class ArmMoveTest(unittest.TestCase):
             self.assertLessEqual(a.end, b.start + 1e-9)
 
 
-class NoEncoderTest(unittest.TestCase):
-    def test_the_brain_gets_no_position_and_no_encoder(self):
+class EncoderTest(unittest.TestCase):
+    def noisy(self, seed=1, **fields):
+        n = Noise.perfect()
+        for k, v in fields.items():
+            setattr(n, k, v)
+        return make(start=(60, 150), noise=n, seed=seed)
+
+    def test_full_speed_and_half_speed_take_the_time_they_should(self):
+        for pct, expected in ((100, 2.0), (50, 4.0)):
+            car = make()
+            car.drive(60, pct)
+            self.assertAlmostEqual(car.time(), expected, places=6)
+
+    def test_only_the_speeds_where_the_encoders_work_are_allowed(self):
+        car = make()
+        for pct in (0, 20, 60, 75, 90):
+            with self.assertRaises(ValueError):
+                car.drive(30, pct)
+        self.assertEqual(car.x, 100.0)
+
+    def test_the_readings_come_in_whole_pulses(self):
+        car = self.noisy(enc_pulse_cm=0.55)
+        for reading in car.drive(40):
+            self.assertAlmostEqual(reading / 0.55, round(reading / 0.55), places=6)
+            self.assertAlmostEqual(reading, 40.0, delta=0.6)
+
+    def test_each_wheel_reads_a_little_wrong(self):
+        errors = []
+        for seed in range(40):
+            car = self.noisy(seed, enc_scale_sigma=0.015)
+            left, right = car.drive(100)
+            true = car.x - 60
+            errors += [abs(left - true) / true, abs(right - true) / true]
+        self.assertGreater(max(errors), 0.01)
+        self.assertLess(max(errors), 0.06)
+
+    def test_the_car_stops_when_the_slower_wheel_has_counted_the_distance(self):
+        for seed in range(10):
+            car = self.noisy(seed, enc_scale_sigma=0.03)
+            left, right = car.drive(100)
+            self.assertAlmostEqual(min(left, right), 100.0, places=6)
+
+    def test_the_right_encoder_sometimes_climbs(self):
+        car = self.noisy(enc_right_climb=1.0)
+        left, right = car.drive(100)
+        self.assertAlmostEqual(left, 100.0, places=6)
+        self.assertGreater(right, 103.0)
+        self.assertAlmostEqual(car.x, 160.0, places=6)               # the car itself went the right distance
+
+    def test_the_right_encoder_climbs_only_some_of_the_time(self):
+        car = self.noisy(enc_right_climb=0.3)
+        climbed = 0
+        for i in range(100):
+            left, right = car.drive(40 if i % 2 == 0 else -40)
+            climbed += abs(right) > abs(left) + 0.5
+        self.assertGreater(climbed, 10)
+        self.assertLess(climbed, 55)
+
+    def test_the_car_rolls_a_bit_past_and_the_encoders_see_it(self):
+        misses = []
+        for seed in range(30):
+            car = self.noisy(seed, enc_stop_sigma_cm=1.0)
+            left, _ = car.drive(50)
+            self.assertAlmostEqual(left, car.x - 60, places=6)
+            misses.append(abs(car.x - 110))
+        self.assertGreater(max(misses), 0.5)
+
+    def test_a_drive_the_guard_stops_reports_what_was_really_covered(self):
+        car = make(Obstacle(200, 100, 220, 200))
+        left, right = car.drive(200)
+        self.assertAlmostEqual(left, car.x - 100, places=6)
+        self.assertLess(left, 100.0)
+
+    def test_the_realistic_car_has_encoder_errors(self):
+        n = Noise()
+        self.assertGreater(n.enc_scale_sigma, 0.0)
+        self.assertGreater(n.enc_right_climb, 0.0)
+        self.assertAlmostEqual(n.enc_pulse_cm, 0.55, delta=0.01)
+
+
+class NoPositionTest(unittest.TestCase):
+    def test_the_brain_gets_no_position(self):
         api = CarAPI(make())
-        for name in ("x", "y", "h", "world", "encoder", "ticks", "odometry", "pose", "gyro_err", "bumps"):
+        for name in ("x", "y", "h", "world", "pose", "gyro_err", "bumps"):
             self.assertFalse(hasattr(api, name), name)
+
+    def test_drive_hands_the_encoder_readings_through(self):
+        left, right = CarAPI(make()).drive(30, 50)
+        self.assertAlmostEqual(left, 30.0, places=6)
+        self.assertAlmostEqual(right, 30.0, places=6)
 
     def test_the_api_offers_only_what_the_real_car_has(self):
         api = CarAPI(make())

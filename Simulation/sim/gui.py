@@ -51,6 +51,8 @@ SLIDERS = (
     Slider("gyro", "Gyro drifts", 0.0, 0.3, 0.05, "deg/s", "gyro_bias_dps", IDENT),
     Slider("turn", "Turns are off by", 0.0, 5.0, 1.0, "deg", "turn_resid_deg", IDENT),
     Slider("speed", "Speed differs from expected by", 0, 20, 8, "%", "speed_err", lambda v: v / 100.0),
+    Slider("encoder", "Encoders read long or short by", 0.0, 8.0, 1.5, "%", "enc_scale_sigma", lambda v: v / 100.0),
+    Slider("climb", "Right encoder starts climbing", 0, 100, 15, "% of drives", "enc_right_climb", lambda v: v / 100.0),
     Slider("veer", "Drives crooked (to the left)", 0.0, 0.15, 0.03, "deg/cm", "veer_deg_per_cm", IDENT),
     Slider("thin", "Ultrasonic misses chair legs", 0, 100, 50, "%", "thin_hit", lambda v: 1.0 - v / 100.0),
     Slider("usdrop", "Ultrasonic gives no echo", 0, 20, 3, "%", "us_dropout", lambda v: v / 100.0),

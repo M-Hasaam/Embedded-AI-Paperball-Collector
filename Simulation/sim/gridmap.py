@@ -7,7 +7,8 @@
            from far only partly (the camera misses small, far balls), so far floor needs two looks (`evidence` keeps the running total)
   arena    the rectangle the car was told about: every cell of it is on the to-do list until it is seen; `coverage()` says how much is done
 
-It plans paths with Dijkstra's shortest-path search around the blocked cells (which are grown by one cell for the car's size), pulls
+It plans paths with Dijkstra's shortest-path search around the blocked cells (which are grown by one cell for the car's size), keeps
+them inside the arena it was told about, pulls
 the path straight where it can, and picks the next place to stop and look: where the most floor that was never looked at can be seen
 from, balanced against how far away it is. No map of the arena is given: it only knows what it has measured.
 """
@@ -231,6 +232,8 @@ class GridMap:
         return True
 
     def _passable(self, c, start):
+        if start in self.arena_cells and c not in self.arena_cells:
+            return False                                            # the walls: nothing is reached by going round outside them
         if c in self.blocked:
             return False                                            # never through something known to be there
         return c not in self._blocked_grown() or max(abs(c[0] - start[0]), abs(c[1] - start[1])) <= 2     # the margin may be crossed near the start

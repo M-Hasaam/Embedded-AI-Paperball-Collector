@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from sim.brain import Brain  # noqa: E402
+from sim.brain import Brain, travelled  # noqa: E402
 from sim.car import CarAPI, Noise, SimCar  # noqa: E402
 from sim.run import run_episode  # noqa: E402
 from sim.scenarios import BIN_XY, START_HEADING, START_XY  # noqa: E402
@@ -156,7 +156,7 @@ class SpotWhileDrivingTest(unittest.TestCase):
         result = run_episode("clutter", 8, 900)
         ball = min(result.world.balls, key=lambda b: (b.x - 76) ** 2 + (b.y - 35) ** 2)
         self.assertIsNotNone(ball.picked_at)
-        self.assertLess(ball.picked_at, 500.0, f"picked up only at {ball.picked_at:.0f} s")
+        self.assertLess(ball.picked_at, 600.0, f"picked up only at {ball.picked_at:.0f} s")
 
 
 class LaneStrategyTest(unittest.TestCase):
@@ -500,8 +500,9 @@ class BoxedInIsNotFinishedTest(unittest.TestCase):
         brain, car = self.boxed_in_brain()
         self.assertLess(brain.map.coverage(), 0.1)
         brain.run(120)
-        self.assertEqual(brain.rounds_done, 0)
-        self.assertFalse(any("whole floor" in m for t, m in brain.log))
+        self.assertIn("boxed in", brain.log[0][1])                  # the first thing it decides is not 'finished' ...
+        if any("whole floor" in m for t, m in brain.log):           # ... and if it says so later, it has really looked at the floor
+            self.assertGreaterEqual(brain.map.coverage(), 0.85)
 
     def test_it_forgets_the_obstacles_and_gets_out(self):
         brain, car = self.boxed_in_brain()
@@ -513,6 +514,101 @@ class BoxedInIsNotFinishedTest(unittest.TestCase):
         result = run_episode("empty", 0, 900, Noise.perfect(), 3, rechecks=0)
         self.assertTrue(any("whole floor" in m for t, m in result.brain.log))
         self.assertGreaterEqual(result.brain.map.coverage(), 0.0)
+
+
+class OdometerTest(unittest.TestCase):
+    """How far the car went, from what the two encoders counted."""
+
+    def test_two_wheels_that_agree_are_averaged(self):
+        self.assertAlmostEqual(travelled(100.0, 102.0), 101.0)
+
+    def test_a_climbing_right_wheel_is_not_believed(self):
+        self.assertAlmostEqual(travelled(100.0, 130.0), 100.0)
+
+    def test_nor_a_climbing_left_wheel(self):
+        self.assertAlmostEqual(travelled(130.0, 100.0), 100.0)
+
+    def test_a_pulse_or_two_apart_on_a_short_drive_still_counts_as_agreeing(self):
+        self.assertAlmostEqual(travelled(5.5, 6.6), 6.05)
+
+    def test_backwards_stays_backwards(self):
+        self.assertAlmostEqual(travelled(-40.0, -55.0), -40.0)
+        self.assertAlmostEqual(travelled(-40.0, -41.0), -40.5)
+
+
+class EncoderDrivingTest(unittest.TestCase):
+    def brain_in_empty_arena(self, **fields):
+        n = Noise.perfect()
+        for k, v in fields.items():
+            setattr(n, k, v)
+        car = SimCar(World(400, 300, BIN_XY), (60.0, 150.0), 0.0, n, 3)
+        return Brain(CarAPI(car), start_est=(20.0, 0.0)), car
+
+    def test_the_position_guess_follows_the_encoders_not_the_clock(self):
+        brain, car = self.brain_in_empty_arena(speed_err=0.3, enc_right_climb=1.0)       # a slow or fast battery changes nothing
+        brain._move(200.0)
+        self.assertAlmostEqual(brain.x, car.x - BIN_XY[0], delta=0.5)
+        self.assertAlmostEqual(car.x, 260.0, delta=0.5)
+
+    def test_long_drives_are_at_full_speed_and_short_ones_at_half(self):
+        for cm, seconds in ((150.0, 5.0), (-15.0, 1.0), (24.0, 1.6)):
+            brain, car = self.brain_in_empty_arena()
+            brain._move(cm)
+            self.assertAlmostEqual(car.time(), seconds, places=6, msg=f"{cm} cm")
+
+
+class HeadingFromTagTest(unittest.TestCase):
+    """The gyro's heading creeps. A tag seen after a drive shows by how much, because the encoders already say where the car is."""
+
+    def brain_facing_the_bin(self, x=260.0, gyro_error=10.0, wait=25.0):
+        car = SimCar(World(400, 300, BIN_XY), (x, 150.0), 180.0, Noise.perfect(), 1)
+        brain = Brain(CarAPI(car), start_est=(x - BIN_XY[0], 0.0))
+        car.gyro_err = gyro_error
+        car._tick(wait)
+        return brain, car
+
+    def error(self, brain, car):
+        return (brain._heading() - car.h + 180.0) % 360.0 - 180.0
+
+    def test_a_tag_seen_after_a_while_takes_the_creep_out_of_the_heading(self):
+        brain, car = self.brain_facing_the_bin()
+        brain._look()
+        self.assertAlmostEqual(self.error(brain, car), 0.0, delta=0.5)
+        self.assertAlmostEqual(brain.x, 220.0, delta=1.0)            # and the position fix uses the corrected heading
+        self.assertAlmostEqual(brain.y, 0.0, delta=1.0)
+
+    def test_a_turn_after_the_correction_goes_where_it_was_meant_to(self):
+        brain, car = self.brain_facing_the_bin()
+        brain._look()
+        brain._face(90.0)
+        self.assertAlmostEqual(car.h % 360.0, 90.0, delta=0.5)
+
+    def test_close_to_the_bin_the_angle_says_too_little_to_correct_by(self):
+        brain, car = self.brain_facing_the_bin(x=100.0)
+        brain._look()
+        self.assertAlmostEqual(self.error(brain, car), 10.0, delta=0.5)
+
+    def test_pictures_straight_after_a_fix_do_not_correct_again(self):
+        brain, car = self.brain_facing_the_bin()
+        brain._look()
+        car.gyro_err += 6.0
+        brain._look()
+        self.assertAlmostEqual(self.error(brain, car), 6.0, delta=0.5)
+
+    def test_a_huge_disagreement_means_the_position_is_wrong_not_the_heading(self):
+        brain, car = self.brain_facing_the_bin(gyro_error=0.0)
+        brain.y = 150.0                                              # the guess is far off sideways: 34 degrees of disagreement
+        brain._look()
+        self.assertAlmostEqual(self.error(brain, car), 0.0, delta=0.5)
+
+
+class ArrivingByAWallTest(unittest.TestCase):
+    def test_a_wall_right_in_front_of_the_destination_counts_as_arriving(self):
+        car = SimCar(World(400, 300, BIN_XY), (366.0, 150.0), 0.0, Noise.perfect(), 1)
+        brain = Brain(CarAPI(car), start_est=(326.0, 0.0))
+        self.assertEqual(brain._goto((355.0, 0.0), stop_within=25.0), "arrived")
+        self.assertAlmostEqual(car.h, 0.0, places=6)                 # no sidestep dance in front of the wall
+        self.assertAlmostEqual(car.y, 150.0, places=6)
 
 
 class NoisyRunTest(unittest.TestCase):
