@@ -3,6 +3,36 @@ brain's frame (the bin is the origin). The camera sees a narrow wedge straight a
 import math
 
 
+def along(a, b, p):
+    """How far along the lane a -> b the place p is (cm, kept within the lane)."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length = math.hypot(dx, dy)
+    if length == 0.0:
+        return 0.0
+    return min(max(((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length, 0.0), length)
+
+
+def point_at(a, b, s):
+    """The point s cm along the lane a -> b."""
+    length = math.hypot(b[0] - a[0], b[1] - a[1])
+    k = s / length if length else 0.0
+    return (a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k)
+
+
+def next_clear(a, b, s, ahead, step, blocked):
+    """Where along the lane to head next from s: the first place from `ahead` cm further on (or the end) that is not blocked(x, y),
+    looking every `step` cm up to the end. So something on the lane is skipped over and the lane is joined again beyond it. None when
+    everything from there on is blocked."""
+    length = math.hypot(b[0] - a[0], b[1] - a[1])
+    d = min(s + ahead, length)
+    while True:
+        if not blocked(*point_at(a, b, d)):
+            return d
+        if d >= length:
+            return None
+        d = min(d + step, length)
+
+
 def lane_route(bounds, gap=70.0, margin=25.0, along=None, offset=0.0, keepout=None, start=None):
     """Waypoints for driving the arena in lanes. Points come in pairs (the start and the end of a lane); between pairs the car steps over
     to the next lane.

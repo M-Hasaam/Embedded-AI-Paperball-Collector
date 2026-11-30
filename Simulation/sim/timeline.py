@@ -11,7 +11,7 @@ MAX_BUMPS_LISTED = 8
 
 # how a search is named in the results
 STRATEGY_NAMES = {"map": "map-guided scanning (stop where the most unlooked-at floor can be seen, look all round, plan the next stop)",
-                  "lanes": "lanes (lawnmower: straight lanes across the arena, looking ahead at every step)"}
+                  "lanes": "zigzag sweep (lawnmower lanes across the arena, going round obstacles, looking ahead at every step)"}
 
 
 def clock(seconds):

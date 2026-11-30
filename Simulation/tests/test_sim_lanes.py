@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from sim.lanes import lane_route  # noqa: E402
+from sim.lanes import along, lane_route, next_clear, point_at  # noqa: E402
 
 BOUNDS = (-40.0, -150.0, 360.0, 150.0)          # the brain's frame: the bin is the origin; the arena is 400 x 300
 
@@ -80,6 +80,26 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(len(middle), 1)
         a, b = middle[0]
         self.assertGreater(abs(b[0] - a[0]), 150)                                    # the long part beyond the bin, not the strip behind it
+
+
+class SweepGeometryTest(unittest.TestCase):
+    A, B = (0.0, 0.0), (300.0, 0.0)
+
+    def test_how_far_along_the_lane_a_place_is(self):
+        self.assertEqual([along(self.A, self.B, p) for p in ((30, 40), (-5, 0), (350, 9))], [30.0, 0.0, 300.0])
+
+    def test_the_point_that_far_along(self):
+        self.assertEqual(point_at(self.A, self.B, 30.0), (30.0, 0.0))
+
+    def test_the_next_target_is_beyond_what_is_in_the_way(self):
+        blocked = lambda x, y: 60 <= x <= 120                                     # noqa: E731
+        self.assertEqual(next_clear(self.A, self.B, 0.0, 80.0, 20.0, blocked), 140.0)
+
+    def test_near_the_end_the_target_is_the_end(self):
+        self.assertEqual(next_clear(self.A, self.B, 260.0, 80.0, 20.0, lambda x, y: False), 300.0)
+
+    def test_nothing_left_to_reach(self):
+        self.assertIsNone(next_clear(self.A, self.B, 0.0, 80.0, 20.0, lambda x, y: True))
 
 
 if __name__ == "__main__":

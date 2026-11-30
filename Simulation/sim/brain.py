@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 from sim.car import SENSOR_OFFSET, wrap
 from sim.gridmap import GridMap
-from sim.lanes import lane_route
+from sim.lanes import along, lane_route, next_clear, point_at
 
 SLOW_UNDER_CM = 30.0          # drives shorter than this are at 50 % power (finer stops), longer ones at 100 %
 ENC_AGREE = 0.06              # the two encoders agree when they are this close (share of the distance) ...
@@ -28,7 +28,9 @@ HEAD_FIX_FAR_CM = 80.0        # the heading is corrected from the tag only from 
 HEAD_FIX_EVERY_S = 20.0       # ... this long after the last time the tag was used ...
 HEAD_FIX_MAX_DEG = 25.0       # ... and only when it disagrees by less than this (more means the position guess is wrong, not the heading)
 WALL_ARRIVE_CM = 30.0         # blocked by something this close to a destination counts as having got there
+TOUCH_SHORT_CM = 6.0          # a drive this much shorter than asked, with nothing in sight, ended on something
 SCAN_STEPS = 12               # a full scan looks every 30 degrees
+PEEK_OFFSETS = (0.0, 36.0, -36.0)      # looking for the bin: straight at where it should be, then one picture to each side
 HOP_GO = 80.0                 # the longest hop while following a planned path (an ultrasonic check before each)
 HOP_HOME = 100.0              # the longest hop on the tag's final approach
 US_RANGE = 200.0              # the ultrasonic's range
@@ -41,11 +43,16 @@ LANE_GAP = 70.0               # lawnmower search: lanes this far apart (the came
 LANE_MARGIN = 25.0            # ... keeping this far from the walls
 LANE_HOP = 60.0               # ... with a picture and a distance check every step this long
 LANE_ARRIVE = 20.0            # a lane end counts as reached this close
+SWEEP_AHEAD = 80.0            # following a lane: head for the point on it this far on ...
+SWEEP_STEP = 20.0             # ... looking this much further at a time when something is there
+SWEEP_SKIP = 40.0             # a point on the lane that cannot be reached: give up on this much of the lane
+ON_LANE_CM = 40.0             # this close to the lane counts as being on it
+REJOIN_CM = 40.0              # farther than this from where the sweep had got to: go back there first
 STRATEGIES = ("map", "lanes")
 INSIDE_SLACK = 120.0          # a ball this far outside the arena (by the position guess) is a phantom
 EXPLORE_DONE = 0.85            # 'nothing reachable to look at' only means the floor is covered when at least this much of it has been looked at
 LANE_COVER_DONE = 0.9           # a lane pass that has looked at this much of the floor counts as a whole round
-MAX_LANE_PASSES = 4           # (the lane search gives up on reaching that after this many passes)
+GAP_VISITS_MAX = 12           # after the passes: at most this many trips to look at floor they missed
 FETCH_TRIES = 2               # a ball that is remembered but not there when the car comes back is tried this many times
 SAME_BALL_CM = 45.0           # two sightings closer than this are the same ball
 UNREACHABLE_S = 120.0         # a ball we could not get to is left alone this long
@@ -83,6 +90,9 @@ class Brain:
         self.rechecks, self.rounds_done = rechecks, 0               # extra rounds after the whole floor has been looked at; rounds finished so far
         self.pending, self.ball_events, self._next_ball = [], [], 1   # balls seen but not picked up, and every change to that list (for the picture)
         self.route, self.route_i, self.pass_no = None, 0, 0         # the lane route being driven, how far along it, how many passes started
+        self.lane_s = 0.0                                          # how far along the current lane has been swept
+        self.gap_visits = 0                                        # trips made to look at floor the passes missed
+        self._lane_blocked = 0                                     # attempts in a row along the lanes that found no way through
         self.picks, self._picks_at_pass_start, self._empty_passes, self._done = 0, 0, 0, False
         self.route_log = []                                         # (time, route) of every pass laid out, for the picture
         self.car = api
@@ -179,16 +189,22 @@ class Brain:
         return d
 
     def _hop(self, cm, recover=True):
-        """A hop that ends far short of what was asked means something is there (the guard stopped it, or it touched): the map keeps
-        the place as blocked for good (a chair leg the sensor misses) and the car backs up a little."""
+        """A hop that ends short with nothing in sight means the car touched something the sensor misses (a chair leg): the map keeps
+        the place as blocked and remembers the touch, and the car backs up a little. One that ends far short is backed off too when
+        the sensor does see why (the guard stopped it)."""
         d = self._move(cm)
-        if recover and cm > 0 and d < 0.4 * cm:
-            r = self._range()                                       # the guard stopped us: the reading marks what is there
-            if r is None or r > 30.0:                               # nothing seen, yet we stopped: we touched something the sensor misses
-                a = math.radians(self._heading())
-                bx, by = self.x + 12.0 * math.cos(a), self.y + 12.0 * math.sin(a)
-                if math.hypot(bx, by) > BIN_RADIUS + 25.0:
-                    self.map.block(bx, by, now=self.car.time())
+        if not recover or cm <= 0 or cm - d <= min(TOUCH_SHORT_CM, 0.6 * cm):
+            return d
+        far_short = d < 0.4 * cm
+        r = self._range()                                           # the guard stopped us: the reading marks what is there
+        unseen = r is None or r > 30.0                              # nothing seen, yet we stopped
+        if unseen:
+            a = math.radians(self._heading())
+            bx, by = self.x + 12.0 * math.cos(a), self.y + 12.0 * math.sin(a)
+            if math.hypot(bx, by) > BIN_RADIUS + 25.0:
+                self.map.block(bx, by, now=self.car.time())
+                self.map.touch(bx, by)
+        if unseen or far_short:
             self._note("hop stopped short: backing up")
             self._move(-12.0)
         return d
@@ -405,7 +421,7 @@ class Brain:
             ref = us if (us is not None and abs(us - dist) <= tol) else dist
             if PICK_LO <= ref <= PICK_HI:
                 self.car.pick()
-                if self.car.in_jaws():
+                if self._holding():
                     self.carrying = True
                     self.picks += 1
                     self._forget_near(*self._ball_xy(self._heading(), PICK_AIM))      # the one in the gripper is no longer waiting
@@ -462,6 +478,23 @@ class Brain:
         look = self._look()
         return look.tag is not None
 
+    def _holding(self):
+        """Is there a ball in the gripper? The sensor is wrong now and then, so the majority of three readings."""
+        return sum(self.car.in_jaws() for _ in range(3)) >= 2
+
+    def _look_for_bin(self):
+        """We know roughly where the bin is: face that way and take a picture, then one to each side. True when the tag is seen."""
+        toward = math.degrees(math.atan2(-self.y, -self.x))
+        self.tag_heading = None
+        for off in PEEK_OFFSETS:
+            self._face(wrap(toward + off))
+            h = self._heading()
+            look = self._look()
+            if look.tag is not None:
+                self.tag_heading = wrap(h + look.tag[0])
+                return True
+        return False
+
     def _go_home(self):
         lost = failures = 0
         for _ in range(200):
@@ -474,9 +507,10 @@ class Brain:
                 bearing, dist = look.tag
                 if dist <= DROP_AT and abs(bearing) <= 10:
                     self.car.drop()
-                    if not self.car.in_jaws():
+                    if not self._holding():
                         self.carrying = False
                         self.collected += 1
+                        self._lane_blocked = 0                       # wherever the lanes were blocked, we are not there now
                         self._note("home: delivered")
                         self._hop(-25)
                         return True
@@ -507,12 +541,11 @@ class Brain:
                     self._retrace()
                     failures = 0
                     continue
+                if self._look_for_bin():                            # first just look where the bin should be
+                    continue
                 if status == "arrived":
-                    self._scan()                                    # where we think the bin is, yet no tag: look all round
-                    lost += 1
-                else:                                               # the way was blocked: look the way home, no further
-                    self._scan(around=math.degrees(math.atan2(-self.y, -self.x)), span=120.0)
-                    lost += 1
+                    self._scan()                                    # the last resort: it is not where we think, so look all round
+                lost += 1
                 if self.tag_heading is not None:
                     self._face(self.tag_heading)
                 elif lost >= 3:
@@ -534,31 +567,106 @@ class Brain:
         self.route_i = 0
         self.route_log.append((self.car.time(), list(self.route)))
         self.unreachable.clear()                                    # a fresh pass: give the balls we could not reach another chance
+        self._lane_blocked = 0
         self.avoid.clear()
         self._picks_at_pass_start = self.picks
         self._note(f"lanes: pass {n + 1}, {len(self.route) // 2} lanes along {along}")
 
     def _lane_step(self):
-        """Drive to the next end of the next lane, looking ahead at every step (a ball in view stops the drive). When the route is done,
-        start another pass; two passes in a row that found nothing end the search."""
+        """One step of the zigzag: get to the start of the next lane, or follow the lane a bit further, looking ahead at every step
+        (a ball in view stops the drive). One pass, plus one more for each recheck; then the floor they missed."""
         if self.route is None or self.route_i >= len(self.route):
-            if self.route is not None:                              # a pass has just been finished
-                if self.map.coverage() >= LANE_COVER_DONE:
-                    self.rounds_done += 1
-                    if self.rounds_done > self.rechecks:
-                        self._note("lanes: the whole floor has been looked at")
-                        self._done = True
-                        return
-                    self._note("lanes: looking again")
-                    self.map.forget_looks(now=self.car.time())      # start the looking afresh for the extra round
-                elif self.pass_no >= MAX_LANE_PASSES:
-                    self._note("lanes: that is as much as the lanes can cover")
-                    self._done = True
-                    return
+            self.rounds_done = self.pass_no                         # every pass laid out so far has been driven
+            if self.pass_no >= 1 + self.rechecks:
+                self._gap_step()
+                return
+            if self.pass_no:
+                self._note("lanes: looking again")
+                self.map.forget_looks(now=self.car.time())          # start the looking afresh for the extra round
             self._new_pass()
+            if not self.route:                                      # no room for a lane
+                return
+        if self.route_i % 2:                                        # the route is pairs: an odd point is a lane's end
+            self._sweep_step()
+            return
         status = self._goto(self.route[self.route_i], stop_within=LANE_ARRIVE, until=self._spot_ball, hop_max=LANE_HOP)
-        if status != "until":                                       # reached it, or could not: on to the next end either way
+        if status != "until":                                       # at the lane's start, or as near as it gets: sweep it
             self.route_i += 1
+            self.lane_s = 0.0
+
+    def _sweep_step(self):
+        """Follow the current lane to the next point on it that the map says is free, going round whatever is between. A car that has
+        been away (fetching a ball, taking it to the bin) first goes back to where it left off."""
+        a, b = self.route[self.route_i - 1], self.route[self.route_i]
+        if self.lane_s >= math.dist(a, b) - LANE_ARRIVE:
+            self.route_i += 1                                       # the lane is done
+            return
+        if math.dist((self.x, self.y), point_at(a, b, self.lane_s)) > REJOIN_CM:
+            s = next_clear(a, b, self.lane_s, 0.0, SWEEP_STEP, self.map.in_the_way)       # not into what is known to be there
+            if s is None:
+                self.route_i += 1
+                return
+            self.lane_s = s
+            left_at = point_at(a, b, s)
+            status = self._goto(left_at, stop_within=25.0, until=self._spot_ball, hop_max=LANE_HOP)
+            backed_out = self._unwedge(status)
+            if not backed_out and status != "until" and math.dist((self.x, self.y), left_at) > REJOIN_CM:
+                self.lane_s += SWEEP_SKIP                           # that place cannot be got to (something is on it now)
+            return
+        s = next_clear(a, b, self.lane_s, SWEEP_AHEAD, SWEEP_STEP, self.map.in_the_way)
+        if s is None:
+            self.route_i += 1                                       # nothing left of this lane can be reached
+            return
+        status = self._goto(point_at(a, b, s), stop_within=15.0, until=self._spot_ball, max_steps=12, hop_max=LANE_HOP)
+        if self._unwedge(status):
+            return                                                  # backed out: the same stretch again, from where we are now
+        if status == "arrived":
+            self.lane_s = s
+        elif status == "until":                                     # a ball: note how far we got, if we are on the lane
+            here = (self.x, self.y)
+            p = along(a, b, here)
+            if math.dist(here, point_at(a, b, p)) <= ON_LANE_CM:
+                self.lane_s = max(self.lane_s, p)
+        else:
+            self.lane_s += SWEEP_SKIP                               # cannot get there: try further along
+
+    def _gap_step(self):
+        """The passes are done: go to where the most floor that was never looked at can be seen, face it and look. No spinning.
+        Ends the search when the floor is covered, nothing is left to go to, or enough trips have been made."""
+        covered = self.map.coverage() >= LANE_COVER_DONE
+        goal = None
+        if not covered and self.gap_visits < GAP_VISITS_MAX:
+            self.map.forget_old(self.car.time())
+            goal = self.map.best_look_point((self.x, self.y), avoid=self.avoid)
+        if goal is None:
+            covered = self.map.coverage() >= LANE_COVER_DONE
+            self._note("lanes: the whole floor has been looked at" if covered else "lanes: that is as much as the lanes can cover")
+            self._done = True
+            return
+        status = self._goto(goal, stop_within=25.0, until=self._spot_ball)
+        if status == "until":
+            return
+        self._unwedge(status)
+        self.gap_visits += 1
+        self.avoid.append(goal)                                     # been there (or cannot): not that one again
+        direction = self.map.look_direction(self.x, self.y)
+        if direction is not None:
+            self._face(direction)
+            self._range()
+            self._spot_ball()
+        self.map.scanned_at(self.x, self.y)
+
+    def _unwedge(self, status):
+        """Two attempts in a row with no way through: the car is wedged, or the map has sealed it in. Forget the obstacles and back out
+        the way it came, which was open. True when it did that."""
+        self._lane_blocked = self._lane_blocked + 1 if status == "blocked" else 0
+        if self._lane_blocked >= 2:
+            self._note("lanes: boxed in, backing out")
+            self.map.reset_obstacles()
+            self._retrace()
+            self._lane_blocked = 0
+            return True
+        return False
 
     # -- searching --
     def _explore(self):

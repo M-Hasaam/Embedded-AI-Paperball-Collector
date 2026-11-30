@@ -198,7 +198,7 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(self.app.effective_speed(), 200.0)                 # driving: as fast as asked
         self.app.seek((g.start + g.end) / 2)
         self.assertLessEqual(self.app.effective_speed(), 3.0)               # the arm is moving: slow enough to watch
-        self.app.seek(g.end + 5.0)
+        self.app.seek(g.end + 2.0)                                          # (the drop at the bin starts under 5 s later)
         self.assertEqual(self.app.effective_speed(), 200.0)                 # and fast again afterwards
 
     def test_the_slow_down_can_be_switched_off(self):
@@ -237,7 +237,9 @@ class WindowTest(unittest.TestCase):
         self.assertIn("Distance sensor", names)
 
     def test_there_is_a_search_strategy_dropdown_with_both_searches(self):
-        self.assertEqual(gui.STRATEGY_LABELS["map"], self.app.strategy_var.get())          # the map-guided search is the default
+        self.assertEqual(gui.STRATEGY_LABELS["lanes"], self.app.strategy_var.get())        # the zigzag is the default
+        self.assertEqual(gui.STRATEGY_LABELS["lanes"], "Zigzag sweep (lanes)")
+        self.assertEqual(self.app.strategy_hint.cget("text"), gui.STRATEGY_HINTS["lanes"])
         self.assertEqual(list(gui.STRATEGY_LABELS), ["map", "lanes"])
         self.assertTrue(all(isinstance(v, str) and v for v in gui.STRATEGY_LABELS.values()))
         self.assertEqual(list(self.app.strategy_combo["values"]), list(gui.STRATEGY_LABELS.values()))
@@ -276,7 +278,7 @@ class WindowTest(unittest.TestCase):
         self.app.start_run(batch=False)
         self.wait()
         self.app.pause()
-        self.assertEqual(self.app.current.strategy, "map")
+        self.assertEqual(self.app.current.strategy, "lanes")
 
     def test_the_lane_route_can_be_shown_and_is_on_by_default(self):
         self.assertTrue(self.app.route_var.get())

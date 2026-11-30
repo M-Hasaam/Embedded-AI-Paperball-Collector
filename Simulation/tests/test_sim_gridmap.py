@@ -8,6 +8,39 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sim.gridmap import CELL, GridMap  # noqa: E402
 
 
+class TouchedSpotsTest(unittest.TestCase):
+    """Two touches close together (chair legs) make a spot to keep out of; one alone does not."""
+
+    def two(self, first=(100.0, 10.0), second=(130.0, 10.0)):
+        m = GridMap()
+        m.touch(*first)
+        m.touch(*second)
+        return m
+
+    def test_one_touch_alone_closes_nothing(self):
+        m = GridMap()
+        m.touch(100.0, 10.0)
+        self.assertTrue(m.line_free((0, 10), (200, 10)))
+
+    def test_two_touches_close_together_are_kept_clear_of(self):
+        m = self.two()
+        self.assertFalse(m.line_free((0, 10), (230, 10)))
+        path = m.plan((0, 10), (230, 10))
+        for x, y in path[1:-1]:
+            self.assertGreaterEqual(min(math.hypot(x - 100, y - 10), math.hypot(x - 130, y - 10)), 30.0, (x, y))
+
+    def test_two_touches_far_apart_do_not(self):
+        self.assertTrue(self.two(second=(190.0, 10.0)).line_free((0, 10), (230, 10)))
+
+    def test_forgetting_the_obstacles_does_not_forget_them(self):
+        m = self.two()
+        m.reset_obstacles()
+        self.assertFalse(m.line_free((0, 10), (230, 10)))
+
+    def test_a_car_standing_among_them_can_still_get_out(self):
+        self.assertIsNotNone(self.two().plan((110, 10), (230, 10)))
+
+
 class InsideTheArenaTest(unittest.TestCase):
     def wall_across(self):
         m = GridMap()

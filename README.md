@@ -114,8 +114,9 @@ docs/
 `Simulation/` simulates the car roaming a flat arena with permanent and temporary obstacles, finding paper balls and bringing them to the bin
 using only a gyro, the two wheel encoders, an ultrasonic sensor, the camera and the gripper sensor. The encoders behave like the real car's:
 drives run at 100 % or 50 % power only, readings are a little off, and the right one sometimes counts extra pulses. It lives on the **`Simulation`** branch, not on
-`master`. Open the window with `Simulation/Simulator.bat` (or `cd Simulation` then `py simulator.py`): pick an arena and a search (map-guided
-scanning or lanes), set how wrong the car is (gyro drift, turn error, a camera that misses balls...), press **Run once** and watch the run
+`master`. Open the window with `Simulation/Simulator.bat` (or `cd Simulation` then `py simulator.py`): pick an arena and a search (the zigzag
+sweep, which is the default: back and forth in lanes, round obstacles, no spinning to search; or map-guided scanning, which stops
+and spins to look), set how wrong the car is (gyro drift, turn error, a camera that misses balls...), press **Run once** and watch the run
 play back (play, pause, speed, a slider through the time, the arm picking and releasing, a list of what happened that you can click), or
 **Run a batch** for averages. The picture can show what the camera sees and the car's own map: green = floor already looked at, red =
 obstacles and walls it has found, blue ring = a ball it has seen and will come back for.

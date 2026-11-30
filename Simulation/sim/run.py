@@ -70,7 +70,7 @@ def main(argv=None):
     ap.add_argument("--batch", type=int, default=0)
     ap.add_argument("--max-time", type=float, default=900.0)
     ap.add_argument("--perfect", action="store_true")
-    ap.add_argument("--strategy", default="map", choices=["map", "lanes"], help="the search: map (stop and look) or lanes (lawnmower)")
+    ap.add_argument("--strategy", default="lanes", choices=["map", "lanes"], help="the search: lanes (zigzag sweep) or map (stop and look)")
     ap.add_argument("--png", default="")
     a = ap.parse_args(argv)
     noise = Noise.perfect() if a.perfect else None

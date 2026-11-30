@@ -3,6 +3,7 @@
   free     cells an ultrasonic reading passed through
   blocked  cells where a reading hit something, or where the car bumped (a later clear reading removes the first kind: a box that was
            taken away; a bump is remembered)
+  touches  where the car has touched something; two of them close together are kept clear of, and are never forgotten
   seen     cells the camera has looked at well enough that a ball there would have been noticed: a look from close counts fully, one
            from far only partly (the camera misses small, far balls), so far floor needs two looks (`evidence` keeps the running total)
   arena    the rectangle the car was told about: every cell of it is on the to-do list until it is seen; `coverage()` says how much is done
@@ -26,6 +27,8 @@ LOOK_FAR_WEIGHT = 0.5
 DONE_EVIDENCE = 1.0                 # a cell is 'seen' once its looks add up to this
 ARENA_STOP_INSET = 20.0             # places to stop and look from keep this far from the walls
 FRONTIER_BONUS = 8                  # an edge of the known counts as this many unlooked-at cells
+CROWD_CM = 50.0                     # two touches this close together (chair legs) make a spot to keep out of ...
+KEEP_OUT_CM = 30.0                  # ... by this much round each of them
 
 
 def look_weight(distance_cm):
@@ -42,6 +45,8 @@ class GridMap:
         self.free, self.blocked, self.seen, self.hard = set(), set(), set(), set()
         self.scan_pts = []                                 # where the car has stopped and looked all round
         self.bumps = []                                    # where the car ran into something
+        self.touches = []                                  # every place the car has touched something, for good
+        self._crowded = []                                 # those of them with another close by: kept clear of
         self.blocked_at = {}                               # when each blocked cell was last seen (only when the caller gives the time)
         self.unknown_cost = UNKNOWN_COST                   # what a cell never seen costs a path, against 1 for a known one
         self.evidence = {}                                 # how much each cell has been looked at (see look_weight)
@@ -95,6 +100,18 @@ class GridMap:
             if now is not None:
                 self.blocked_at[cc] = now
         self._inflated = None
+
+    def touch(self, x, y):
+        """The car touched something here. One touch is only an obstacle cell (see block); two close together are kept clear of from
+        then on, whatever else is forgotten: it is usually several thin legs that the distance sensor misses."""
+        self.touches.append((x, y))
+        self._crowded = [p for i, p in enumerate(self.touches)
+                         if any(i != j and math.hypot(p[0] - q[0], p[1] - q[1]) < CROWD_CM for j, q in enumerate(self.touches))]
+
+    def _crowds(self, c, start):
+        """Is this cell too close to a crowd of touches? A car already that close may still drive there, to get out."""
+        (cx, cy), (sx, sy) = self.center(c), self.center(start)
+        return any(math.hypot(cx - x, cy - y) < KEEP_OUT_CM and math.hypot(sx - x, sy - y) >= KEEP_OUT_CM for x, y in self._crowded)
 
     def wedge(self, x, y, heading, limit, now=None):
         """A camera picture from here: the floor in view, from 30 cm out to `limit`. Each cell in it gets evidence of having been looked at,
@@ -225,7 +242,7 @@ class GridMap:
         start = self.cell(*(near or a))
         for i in range(n + 1):
             c = self.cell(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n)
-            if c in self.blocked:
+            if c in self.blocked or self._crowds(c, start):
                 return False                                        # never through something known to be there
             if c in grown and max(abs(c[0] - start[0]), abs(c[1] - start[1])) > 2:
                 return False                                        # (the safety margin may be crossed to leave a tight spot)
@@ -234,7 +251,7 @@ class GridMap:
     def _passable(self, c, start):
         if start in self.arena_cells and c not in self.arena_cells:
             return False                                            # the walls: nothing is reached by going round outside them
-        if c in self.blocked:
+        if c in self.blocked or self._crowds(c, start):
             return False                                            # never through something known to be there
         return c not in self._blocked_grown() or max(abs(c[0] - start[0]), abs(c[1] - start[1])) <= 2     # the margin may be crossed near the start
 

@@ -1,3 +1,6 @@
+import contextlib
+import io
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -6,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sim.brain import Brain, travelled  # noqa: E402
 from sim.car import CarAPI, Noise, SimCar  # noqa: E402
-from sim.run import run_episode  # noqa: E402
+from sim.run import main, run_episode  # noqa: E402
 from sim.scenarios import BIN_XY, START_HEADING, START_XY  # noqa: E402
 from sim.world import Ball, Obstacle, World  # noqa: E402
 
@@ -54,7 +57,7 @@ class BrainTest(unittest.TestCase):
 
     def test_it_goes_round_a_table(self):
         world = World(400, 300, BIN_XY, obstacles=[Obstacle(150, 100, 190, 200)], balls=[Ball(300, 150)])
-        car, _, _ = episode(world)
+        car, _, _ = episode(world, max_time=100)    # (only the trip there and back: later the car searches on for another 8 minutes)
         self.assertEqual(car.delivered, 1)
         self.assertLessEqual(car.bumps, 4)          # a forward-pointing sensor cannot see a corner its side clips
 
@@ -85,8 +88,8 @@ class EfficiencyTest(unittest.TestCase):
     def test_most_of_the_time_is_not_spent_turning_on_the_spot(self):
         # KNOWN, NOT YET MET: stop-and-look scanning (a camera picture every 30 degrees) keeps the car turning about 38% of the time.
         # The fix is a different way of looking (turning continuously while the camera runs), not a different route.
-        result = run_episode("clutter", 8, 600)
-        turning = result.car.spent["turn"] / result.seconds
+        results = [run_episode("clutter", s, 600) for s in range(10)]          # one run alone dips under 30% by luck
+        turning = sum(r.car.spent["turn"] for r in results) / sum(r.seconds for r in results)
         self.assertLess(turning, 0.30, f"turning {turning:.0%} of the time")
 
     def test_a_fair_share_of_the_time_is_spent_driving(self):
@@ -609,6 +612,269 @@ class ArrivingByAWallTest(unittest.TestCase):
         self.assertEqual(brain._goto((355.0, 0.0), stop_within=25.0), "arrived")
         self.assertAlmostEqual(car.h, 0.0, places=6)                 # no sidestep dance in front of the wall
         self.assertAlmostEqual(car.y, 150.0, places=6)
+
+
+def turned(car):
+    """All the turning the car did, in degrees."""
+    return sum(abs((b[3] - a[3] + 180.0) % 360.0 - 180.0) for a, b in zip(car.path, car.path[1:]))
+
+
+class LookForBinTest(unittest.TestCase):
+    """The car knows roughly where the bin is: it faces that way and looks before it ever spins all round."""
+
+    def brain(self, obstacles=()):
+        car = SimCar(World(400, 300, BIN_XY, obstacles=list(obstacles)), (110.0, 150.0), 90.0, Noise.perfect(), 1)
+        return Brain(CarAPI(car), start_est=(70.0, 0.0)), car
+
+    def carrying(self, brain, car):
+        car.holding, car.held, car.pick_xy, brain.carrying = True, Ball(0.0, 0.0), (car.x, car.y), True
+
+    def test_it_turns_to_the_bin_and_sees_it_with_one_picture(self):
+        brain, car = self.brain()
+        self.assertTrue(brain._look_for_bin())
+        self.assertAlmostEqual(car.h % 360.0, 180.0, delta=1.0)
+        self.assertAlmostEqual(car.spent["look"], 0.3, places=6)
+
+    def test_a_hidden_bin_costs_three_pictures_and_says_so(self):
+        brain, car = self.brain([Obstacle(66, 60, 74, 240)])
+        self.assertFalse(brain._look_for_bin())
+        self.assertAlmostEqual(car.spent["look"], 0.9, places=6)
+
+    def test_going_home_does_not_spin_all_round_to_find_the_bin(self):
+        brain, car = self.brain()
+        self.carrying(brain, car)
+        self.assertTrue(brain._go_home())
+        self.assertEqual(car.delivered, 1)
+        self.assertLess(turned(car), 200.0)
+
+    def test_a_bin_it_cannot_find_that_way_still_gets_a_full_look(self):
+        brain, car = self.brain([Obstacle(66, 60, 74, 240)])
+        spins = []
+        brain._scan = lambda around=None, span=360.0: spins.append(around) or []
+        self.carrying(brain, car)
+        brain.deadline = 30.0
+        brain._go_home()
+        self.assertIn(None, spins)
+
+
+class GripperSensorTest(unittest.TestCase):
+    def test_one_wrong_reading_does_not_make_it_forget_the_ball_it_holds(self):
+        car = SimCar(World(400, 300, BIN_XY, balls=[Ball(124.0, 150.0)]), (100.0, 150.0), 0.0, Noise.perfect(), 1)
+        brain = Brain(CarAPI(car), start_est=(60.0, 0.0))
+        wrong = iter([False])
+        car.in_jaws = lambda: next(wrong, car.holding)               # the sensor says 'empty' once, then the truth
+        self.assertTrue(brain._collect(0.0, 16.0))
+        self.assertTrue(brain.carrying)
+
+
+class SweepTest(unittest.TestCase):
+    """The zigzag follows its lane, goes round what is on it and comes back to it."""
+
+    LANE = [(20.0, 80.0), (320.0, 80.0)]                        # in the bin's frame: world (60, 230) to (360, 230)
+
+    def sweep(self, obstacles=(), car_at=(60.0, 230.0), lane_s=0.0):
+        car = SimCar(World(400, 300, BIN_XY, obstacles=list(obstacles)), car_at, 0.0, Noise.perfect(), 1)
+        brain = Brain(CarAPI(car), start_est=(car_at[0] - BIN_XY[0], car_at[1] - BIN_XY[1]), strategy="lanes",
+                      bounds=(-40.0, -150.0, 360.0, 150.0))
+        brain.route, brain.route_i, brain.pass_no, brain.lane_s = list(self.LANE), 1, 1, lane_s
+        return brain, car
+
+    def finish_lane(self, brain):
+        for _ in range(40):
+            if brain.route_i != 1:
+                break
+            brain._lane_step()
+        self.assertEqual(brain.route_i, 2, "the lane was never finished")
+
+    def test_it_gets_onto_its_lane_and_follows_it_instead_of_cutting_to_the_end(self):
+        brain, car = self.sweep(car_at=(60.0, 180.0))             # 50 cm to the side of where the lane starts
+        self.finish_lane(brain)
+        self.assertAlmostEqual(next(y for x, y, _, _ in car.path if x >= 200.0), 230.0, delta=15.0)
+
+    def test_it_goes_round_a_box_and_comes_back_to_its_lane(self):
+        brain, car = self.sweep([Obstacle(180, 210, 220, 250)])
+        self.finish_lane(brain)
+        self.assertGreater(car.x, 320.0)
+        self.assertAlmostEqual(car.y, 230.0, delta=25.0)
+        self.assertLessEqual(car.bumps, 4)            # (over 90 places for this box it averages under 1)
+
+    def test_a_lane_whose_end_is_taken_up_is_given_up(self):
+        brain, car = self.sweep([Obstacle(260, 180, 399, 280)])
+        self.finish_lane(brain)
+        self.assertLessEqual(car.bumps, 3)
+
+
+    def closest(self, car, x, y):
+        return min(math.hypot(px - x, py - y) for px, py, _, _ in car.path)
+
+    def test_back_from_the_bin_it_returns_to_where_it_left_the_lane(self):
+        brain, car = self.sweep(car_at=(290.0, 120.0), lane_s=150.0)      # leave point: world (210, 230), well behind
+        self.finish_lane(brain)
+        self.assertLess(self.closest(car, 210.0, 230.0), 45.0)
+        self.assertGreater(car.x, 320.0)
+
+    def test_it_does_not_head_back_to_a_leave_point_the_map_shows_as_taken(self):
+        brain, car = self.sweep(car_at=(80.0, 150.0), lane_s=150.0)
+        brain.map.block(170.0, 80.0)                                       # something is known to be on the leave point
+        goals = []
+        brain._goto = lambda goal, **kw: goals.append(goal) or "until"
+        brain._lane_step()
+        self.assertFalse(brain.map.in_the_way(*goals[0]), goals[0])
+        self.assertGreater(goals[0][0], 170.0)                             # further along the lane, not back
+
+    def test_a_leave_point_that_is_now_covered_is_passed_by(self):
+        brain, car = self.sweep([Obstacle(190, 210, 230, 250)], car_at=(80.0, 150.0), lane_s=150.0)
+        self.finish_lane(brain)
+        self.assertGreater(car.x, 320.0)
+        self.assertLessEqual(car.bumps, 15)          # far too many (a box the map does not know yet): a ceiling so it gets no worse
+
+
+    def test_a_ball_it_cannot_reach_does_not_hold_up_the_lane(self):
+        brain, car = self.sweep()
+        car.world.balls.append(Ball(250.0, 230.0))
+        brain.unreachable.append((210.0, 80.0, car.time()))
+        self.finish_lane(brain)
+        self.assertGreater(car.x, 320.0)
+
+
+class BackOutTest(unittest.TestCase):
+    """Two attempts in a row with no way through make the car forget its obstacles and back out: only then."""
+
+    def brain(self):
+        car = SimCar(World(400, 300, BIN_XY), (110.0, 150.0), 90.0, Noise.perfect(), 1)
+        brain = Brain(CarAPI(car), start_est=(70.0, 0.0), strategy="lanes", bounds=(-40.0, -150.0, 360.0, 150.0))
+        brain.map.block(200.0, 100.0)
+        return brain, car
+
+    def test_two_blocked_in_a_row_forget_the_obstacles(self):
+        brain, _ = self.brain()
+        brain._unwedge("blocked")
+        brain._unwedge("blocked")
+        self.assertEqual(brain.map.blocked, set())
+
+    def test_blocked_now_and_then_keeps_the_map(self):
+        brain, _ = self.brain()
+        for status in ("blocked", "arrived", "blocked"):
+            brain._unwedge(status)
+        self.assertTrue(brain.map.blocked)
+
+    def test_an_attempt_that_ends_in_backing_out_gives_up_none_of_the_lane(self):
+        brain, _ = self.brain()
+        brain.route, brain.route_i, brain.pass_no, brain.lane_s = [(20.0, 80.0), (320.0, 80.0)], 1, 1, 0.0
+        brain._goto = lambda goal, **kw: "blocked"
+        brain._retrace = lambda *a: True
+        brain.x, brain.y = 20.0, 80.0                               # on the lane
+        brain._sweep_step()
+        self.assertEqual(brain.lane_s, 40.0)                        # the first blocked attempt skips a bit ...
+        brain.x, brain.y = 60.0, 80.0
+        brain._sweep_step()
+        self.assertEqual(brain.lane_s, 40.0)                        # ... the second backs out, and tries again from there
+
+    def test_a_new_pass_starts_counting_afresh(self):
+        brain, _ = self.brain()
+        brain._unwedge("blocked")
+        brain._new_pass()
+        brain._unwedge("blocked")
+        self.assertTrue(brain.map.blocked)
+
+    def test_a_trip_to_the_bin_starts_counting_afresh(self):
+        brain, car = self.brain()
+        brain._unwedge("blocked")
+        car.holding, car.held, car.pick_xy, brain.carrying = True, Ball(0.0, 0.0), (car.x, car.y), True
+        self.assertTrue(brain._go_home())
+        brain.map.block(200.0, 100.0)
+        brain._unwedge("blocked")
+        self.assertTrue(brain.map.blocked)
+
+
+class SweepFinishTest(unittest.TestCase):
+    def test_it_makes_one_pass_and_one_more_for_each_recheck(self):
+        for rechecks in (0, 1):
+            r = run_episode("empty", 0, 1800, Noise.perfect(), 0, strategy="lanes", rechecks=rechecks)
+            self.assertEqual(len(r.brain.route_log), 1 + rechecks)
+
+    def test_the_zigzag_never_spins_all_round(self):
+        calls, original = [], Brain._scan
+        Brain._scan = lambda self, around=None, span=360.0: calls.append(around) or original(self, around, span)
+        try:
+            run_episode("empty", 0, 900, Noise.perfect(), 3, strategy="lanes")
+        finally:
+            Brain._scan = original
+        self.assertEqual(calls, [])
+
+    def gap_brain(self, bounds=(-40.0, -150.0, 360.0, 150.0)):
+        car = SimCar(World(400, 300, BIN_XY), START_XY, START_HEADING, Noise.perfect(), 1)
+        return Brain(CarAPI(car), start_est=(40.0, 0.0), strategy="lanes", bounds=bounds, rechecks=0), car
+
+    def test_floor_the_passes_missed_is_visited(self):
+        brain, car = self.gap_brain()
+        patch = {c for c in brain.map.arena_cells if c[0] >= 10 and c[1] >= 2}
+        brain.map.seen = brain.map.arena_cells - patch
+        brain.route, brain.route_i, brain.pass_no = [], 0, 1
+        self.assertLess(brain.map.coverage(), 0.9)
+        for _ in range(15):
+            if brain._done:
+                break
+            brain._lane_step()
+        self.assertTrue(brain._done)
+        self.assertGreaterEqual(brain.map.coverage(), 0.9)                       # it ends once the floor counts as covered
+        self.assertGreater(len(patch & brain.map.seen), 0)
+
+    def test_an_arena_too_small_for_lanes_ends_the_search(self):
+        brain, car = self.gap_brain(bounds=(-30.0, -30.0, 30.0, 30.0))
+        for _ in range(20):
+            if brain._done:
+                break
+            brain._lane_step()
+        self.assertTrue(brain._done)
+
+
+class CommandLineTest(unittest.TestCase):
+    def test_the_zigzag_is_what_runs_when_nothing_is_said(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["--max-time", "5", "--perfect"]).strategy, "lanes")
+
+
+class TouchTest(unittest.TestCase):
+    """A drive that ends short with nothing in sight means the car touched something."""
+
+    def hop(self, obstacles=(), x=100.0, heading=0.0, seed=1, **errors):
+        noise = Noise.perfect()
+        for k, v in errors.items():
+            setattr(noise, k, v)
+        car = SimCar(World(400, 300, BIN_XY, obstacles=list(obstacles)), (x, 150.0), heading, noise, seed)
+        brain = Brain(CarAPI(car), start_est=(x - BIN_XY[0], 0.0))
+        brain._hop(60.0)
+        return brain, car
+
+    def leg(self, x):
+        return Obstacle(x, 148.0, x + 3.0, 152.0, thin=True)
+
+    def test_stopping_well_into_the_drive_on_something_unseen_is_remembered_and_backed_off(self):
+        brain, car = self.hop([self.leg(150.0)], thin_hit=0.0)       # it gets about 40 of the 60 cm
+        self.assertEqual(car.bumps, 1)
+        self.assertEqual(len(brain.map.touches), 1)
+        self.assertAlmostEqual(brain.map.touches[0][0], 150.0 - BIN_XY[0], delta=15.0)
+        self.assertLess(car.x, 135.0)
+
+    def test_stopping_at_once_is_remembered_too(self):
+        brain, car = self.hop([self.leg(115.0)], thin_hit=0.0)
+        self.assertEqual(len(brain.map.touches), 1)
+
+    def test_a_stop_the_distance_sensor_explains_is_no_touch(self):
+        brain, car = self.hop([Obstacle(160, 100, 180, 200)])
+        self.assertEqual(car.bumps, 0)
+        self.assertEqual(brain.map.touches, [])
+
+    def test_a_drive_that_comes_out_a_little_short_is_no_touch(self):
+        for seed in range(20):
+            brain, _ = self.hop(seed=seed, enc_stop_sigma_cm=0.8)
+            self.assertEqual(brain.map.touches, [], f"seed {seed}")
+
+    def test_the_bin_is_not_remembered_as_something_to_keep_clear_of(self):
+        brain, car = self.hop(x=110.0, heading=180.0, us_dropout=1.0)
+        self.assertEqual(car.bumps, 1)
+        self.assertEqual(brain.map.touches, [])
 
 
 class NoisyRunTest(unittest.TestCase):

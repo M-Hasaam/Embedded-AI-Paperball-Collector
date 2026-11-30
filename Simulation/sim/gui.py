@@ -37,9 +37,9 @@ LEGEND = ((R.CAR, "Car (the nose points where it drives)"), (R.ROUTE_COLOUR, "Pl
           (R.BAD, "Obstacles and walls it has found"), (R.PENDING_BLUE, "Ball seen, to come back for"), (R.BALL, "Ball"), (R.BIN, "Bin"), (R.OBSTACLE_EDGE, "Fixed obstacle"),
           (R.TEMP_EDGE, "Obstacle that comes and goes"), (R.LEG, "Chair leg"), (R.TRAIL, "Where it just drove"))
 
-STRATEGY_LABELS = {"map": "Map-guided scanning", "lanes": "Lanes (lawnmower)"}
+STRATEGY_LABELS = {"map": "Map-guided scanning", "lanes": "Zigzag sweep (lanes)"}
 STRATEGY_HINTS = {"map": "Stops where the most floor has never been looked at, spins to look, plans a path to the next stop. Finds balls quickly.",
-                  "lanes": "Drives straight lanes across the arena, 70 cm apart, looking ahead at every step. Hardly spins; takes longer to finish a pass."}
+                  "lanes": "Sweeps the arena back and forth in lanes 70 cm apart, going round obstacles. No spinning to search."}
 ARENAS = {"empty": "Empty arena: just the bin and the balls",
           "clutter": "Cluttered: a table, a box, chair legs, and two boxes that come and go"}
 
@@ -97,7 +97,7 @@ class SimWindow:
         self.arena_var = tk.StringVar(value="clutter")
         self.seed_var = tk.IntVar(value=8)
         self.balls_var = tk.IntVar(value=5)
-        self.strategy_var = tk.StringVar(value=STRATEGY_LABELS["map"])
+        self.strategy_var = tk.StringVar(value=STRATEGY_LABELS["lanes"])
         self.rechecks_var = tk.IntVar(value=1)          # one extra round: measured to recover most of the balls the camera missed
         self.minutes_var = tk.IntVar(value=15)
         self.batch_var = tk.IntVar(value=10)
@@ -174,7 +174,7 @@ class SimWindow:
         self._row(p, "Time limit (minutes)", lambda r: ttk.Spinbox(r, from_=1, to=60, textvariable=self.minutes_var, width=7))
         self.strategy_combo = self._row(p, "Search", lambda r: ttk.Combobox(r, textvariable=self.strategy_var, values=list(STRATEGY_LABELS.values()),
                                                                            state="readonly", width=19))
-        self.strategy_hint = ttk.Label(p, text=STRATEGY_HINTS["map"], style="Muted.TLabel", wraplength=270, justify="left")
+        self.strategy_hint = ttk.Label(p, text=STRATEGY_HINTS["lanes"], style="Muted.TLabel", wraplength=270, justify="left")
         self.strategy_hint.pack(anchor="w", pady=(0, 4))
         self.strategy_combo.bind("<<ComboboxSelected>>", lambda e: self.strategy_changed())
         self._row(p, "Extra check rounds", lambda r: ttk.Spinbox(r, from_=0, to=3, textvariable=self.rechecks_var, width=7))
