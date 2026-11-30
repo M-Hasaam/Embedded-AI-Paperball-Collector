@@ -2764,17 +2764,18 @@ class Dashboard:
         self._build_right_column(root)
 
     def _build_header(self, header):
-        """The top bar: the title, the window buttons and the two connection messages."""
+        """The top bar: the title and the window buttons on the left, the two connection messages on the right. The messages change
+        length all the time while something is not connected, so nothing that is clicked sits beside them."""
         tk.Label(header, text="LitterVision", bg=BG, fg=TEXT, font=(FONT, 20, "bold")).pack(side="left")
         tk.Label(header, text="  car dashboard", bg=BG, fg=MUTED, font=(FONT, 12)).pack(side="left", pady=(7, 0))
+        buttons = (("Collect", self.open_collect_window), ("Moves", self.open_moves_window),
+                   ("Pulse chart", self.open_pulse_window), ("Path map", self.open_path_window))
+        for i, (label, command) in enumerate(buttons):
+            self._button(header, label, command).pack(side="left", padx=(16 if i == 0 else 8, 0))
         self.car_badge = self._badge(header, "CAR (BLE)", self.car_text)
         self.car_badge.pack(side="right")
         self.cam_badge = self._badge(header, "CAMERA (WiFi)", self.cam_text)
         self.cam_badge.pack(side="right", padx=(0, 8))
-        self._button(header, "Path map", self.open_path_window).pack(side="right", padx=(0, 8))
-        self._button(header, "Pulse chart", self.open_pulse_window).pack(side="right", padx=(0, 8))
-        self._button(header, "Moves", self.open_moves_window).pack(side="right", padx=(0, 8))
-        self._button(header, "Collect", self.open_collect_window).pack(side="right", padx=(0, 8))
         self.header, self._badge_fit = header, None
         self._badge_font = tkfont.Font(font=self.cam_badge.text.cget("font"))
         header.bind("<Configure>", lambda e: self._fit_badges())

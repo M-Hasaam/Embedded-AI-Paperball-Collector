@@ -86,6 +86,40 @@ class LayoutStableTest(unittest.TestCase):
         self.assertEqual(self.sizes(), before)
 
 
+    def header_buttons(self):
+        """{label: widget} of the window buttons in the top bar."""
+        wanted = ("Collect", "Moves", "Pulse chart", "Path map")
+        return {w.cget("text"): w for w in self.app.header.winfo_children() if "text" in w.keys() and w.cget("text") in wanted}
+
+    def test_the_window_buttons_stay_put_while_the_connection_messages_change(self):
+        app = self.app
+        buttons = self.header_buttons()
+        self.assertEqual(len(buttons), 4)
+        places = []
+        for camera, car in (("x", "x"), ("Connecting to 192.168.4.1:8080 ...", "Connected to AI_Car (2.5 s)"),
+                            ("Connected", "Looking for AI_Car over Bluetooth (attempt 12) ...")):
+            app.cam_text.set(camera)
+            app.car_text.set(car)
+            self.win.update()
+            places.append({name: b.winfo_x() for name, b in buttons.items()})
+        self.assertEqual(places[0], places[1])
+        self.assertEqual(places[0], places[2])
+
+    def test_the_window_buttons_sit_by_the_title_clear_of_the_messages(self):
+        app = self.app
+        app.cam_text.set("Connecting to 192.168.4.1:8080 ...")
+        for width in (1600, 1100, 900):
+            self.win.geometry(f"{width}x900+3000+3000")
+            self.win.update()
+            buttons = self.header_buttons()
+            order = sorted(buttons, key=lambda name: buttons[name].winfo_x())
+            self.assertEqual(order, ["Collect", "Moves", "Pulse chart", "Path map"], width)
+            title_end = max(w.winfo_x() + w.winfo_width() for w in app.header.winfo_children()
+                            if "text" in w.keys() and w.cget("text").strip() in ("LitterVision", "car dashboard"))
+            self.assertTrue(title_end <= buttons["Collect"].winfo_x() <= title_end + 40, f"not next to the title at {width} px")
+            last = buttons["Path map"]
+            self.assertLessEqual(last.winfo_x() + last.winfo_width(), app.cam_badge.winfo_x(), f"overlap at {width} px")
+
     def test_the_gripper_reading_does_not_make_the_window_taller(self):
         # a block of its own for the gripper sensor made the window 91 px taller (957 instead of 866) and cut off the Drive card
         self.win.update_idletasks()
