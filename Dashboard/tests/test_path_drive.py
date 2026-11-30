@@ -301,8 +301,8 @@ class StopDistanceTest(unittest.TestCase):
 
 class ArmPoseTest(unittest.TestCase):
     def test_the_pose_is_told_from_the_servo_sliders(self):
-        for angles, pose in (([100, 135, 40, 90], "closed"), ([99, 137, 42, 90], "closed"), ([90, 120, 90, 90], "default"),
-                             ([100, 120, 90, 90], "other"), ([100, 135, 60, 90], "other")):
+        for angles, pose in (([180, 135, 40, 90], "closed"), ([179, 137, 42, 90], "closed"), ([90, 120, 90, 90], "default"),
+                             ([180, 120, 90, 90], "other"), ([180, 135, 60, 90], "other")):
             self.assertEqual(dashboard.arm_pose(angles), pose, angles)
 
 

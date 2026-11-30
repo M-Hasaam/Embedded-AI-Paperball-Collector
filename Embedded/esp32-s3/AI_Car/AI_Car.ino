@@ -195,7 +195,7 @@ const int SERVO_MAX_US = 2400;
 bool servoAttached[4] = {false, false, false, false};   // one flag per servo (NUM_SERVOS is declared above)
 
 const int SERVO_ANGLE_MIN[NUM_SERVOS] = {0, 80, 40, 0};         // lowest angle per servo (elbow 80, shoulder 40)
-const int SERVO_ANGLE_MAX[NUM_SERVOS] = {120, 180, 170, 180};  // highest angle per servo (gripper 120, shoulder 170)
+const int SERVO_ANGLE_MAX[NUM_SERVOS] = {180, 180, 170, 180};  // highest angle per servo (gripper 180 with the 2.5:1 gears, shoulder 170)
 // These are compiled into the firmware, so they hold after every restart and re-flash. writeServo() clamps to them too.
 
 int clampElbowForShoulder(int angle);   // defined below, with the elbow limit table
@@ -1877,7 +1877,7 @@ void setup() {
 
   Serial.println("AI_Car BLE Ready");
   Serial.println("Motor commands: U, D, L, R, S");
-  Serial.println("Servo commands: V<0-3> <angle 0-180 (servo 0: 0-120)> <speed 1-600 deg/sec>, e.g. V0 90 60");
+  Serial.println("Servo commands: V<0-3> <angle 0-180> <speed 1-600 deg/sec>, e.g. V0 90 60");
 }
 
 // Status light: steady green = a client is connected, slow green blink = advertising (waiting),

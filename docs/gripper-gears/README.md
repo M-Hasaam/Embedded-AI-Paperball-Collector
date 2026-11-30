@@ -47,8 +47,8 @@ upper layer over. The upper layer has fewer teeth: the ones at the opening are l
 
 ## 3. Fit
 
-Fit the gears with the software **as it is now**: it limits the gripper to 120, which keeps newly fitted jaws about 24
-degrees from closed.
+The gripper's limit is now 180 (section 4). While fitting, do not move the slider past 120 until you know where the jaws
+touch: at 120 newly fitted jaws are about 24 degrees from closed.
 
 1. **Screw the horn into the servo gear first**, in the pocket, through the slot. It cannot be done afterwards: the lower
    layer lies between the horn and the servo.
@@ -77,9 +77,10 @@ The big gear has spare teeth, so it can be seated up to **two teeth towards open
 
 ## 4. Only then change the software
 
-Not done yet. **Do not do this with the old gears fitted:** they would be driven far past closed.
+Step 1 is done; steps 2 to 5 need the angle at which your jaws touch. **Do not use this software with the old gears
+fitted:** they could be driven far past closed.
 
-1. **Limits:** raise the gripper's from 120 to **180** in `SERVO_ANGLE_MAX` (`AI_Car.ino`), in `SERVO_MAX_ANGLES` and the
+1. **Limits (done):** the gripper's is **180** in `SERVO_ANGLE_MAX` (`AI_Car.ino`), in `SERVO_MAX_ANGLES` and the
    gripper's entry of `SERVO_RANGE_DEFAULT` (`Dashboard/dashboard.py`), and in `SERVO_MAX_ANGLES` (`control_car.py`).
 2. **Find the closing angle:** raise the slider slowly until the jaws just touch the ball (or each other, empty). Expect
    somewhere near 180, but go by what you see.

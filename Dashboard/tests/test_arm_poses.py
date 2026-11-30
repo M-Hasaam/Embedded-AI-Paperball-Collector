@@ -1,3 +1,4 @@
+import re
 import sys
 import types
 import unittest
@@ -21,7 +22,7 @@ class ArmPoseButtonsTest(unittest.TestCase):
     def test_all_closed_moves_every_servo_to_the_closed_pose(self):
         app = self.app()
         dashboard.Dashboard._set_closed_servos(app)
-        self.assertEqual(app.set_to, {0: 100, 1: 135, 2: 40, 3: 90})          # gripper, elbow, shoulder, servo 4
+        self.assertEqual(app.set_to, {0: 180, 1: 135, 2: 40, 3: 90})          # gripper (empty jaws touch at 180), elbow, shoulder, servo 4
         self.assertEqual(self.sent, [0, 1, 2, 3])
 
     def test_all_default_still_does_what_it_did(self):
@@ -43,6 +44,26 @@ class ArmPoseButtonsTest(unittest.TestCase):
         for shoulder in range(40, 171):
             low, high = elbow_window(shoulder)
             self.assertTrue(low <= dashboard.SERVO_CLOSED_ANGLES[1] <= high, shoulder)
+
+
+class GripperRangeTest(unittest.TestCase):
+    """The 2.5:1 gripper gears use the servo's whole range; the car, the dashboard and the control app must agree."""
+
+    def listed(self, path, name):
+        text = (Path(__file__).resolve().parents[2] / path).read_text(encoding="utf-8")
+        found = re.search(name + r"[^=\n]*=\s*[\[{]([0-9, ]+)[\]}]", text)
+        return [int(v) for v in found.group(1).split(",")]
+
+    def test_the_gripper_goes_from_0_to_180(self):
+        self.assertEqual((dashboard.SERVO_MIN_ANGLES[0], dashboard.SERVO_MAX_ANGLES[0]), (0, 180))
+        self.assertEqual(dashboard.SERVO_RANGE_DEFAULT[0], (0, 180))               # the slider reaches it without adjusting
+
+    def test_the_car_and_the_control_app_have_the_same_limits_as_the_dashboard(self):
+        firmware = "Embedded/esp32-s3/AI_Car/AI_Car.ino"
+        self.assertEqual(self.listed(firmware, "SERVO_ANGLE_MAX"), dashboard.SERVO_MAX_ANGLES)
+        self.assertEqual(self.listed(firmware, "SERVO_ANGLE_MIN"), dashboard.SERVO_MIN_ANGLES)
+        control = "Embedded/esp32-s3/AI_Car/control_car.py"
+        self.assertEqual(self.listed(control, "SERVO_MAX_ANGLES"), dashboard.SERVO_MAX_ANGLES)
 
 
 if __name__ == "__main__":
