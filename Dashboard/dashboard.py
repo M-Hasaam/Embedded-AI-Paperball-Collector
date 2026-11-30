@@ -19,6 +19,7 @@ import statistics
 import struct
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 import tkinter as tk
@@ -32,14 +33,22 @@ from bleak import BleakClient, BleakScanner
 from PIL import Image, ImageTk
 
 from helpers.ball_detector import DetectorWorker, draw_detections, summarize
-from helpers.ball_approach import Approach, BallTracker, Reading
+from helpers.ball_approach import Approach, BallTracker, Reading, Telemetry
 from helpers.ball_distance import (CALIB_FILE, CalibrationError, DistanceModel, draw_guides, draw_spot_marker, load_model,
                                    save_model)
+from helpers.elbow_limit import elbow_window
+from helpers.floor import Floor, dot_offset, load_zero, save_zero, tilt_words
 from helpers.grab_spot import SPOT_FILE, GrabSpot, GrabSpotError, load_spot, save_spot
+from helpers.mpu_log import MpuLog
+from helpers.path_settings import (ASSISTS, SPEEDS, SWITCH, TRUSTS, Odometer, PathSettings, load_settings, save_settings,
+                                   wheels_disagree)
 from helpers.paths import DATA_DIR, data_file
 from helpers.recorder import DEFAULT_RATE, RATES, FrameRecorder
-from helpers.moves import (MAX_DRIVE_CM, MAX_TURN_DEG, MAX_WAIT_S, MOVES_DIR, MoveFileError, MovePlayer, arm_step, describe_step,
-                   drive_step, load_move, new_move, save_move, turn_step, validate_move, wait_step)
+from helpers.sensor_watch import SensorWatch
+from helpers import touchpad
+from helpers.moves import (MAX_DRIVE_CM, MAX_REPEATS, MAX_TURN_DEG, MAX_WAIT_S, MOVES_DIR, REPEAT_PAUSE_S, LogTail, MoveFileError,
+                   MovePlayer, Readings, RepeatPlayer, arm_step, describe_step, drive_step, front_text, load_move, new_move,
+                   save_move, turn_step, validate_move, wait_step)
 
 # ---------------------------------------------------------------- settings
 # Camera (ESP32 WiFi bridge)
@@ -90,6 +99,7 @@ SERVO_MAX_ANGLES = [120, 180, 170, 180]
 SERVO_RANGE_DEFAULT = [(0, 100), (80, 180), (40, 170), (0, 180)]   # each servo slider's range at start-up; adjustable in the UI
 SERVO_RANGE_GAP = 5                       # the two ends of the range slider stay at least this far apart
 SERVO_DEFAULT_ANGLES = [90, 120, 90, 90]   # keep in sync with SERVO_DEFAULTS in AI_Car.ino (elbow at 90 hits the ultrasonic sensor)
+SERVO_CLOSED_ANGLES = [100, 135, 40, 90]    # the "All closed" button: gripper shut, shoulder at 40, elbow as low as it may there
 SERVO_SPEED = 60                  # default deg/s
 SERVO_MEMORY_FILE = data_file("servo_last_angles.json")   # where each servo was left (so a restart starts from there)
 CAR_SPEED_DEFAULT = 100           # wheel speed in percent for driving straight (forward / backward)
@@ -102,13 +112,33 @@ ENCODER_LIVE_S = 1.0              # encoder data older than this is treated as m
 ENCODER_MAX_JUMP_CM = 1000.0      # sanity limit only: a car reboot disconnects BLE, which already resets the baseline.
                                   # (60 cm used to drop real driving when BLE notifications were delayed for ~1 s)
                                   # (if the wheels only hum, the dashboard raises these by itself - stall detection)
+ARM_POSE_TOL_DEG = 3              # the servo sliders this close to a pose's angles count as that pose
+APPROACH_SLOW_CM = 25.0           # an obstacle nearer than the stop distance, this and the drive: drive slowly, and not further
+FAST_BRAKE_CM = 18.0              # during a fast drive, brake when something is nearer than the stop distance and this
+SLOW_BRAKE_CM = 6.0               # during a slow drive, look again when something new is nearer than the stop distance and this
+MIN_ROOM_CM = 2.0                 # less room than this in front of the stop distance: the car is at the obstacle
+CAR_LENGTH_CM, CAR_WIDTH_CM = 34.0, 16.0     # the car with the arm all closed, as drawn on the path map
+ARM_BEYOND_SENSOR_CM = 3.0                   # the closed arm's tip is this far in front of the distance sensor
+SENSOR_AHEAD_CM = CAR_LENGTH_CM / 2 - ARM_BEYOND_SENSOR_CM      # the sensor, ahead of the point the car turns about
+HAND_BRAKE_CM = 25.0              # driving by hand it brakes this far before the stop distance (it rolls 10-20 cm more) ...
+APPROACH_REACH_CM = 40.0          # ... and then creeps the rest with its own drives, never further than this beyond it
+HAND_BRAKE_SETTLE_S, HAND_PRESS_SETTLE_S = 0.9, 0.4      # the car comes to rest before that reading (after braking / a press)
+DRIVE_OVER_CM = 1.5               # a drive of the car's own ends about this much past what it was asked
+HAND_SLOW_PCT = 50                # further out, hand driving near an obstacle is limited to this speed ...
+HAND_CLEAR_CM = 5.0               # ... which is given back only this much beyond where it was taken
+HAND_FRESH_S = 1.0                           # a distance reading older than this proves nothing
+MIN_FAST_CM = 10.0                # a fast part shorter than this is not worth it: it overshoots (3 cm at 100% went 8)
+WALL_WIDE_CM, WALL_THICK_CM = 14.0, 3.0      # how an obstacle is drawn on the map, across the way and along it
+SAME_OBSTACLE_CM = 10.0           # two sightings this close together are one obstacle
+OBSTACLE_SETTLE_S = 1.0           # after stopping for one, its place is taken again once the car has come to rest
+OBSTACLE_SEEN_CM = 60.0           # ... if the sensor still sees something this close
 BACK_SPEED_RATIO = 1.0            # reverse speed / forward speed (measure it: a 10% gap = ~5% error on the way home)
 TEST_DRIVE_S = 3.0                # length of the calibration drive
 SERVO_SEND_INTERVAL = 0.06        # seconds between live commands while dragging
 
 # Flip to -1 if a direction shows backwards for how the MPU is mounted.
 YAW_SIGN = 1                      # +1: turning the car left gives a positive heading
-PITCH_SIGN = 1                    # +1: positive = front tilted up
+PITCH_SIGN = -1                   # shown: positive = front tilted up; the car sends the opposite (seen with its back raised)
 ROLL_SIGN = 1                     # +1: positive = leaning right
 
 DIST_WARN_CM = 50                 # amber below this
@@ -349,6 +379,7 @@ class PathTracker:
         self.total_cm = 0.0
         self.points = [(0.0, 0.0, "out")]
         self.corners = [(0.0, 0.0)]
+        self.obstacles = []            # [x, y, heading it was seen at] of what stopped a path: the near side of each
         self.phase = "out"             # "out" while exploring, "back" while returning
         self.cmd = "S"
         self._moving, self._val = False, 0.0
@@ -365,6 +396,18 @@ class PathTracker:
         self._last_wrapped = wrapped
         self.gz = gz
         self.yaw_time = time.monotonic() if now is None else now
+
+    def add_obstacle(self, distance_cm):
+        """The front sensor sees something `distance_cm` away: note where that is on the map. Returns the entry."""
+        h = math.radians(self.heading)
+        away = SENSOR_AHEAD_CM + distance_cm
+        wall = [self.x - math.sin(h) * away, self.y + math.cos(h) * away, self.heading]
+        for old in self.obstacles:
+            if math.hypot(old[0] - wall[0], old[1] - wall[1]) <= SAME_OBSTACLE_CM:
+                old[:] = wall                      # seen again: the newest sighting counts
+                return old
+        self.obstacles.append(wall)
+        return wall
 
     def set_command(self, cmd):
         """Call whenever a drive command (U D L R S) is sent to the car."""
@@ -475,6 +518,14 @@ def remaining_along_heading(x, y, heading_deg, tx, ty):
     return (tx - x) * -math.sin(h) + (ty - y) * math.cos(h)
 
 
+def arm_pose(angles):
+    """Which pose the arm stands in, from the four servo sliders: "closed", "default" or "other"."""
+    for pose, wanted in (("closed", SERVO_CLOSED_ANGLES), ("default", SERVO_DEFAULT_ANGLES)):
+        if all(abs(a - b) <= ARM_POSE_TOL_DEG for a, b in zip(angles, wanted)):
+            return pose
+    return "other"
+
+
 def servo_commands(index, angle, speed, last_angle=None):
     """The commands that move one servo: V<i> <angle> <speed>. For the first command since the car started (its servos are
     idle) pass the angle the arm was left at: the car is told with H<i> first and then glides from there instead of snapping."""
@@ -487,97 +538,245 @@ def servo_commands(index, angle, speed, last_angle=None):
 class PathRunner:
     """Drives a list of steps on its own, re-aiming before every leg.
 
-    Steps: ["goto", x, y]          turn towards the point (gyro), then drive forward until the estimate reaches it
+    Steps: ["goto", x, y]          turn towards the point (gyro), then drive until the estimate is there
            ["turn_to", heading]    in-place turn: the car turns itself by the angle (Y command, closed loop on its gyro)
-           ["move", cm, tx, ty]    (made from a goto) forward drive; tx/ty let it stop when the estimate arrives
-    tick(now, gz) must be called every ~30 ms; send(cmd) sends a drive command to the car.
+           ["move", cm, x, y]      (made from a goto) the straight drive to the point, in one or more drives
+           ["approach", stop]      creep up to what the front sensor sees, as far as the stop distance (see approach())
+    The car stops each drive by itself on its wheel encoders (the M command), so no Bluetooth delay makes it run past: fast
+    while far from the point, slow for the last part (see helpers/path_settings.py). tick(now, gz) must be called every ~30 ms.
+    car: drive(cm, pct, assist), cancel(), drive_busy(), drive_ok(), drive_why(), wheels(). send(cmd) sends other commands.
+    Near an obstacle it does not rely on reacting (the car rolls on after a stop sent over Bluetooth): it drives slowly and
+    only as far as the room in front of the stop distance, which depends on the arm's pose (get_pose).
     """
-    TURN_TOL_DEG = 2.0
+    TURN_TOL_DEG = 2.0          # for a single turn (the buttons, Collect, Moves); a path takes its tolerance from the settings
     SETTLE_S = 0.45             # wait for the car to stop before judging a turn
+    DRIVE_SETTLE_S = 0.45       # ... and for the last wheel readings after a drive
     MAX_CORRECTIONS = 2         # the car already turns to within about 1.5 degrees; this only catches a missed turn
+    MAX_DRIVES = 4              # drives towards one point before it is left as it is
     TURN_TIMEOUT_S = 15.0
-    GOTO_TOL_CM = 3.0
     TURN_MOVING_DPS = 10.0      # the car counts as turning faster than this ...
     TURN_QUIET_S = 0.35         # ... and as done once it has been slower than that for this long
+    SAMPLE_S = 0.5              # while a drive runs, the log gets a line this often
+    BRAKE_SETTLE_S = 0.9        # after braking for an obstacle: the car needs longer to come to rest
 
-    def __init__(self, tracker, send, get_speed, get_dist, on_finish=None):
-        self.tracker, self.send = tracker, send
-        self.get_speed, self.get_dist = get_speed, get_dist
+    def __init__(self, tracker, send, get_dist, car=None, get_settings=PathSettings, on_finish=None, get_pose=lambda: "other"):
+        self.tracker, self.send, self.get_dist = tracker, send, get_dist
+        self.get_pose = get_pose
+        self.drive_fast, self.drive_clear = False, None      # the running drive: fast? and the room expected at its end
+        self.car, self.get_settings = car, get_settings
         self.on_finish = on_finish
         self.active = False
         self.status = "Idle"
         self.label = ""
+        self.path = False                # a planned path or the way back (not a single turn)
         self.steps, self.idx, self.state = [], 0, "idle"
         self.legs_done = self.legs_total = 0
         self.last_turn_error = None
         self.turn_started, self.turn_moved, self.quiet_since = 0.0, False, None
-        self.coast_cm = 10.0            # how far the car rolls on after a stop command; learned from every leg (it was 10-15 cm)
-        self.stop_at = None             # where the stop command for the leg was sent
-        self.log_file = data_file("path_runner_log.txt")   # one line per step, to see where a return goes wrong
-        self.move_from = None
+        self.started = self.sample_at = 0.0
+        self.target = None               # the point the car is driving to
+        self.drives, self.reversed = 0, False
+        self.drive_cm, self.drive_from = 0.0, None
+        self.wall = None                 # (time to look again, the obstacle that stopped the car)
+        self.log_file = data_file("path_runner_log.txt")   # everything a path did, to see where it goes wrong
 
     def _log(self, now, text):
         tr = self.tracker
         try:
             with open(self.log_file, "a", encoding="utf-8") as f:
-                f.write(f"{now:9.2f}  pos=({tr.x:7.1f},{tr.y:7.1f}) heading={tr.heading_now(now):7.1f}  {text}\n")
+                f.write(f"{time.strftime('%H:%M:%S')} {now:9.2f}  pos=({tr.x:7.1f},{tr.y:7.1f}) "
+                        f"heading={tr.heading_now(now):7.1f}  {text}\n")
         except OSError:
             pass
 
     def _begin_turn(self, now, target):
         """Ask the car to turn by the remaining angle on its own (it runs the loop on its gyro, no Bluetooth delay)."""
         err = wrap180(target - self.tracker.heading_now(now))
-        self._log(now, f"TURN start: to {target:.1f}, error {err:.1f} (the car turns by itself: Y{err:.1f})")
-        self.send(f"Y{err:.1f}")
+        extra = self.get_settings().turn_extra_deg if self.path else 0.0        # the car stops about this much short
+        asked = err + math.copysign(extra, err)
+        self._log(now, f"TURN start: to {target:.1f}, error {err:.1f} (the car turns by itself: Y{asked:.1f})")
+        self.send(f"Y{asked:.1f}")
         self.turn_started, self.turn_moved, self.quiet_since = now, False, None
+        self.turn_from = self.tracker.heading_now(now)
         self.state = "fwturn"
 
-    def start(self, steps, label, now):
+    def _turn_tolerance(self):
+        return self.get_settings().turn_within_deg if self.path else self.TURN_TOL_DEG
+
+    def start(self, steps, label, now, path=False):
         if not steps:
             self.status = f"{label}: nothing to do"
             return False
         self.steps = [list(s) for s in steps]
-        self.idx, self.label, self.state = 0, label, "next"
+        self.idx, self.label, self.state, self.path = 0, label, "next", path
         self.legs_done, self.legs_total = 0, sum(1 for s in steps if s[0] == "goto")
-        self.last_turn_error = None
+        self.last_turn_error, self.target, self.started = None, None, now
+        self.wall = None
         self.active = True
         self.status = f"{label}: starting"
         self._log(now, f"START {label}: " + ", ".join(
             "goto(%.0f,%.0f)" % (s[1], s[2]) if s[0] == "goto" else "%s(%.0f)" % (s[0], s[1]) for s in steps))
+        if path:
+            self._log(now, f"SETTINGS {self.get_settings().describe()}")
+            self._log(now, f"arm {self.get_pose()}: stop {self._stop_cm():g} cm from an obstacle")
         return True
+
+    def approach(self, now, rest):
+        """Once the car has rested `rest` seconds: creep up to what the front sensor sees, as far as the stop distance, with
+        the car's own drives. (Hand driving hands over to this near an obstacle.)"""
+        self.start([["approach", self._stop_cm()]], "Approach", now)
+        self._log(now, f"arm {self.get_pose()}: stop {self._stop_cm():g} cm from an obstacle")
+        self.state, self.settle_until = "rest", now + rest
+        self.status = "Creeping up to the obstacle (let go to stop)"
 
     def abort(self, reason):
         if not self.active:
             return
         self._log(time.monotonic(), f"ABORT: {reason}")
         self.active, self.state = False, "idle"
+        self.tracker.set_command("S")
         self.send("S")
         self.status = f"{self.label} stopped: {reason}"
         if self.on_finish:
             self.on_finish(False)
 
-    def _finish(self):
+    def _finish(self, now):
         self.active, self.state = False, "idle"
         self.send("S")
         extra = f" (turn error {self.last_turn_error:+.1f}°)" if self.last_turn_error is not None else ""
         self.status = f"{self.label}: done{extra}"
+        if self.path:
+            end = "" if self.target is None else (f"; ended {math.hypot(self.target[0] - self.tracker.x, self.target[1] - self.tracker.y):.1f}"
+                                                  f" cm from the last point")
+            self._log(now, f"DONE {self.label} in {now - self.started:.1f} s{end}")
         if self.on_finish:
             self.on_finish(True)
+
+    # -- obstacles --
+    def _stop_cm(self):
+        return self.get_settings().stop_cm(self.get_pose())
+
+    def _stop_for_obstacle(self, now, distance):
+        wall = self.tracker.add_obstacle(distance)
+        self.wall = (now + OBSTACLE_SETTLE_S, wall)
+        self._log(now, f"OBSTACLE {distance:.0f} cm ahead (arm {self.get_pose()}, stop distance {self._stop_cm():g} cm), "
+                       f"drawn at ({wall[0]:.1f},{wall[1]:.1f})")
+        self.abort("obstacle ahead")
+        if self.label == "Approach":                    # not a failure: this is where it was to go
+            self.status = f"Stopped {distance:.0f} cm before the obstacle (limit {self._stop_cm():g} cm)"
+
+    def _brake(self, now, distance, why):
+        """Stop the running drive and look again: the next drive is planned with the obstacle in mind."""
+        self.send("S")
+        self.car.cancel()
+        self._log(now, f"BRAKE: {why}, {distance:.0f} cm ahead")
+        self.state, self.settle_until = "drive_settle", now + self.BRAKE_SETTLE_S
+
+    # -- driving to a point --
+    def _remaining(self, now):
+        tr = self.tracker
+        return remaining_along_heading(tr.x, tr.y, tr.heading_now(now), *self.target)
+
+    def _next_drive(self, now):
+        """The next straight drive towards the point, or the end of this leg."""
+        s = self.get_settings()
+        left = self._remaining(now)
+        ahead = self.get_dist()
+        room = None if ahead is None else ahead - self._stop_cm()       # how far the car may still go
+        creeping = self.label == "Approach"
+        if creeping and ahead is None:
+            return self.abort("no distance reading")
+        if left > s.arrive_cm and room is not None and room < MIN_ROOM_CM:
+            if self.drives:
+                self._log(now, f"no room left to the point ({left:.1f} cm to go)")
+            return self._stop_for_obstacle(now, ahead)
+        if abs(left) <= s.arrive_cm or (left < 0 and self.reversed) or self.drives >= self.MAX_DRIVES:
+            return self._end_leg(now, left)
+        if left < 0:
+            self.reversed = True                       # went past: back up once
+            kind, cm, pct = "back", left, s.slow_pct
+        elif left - s.slow_within_cm >= max(MIN_FAST_CM, s.arrive_cm) and not creeping:
+            kind, cm, pct = "fast", left - s.slow_within_cm, s.fast_pct
+        else:
+            kind, cm, pct = "slow", left, s.slow_pct
+        if cm > 0 and room is not None and room < cm + APPROACH_SLOW_CM:
+            # something stands within reach of this drive: creep, and never further than the room there is
+            kind, pct = ("up to the obstacle" if room < left else "slow"), s.slow_pct
+            cm = min(left, max(room - DRIVE_OVER_CM, 0.5))
+        self.drive_fast = kind == "fast"
+        self.drive_clear = None if ahead is None or cm < 0 else ahead - cm
+        if self.drives == 0:
+            self.tracker.set_command("U")              # the map: one straight stretch, its end becomes a corner
+        self.drive_cm, self.drive_from = cm, self.car.wheels()
+        if not self.car.drive(round(cm, 1), pct, s.assist_mode()):
+            return self.abort("could not start the drive")
+        self.drives += 1
+        self.state, self.sample_at = "driving", now + self.SAMPLE_S
+        self._log(now, f"DRIVE {kind}: {cm:.1f} cm at {pct}% ({left:.1f} cm to the point, straight assist {s.assist})")
+
+    def _wheel_change(self):
+        now = self.car.wheels()
+        if now is None or self.drive_from is None:
+            return None
+        return now[0] - self.drive_from[0], now[1] - self.drive_from[1]
+
+    def _log_drive_end(self, now):
+        change = self._wheel_change()
+        text = f"DRIVE end: asked {self.drive_cm:.1f} cm"
+        s = self.get_settings()
+        if change is not None:
+            text += f", wheels L {change[0]:+.1f} R {change[1]:+.1f} cm"
+        text += f", now {self._remaining(now):.1f} cm to the point"
+        if change is not None and wheels_disagree(*change, s):
+            believed = "the lower count" if s.trust == "lower" else f"the {s.trust} wheel"
+            text += f"; THE WHEELS DISAGREE (trusting {believed})"
+        self._log(now, text)
+
+    def _end_leg(self, now, left):
+        tr = self.tracker
+        tr.set_command("S")
+        tr.settle_corner()                             # the car is standing still: the corner is where it is
+        away = math.hypot(self.target[0] - tr.x, self.target[1] - tr.y)
+        reached = abs(left) <= self.get_settings().arrive_cm
+        word = f"reached: {away:.1f} cm from it" if reached else f"still {away:.1f} cm from it"
+        self._log(now, f"POINT {self.legs_done} of {self.legs_total} {word} ({left:+.1f} cm along the way) after {self.drives} drives")
+        if self.label == "Return" and len(tr.corners) >= 2:
+            # The car has reached this corner of the way back: it is no longer part of the route still to undo. If the return
+            # is stopped (an obstacle, the stop button) and started again, it carries on from here instead of driving back to
+            # corners it has already passed.
+            tr.corners.pop()
+        self.idx += 1
+        self.state = "next"
+
+    def settle_obstacle(self, now):
+        """Once the car that stopped for an obstacle has come to rest, take the obstacle's place again: distance and position
+        then belong to the same moment. Call this also while nothing is running."""
+        if self.wall is None or now < self.wall[0]:
+            return
+        (_, wall), self.wall = self.wall, None
+        d = self.get_dist()
+        if d is None or d > OBSTACLE_SEEN_CM or wall not in self.tracker.obstacles:
+            return
+        self.tracker.obstacles.remove(wall)
+        wall = self.tracker.add_obstacle(d)
+        self._log(now, f"OBSTACLE after stopping: {d:.0f} cm ahead, drawn at ({wall[0]:.1f},{wall[1]:.1f})")
 
     def tick(self, now, gz):
         if not self.active:
             return
-        tr, tol = self.tracker, self.TURN_TOL_DEG
+        tr = self.tracker
         if self.state == "next":
             if self.idx >= len(self.steps):
-                self._finish()
+                self._finish(now)
                 return
             step = self.steps[self.idx]
             if step[0] == "goto":                      # re-aim from where the car is now
                 dx, dy = step[1] - tr.x, step[2] - tr.y
                 dist = math.hypot(dx, dy)
                 self.legs_done += 1
-                if dist < self.GOTO_TOL_CM:
+                self.target = (step[1], step[2])
+                if dist <= self.get_settings().arrive_cm:
+                    self._log(now, f"POINT {self.legs_done} of {self.legs_total} already reached: {dist:.1f} cm from it")
                     self.idx += 1
                     return
                 bearing = math.degrees(math.atan2(-dx, dy))      # 0 = up, + = left
@@ -585,44 +784,58 @@ class PathRunner:
                 self.steps[self.idx:self.idx + 1] = [["turn_to", bearing], ["move", dist, step[1], step[2]]]
                 self.status = f"{self.label}: leg {self.legs_done}/{self.legs_total}"
                 return
-            if step[0] == "move":
-                v = tr.cm_per_s_100 * self.get_speed() / 100.0 * (1.0 if step[1] > 0 else BACK_SPEED_RATIO)
-                if v <= 0:
-                    self.abort("speed is 0")
-                    return
-                self.move_from = (tr.x, tr.y)
-                self._log(now, f"MOVE start: {step[1]:.1f} cm, time limit {abs(step[1]) / v * (1.0 if len(step) < 4 else 1.6):.1f} s")
-                self.send("U" if step[1] > 0 else "D")
-                self.until = now + abs(step[1]) / v * (1.0 if len(step) < 4 else 1.6)
-                self.state = "moving"
+            if step[0] == "approach":                  # towards what the sensor sees now, but not endlessly far
+                d = self.get_dist()
+                if d is None:
+                    return self.abort("no distance reading")
+                d = min(d, self._stop_cm() + APPROACH_REACH_CM)
+                hr = math.radians(tr.heading_now(now))
+                self.target = (tr.x - math.sin(hr) * d, tr.y + math.cos(hr) * d)
+                self.drives, self.reversed = 0, False
+                self._next_drive(now)
+            elif step[0] == "move":
+                self.target = (step[2], step[3])
+                self.drives, self.reversed = 0, False
+                self._next_drive(now)
             else:                                      # turn_to
                 err = wrap180(step[1] - tr.heading_now(now))
-                if abs(err) <= tol:
+                if abs(err) <= self._turn_tolerance():
                     self.last_turn_error = err
                     self.idx += 1
                     return
                 self.corrections = 0
                 self._begin_turn(now, step[1])
-        elif self.state == "moving":
-            step = self.steps[self.idx]
-            if tr.cmd == "U":
-                d = self.get_dist()
-                if d is not None and d < DIST_STOP_CM:
-                    self.abort("obstacle ahead")
-                    return
-            arrived = now >= self.until
-            if len(step) >= 4:                         # stop when the car will roll to the target point (stop early by the coast)
-                ahead = remaining_along_heading(tr.x, tr.y, tr.heading_now(now), step[2], step[3])
-                margin = max(0.5, self.coast_cm)
-                if (step[1] > 0 and ahead <= margin) or (step[1] < 0 and ahead >= -margin):   # forward, or reversing
-                    arrived = True
-            if arrived:
-                why = "time limit" if now >= self.until else "reached the point"
-                went = math.hypot(tr.x - self.move_from[0], tr.y - self.move_from[1]) if self.move_from else 0.0
-                self._log(now, f"MOVE end ({why}): travelled {went:.1f} cm of {abs(step[1]):.1f}")
-                self.stop_at = (tr.x, tr.y)
-                self.send("S")
-                self.state, self.settle_until, self.after_settle = "settle", now + self.SETTLE_S, "advance"
+        elif self.state == "rest":
+            if now >= self.settle_until:
+                self.state = "next"
+        elif self.state == "driving":
+            if self.drive_cm > 0:
+                d, stop = self.get_dist(), self._stop_cm()
+                if d is not None:
+                    if self.drive_fast:
+                        if d < stop + FAST_BRAKE_CM:
+                            return self._brake(now, d, "something close during a fast drive")
+                    elif d < stop - 1.0:
+                        self._log_drive_end(now)
+                        return self._stop_for_obstacle(now, d)
+                    elif d < stop + SLOW_BRAKE_CM and (self.drive_clear is None or self.drive_clear > stop + 2 * SLOW_BRAKE_CM):
+                        return self._brake(now, d, "something new during a slow drive")
+            if self.car.drive_busy():
+                if now >= self.sample_at:
+                    self.sample_at = now + self.SAMPLE_S
+                    change = self._wheel_change()
+                    wheels = "" if change is None else f"wheels L {change[0]:+.1f} R {change[1]:+.1f} cm since this drive began"
+                    self._log(now, f"  driving: {wheels}")
+                return
+            if not self.car.drive_ok():
+                self._log_drive_end(now)
+                self.abort(f"the drive did not finish: {self.car.drive_why()}")
+                return
+            self.state, self.settle_until = "drive_settle", now + self.DRIVE_SETTLE_S
+        elif self.state == "drive_settle":
+            if now >= self.settle_until:
+                self._log_drive_end(now)
+                self._next_drive(now)
         elif self.state == "fwturn":                   # the car is turning itself: wait until it has stopped
             if now - self.turn_started > self.TURN_TIMEOUT_S:
                 self.abort("turn timed out")
@@ -634,53 +847,72 @@ class PathRunner:
                     self.quiet_since = now
                 elif now - self.quiet_since >= self.TURN_QUIET_S:
                     self._log(now, "TURN car stopped")
-                    self.state, self.settle_until, self.after_settle = "settle", now + self.SETTLE_S, "check"
+                    self.state, self.settle_until = "settle", now + self.SETTLE_S
         elif self.state == "settle":
             if now < self.settle_until:
                 return
-            if self.after_settle == "check":
-                err = wrap180(self.steps[self.idx][1] - tr.heading_now(now))
-                if abs(err) > tol * 1.5 and self.corrections < self.MAX_CORRECTIONS:
-                    self.corrections += 1
-                    self._log(now, f"TURN check: error {err:.1f} -> correction {self.corrections}")
-                    self._begin_turn(now, self.steps[self.idx][1])
-                    return
-                self._log(now, f"TURN done: error {err:.1f}" + ("  (ACCEPTED after the corrections ran out)" if abs(err) > tol * 1.5 else ""))
-                self.last_turn_error = err
-            elif self.stop_at is not None:             # a drive just stopped: how far did it roll on? (smoothed)
-                rolled = math.hypot(tr.x - self.stop_at[0], tr.y - self.stop_at[1])
-                self.coast_cm = min(25.0, max(0.0, 0.5 * self.coast_cm + 0.5 * rolled))
-                self._log(now, f"STOPPED: rolled on {rolled:.1f} cm, coast estimate now {self.coast_cm:.1f} cm")
-                self.stop_at = None
-                done = self.steps[self.idx]
-                if self.label == "Return" and done[0] == "move" and len(done) >= 4 and len(tr.corners) >= 2:
-                    # The car has reached this corner of the way back: it is no longer part of the route still to undo. If the
-                    # return is stopped (an obstacle, the stop button) and started again, it carries on from here instead of
-                    # driving back to corners it has already passed.
-                    tr.corners.pop()
+            tol = self._turn_tolerance()
+            err = wrap180(self.steps[self.idx][1] - tr.heading_now(now))
+            if abs(err) > tol * 1.5 and self.corrections < self.MAX_CORRECTIONS:
+                self.corrections += 1
+                self._log(now, f"TURN check: error {err:.1f} -> correction {self.corrections}")
+                self._begin_turn(now, self.steps[self.idx][1])
+                return
+            turned = wrap180(tr.heading_now(now) - self.turn_from)
+            self._log(now, f"TURN done: error {err:.1f}" + ("  (ACCEPTED after the corrections ran out)" if abs(err) > tol * 1.5 else "")
+                      + f", the last turn moved {turned:+.1f} deg by the gyro")
+            self.last_turn_error = err
             self.idx += 1
             self.state = "next"
 
 
 class PathWindow:
-    """The map: estimated path (blue = going out, green = coming back), click to plan waypoints."""
+    """The map: estimated path (blue = going out, green = coming back), click to plan waypoints. It fits everything into view
+    by itself until you zoom (two fingers apart or together, Ctrl + wheel, or + / -) or drag it (two fingers moving together,
+    or the held button); Fit goes back to that."""
+    ZOOM_STEP = 1.2             # one press of + or -
+    PINCH_STEP = 1.35           # one notch of Ctrl + wheel; a pinch sends many small parts of one
+    PAN_PX = 0.8                # how far the map is dragged, in pixels, for one unit of scrolling (a notch is 120)
+    TOUCH_POLL_MS = 10
+    TOUCH_LOG_BYTES = 500_000
+    CLOSEST_CM = 15.0           # half the height or width of the view, zoomed all the way in ...
+    FARTHEST_CM = 2000.0        # ... and out
+    DRAG_PX = 5                 # the pointer must move this far for a press to be a drag instead of a click
 
-    def __init__(self, app):
+    def __init__(self, app, touch_log=None):
         self.app = app
+        self.touch_log = Path(touch_log) if touch_log else data_file("touchpad_log.txt")     # every gesture, to check them
+        self.touch = None
         win = self.win = tk.Toplevel(app.root)
         win.title("Path map - gyro heading + wheel-encoder distance")
         win.configure(bg=BG)
-        h = min(800, win.winfo_screenheight() - 110)
+        h = min(920, win.winfo_screenheight() - 110)
         win.geometry(f"660x{h}+80+20")
-        win.minsize(520, 560)
+        win.minsize(580, 700)
         win.protocol("WM_DELETE_WINDOW", self.close)
         self.waypoints = []
         self.tf = None
         self._last_draw = 0.0
 
-        self.canvas = tk.Canvas(win, bg="#0a0e14", highlightbackground=LINE, highlightthickness=1)
+        self.canvas = tk.Canvas(win, height=180, bg="#0a0e14", highlightbackground=LINE, highlightthickness=1)
         self.canvas.pack(fill="both", expand=True, padx=12, pady=(12, 6))
-        self.canvas.bind("<Button-1>", self._click)
+        self.canvas.bind("<ButtonPress-1>", self._press)
+        self.canvas.bind("<B1-Motion>", self._drag)
+        self.canvas.bind("<ButtonRelease-1>", self._release)
+        # these are what Tk itself reports; on Windows the touchpad's messages are read directly instead (see _hook_touch)
+        self.canvas.bind("<MouseWheel>", lambda e: self._gesture(False, False, e.delta, e.x, e.y) or "break")
+        self.canvas.bind("<Shift-MouseWheel>", lambda e: self._gesture(True, False, -e.delta, e.x, e.y) or "break")
+        self.canvas.bind("<Control-MouseWheel>", lambda e: self._pinch(e) or "break")
+        self.view = None                 # None = fitted; else (centre x, centre y, half the shorter side) in cm
+        self._held = None                # where a press began, while the button is down
+        zoom = tk.Frame(self.canvas, bg="#0a0e14")
+        zoom.place(relx=1.0, x=-8, y=8, anchor="ne")
+        self.zoom_in_button = app._button(zoom, "+", lambda: self.zoom(self.ZOOM_STEP))
+        self.zoom_out_button = app._button(zoom, "\u2212", lambda: self.zoom(1 / self.ZOOM_STEP))
+        self.fit_button = app._button(zoom, "Fit", self.fit)
+        for button in (self.zoom_in_button, self.zoom_out_button, self.fit_button):
+            button.configure(width=3, padx=4, pady=1, cursor="hand2")
+            button.pack(side="left", padx=(3, 0))
         self.canvas.bind("<Button-3>", lambda e: self._undo_waypoint())
         self.canvas.bind("<Configure>", lambda e: self.refresh(force=True))
 
@@ -690,16 +922,19 @@ class PathWindow:
         self.status_var = tk.StringVar(value="")
         tk.Label(info, textvariable=self.pos_var, bg=BG, fg=TEXT, font=(FONT, 10, "bold"), justify="left").pack(anchor="w")
         tk.Label(info, textvariable=self.status_var, bg=BG, fg=MUTED, font=(FONT, 10)).pack(anchor="w")
-        tk.Label(info, text="Click the map to plan waypoints (right-click removes the last one). Drive by hand and the "
-                            "path is recorded.", bg=BG, fg=MUTED, font=(FONT, 9), wraplength=620, justify="left").pack(anchor="w")
+        tk.Label(info, text="Click the map to plan waypoints (right-click removes the last one). Two fingers apart or together "
+                            "zoom, two fingers moving drag the map. Drive by hand and the path is recorded.", bg=BG, fg=MUTED, font=(FONT, 9),
+                 wraplength=550, justify="left").pack(anchor="w")
 
         row1 = tk.Frame(win, bg=BG)
         row1.pack(fill="x", padx=12, pady=(8, 0))
-        app._button(row1, "Return to start", app.path_return).pack(side="left")
-        app._button(row1, "Run planned path", lambda: app.path_run_plan(self.waypoints)).pack(side="left", padx=6)
+        app._button(row1, "Return to start", self._return).pack(side="left")
+        app._button(row1, "Run planned path", self._run_plan).pack(side="left", padx=6)
         app._button(row1, "ABORT", app.path_abort, danger=True).pack(side="left")
         app._button(row1, "Clear path (here = origin)", app.path_clear).pack(side="right")
         app._button(row1, "Clear plan", self.clear_plan).pack(side="right", padx=6)
+
+        self._build_settings(win)
 
         row2 = tk.Frame(win, bg=BG)
         row2.pack(fill="x", padx=12, pady=(8, 12))
@@ -711,10 +946,137 @@ class PathWindow:
         entry.bind("<Return>", lambda e: self.apply_speed())
         entry.bind("<FocusOut>", lambda e: self.apply_speed())
         app._button(row2, f"Test drive {TEST_DRIVE_S:.0f} s (calibrate)", app.path_test_drive).pack(side="left", padx=6)
+        win.protocol("WM_DELETE_WINDOW", self.close)
+        self._hook_touch()
+
+    # -- how paths are driven (see helpers/path_settings.py) --
+    SETTING_ROWS = (
+        ("Stop before an obstacle:", "stop_closed_cm", "cm arm closed,", "stop_default_cm", "cm arm default,",
+         "stop_other_cm", "cm else"),
+        ("By hand: slow to 50% when closer than", "hand_slow_cm", "cm beyond the stop distance (0 = never)"),
+        ("Drive at", ("fast_pct", SPEEDS), "% until", "slow_within_cm", "cm from a point, then at", ("slow_pct", SPEEDS), "%"),
+        ("A point is reached within", "arrive_cm", "cm.  Turn if over", "turn_within_deg", "° off, asking",
+         "turn_extra_deg", "° extra"),
+        ("Wheels differ by over", "differ_cm", "cm and", "differ_pct", "%: trust the", ("trust", TRUSTS), "wheel"),
+        ("Straight assist", ("assist", ASSISTS), "   Hand driving stops at obstacles", ("manual_guard", SWITCH)),
+    )
+
+    def _build_settings(self, win):
+        # a read-only box keeps its own pale colours unless the style says otherwise: its text could not be read
+        style = ttk.Style(win)
+        style.configure("Dark.TCombobox", fieldbackground=CARD_HI, background=CARD_HI, foreground=TEXT, arrowcolor=TEXT)
+        style.map("Dark.TCombobox", fieldbackground=[("readonly", CARD_HI)], foreground=[("readonly", TEXT)],
+                  selectbackground=[("readonly", CARD_HI)], selectforeground=[("readonly", TEXT)])
+        self.setting_vars = {}
+        for parts in self.SETTING_ROWS:
+            row = tk.Frame(win, bg=BG)
+            row.pack(fill="x", padx=12, pady=(5, 0))
+            for part in parts:
+                if isinstance(part, tuple):                      # a choice
+                    name, options = part
+                    var = self.setting_vars[name] = tk.StringVar(master=win)
+                    box = ttk.Combobox(row, textvariable=var, values=[str(o) for o in options], state="readonly",
+                                       width=max(len(str(o)) for o in options) + 1, font=(FONT, 9), style="Dark.TCombobox")
+                    box.pack(side="left", padx=3)
+                    box.bind("<<ComboboxSelected>>", lambda e: self.apply_settings())
+                elif part.endswith(("_cm", "_deg", "_pct")):     # a number
+                    var = self.setting_vars[part] = tk.StringVar(master=win)
+                    entry = tk.Entry(row, textvariable=var, width=4, justify="center", bg=CARD_HI, fg=TEXT, insertbackground=TEXT,
+                                     relief="flat", highlightthickness=1, highlightbackground=LINE)
+                    entry.pack(side="left", padx=3)
+                    entry.bind("<Return>", lambda e: self.apply_settings())
+                    entry.bind("<FocusOut>", lambda e: self.apply_settings())
+                else:
+                    tk.Label(row, text=part, bg=BG, fg=MUTED, font=(FONT, 9)).pack(side="left")
+        self._show_settings()
+
+    def _show_settings(self):
+        for name, var in self.setting_vars.items():
+            value = getattr(self.app.path_settings, name)
+            var.set(f"{value:g}" if isinstance(value, float) else str(value))
+
+    def apply_settings(self):
+        self.app.apply_path_settings(**{name: var.get() for name, var in self.setting_vars.items()})
+        self._show_settings()                                    # as kept: a value out of range was brought inside it
+
+    def _run_plan(self):
+        self.apply_settings()                                    # a number still being typed counts
+        self.app.path_run_plan(self.waypoints)
+
+    def _return(self):
+        self.apply_settings()
+        self.app.path_return()
 
     def close(self):
         self.app.path_window = None
+        self.release_touch()
         self.win.destroy()
+
+    # -- the touchpad --
+    def _hook_touch(self):
+        try:
+            self.canvas.update_idletasks()
+            self.touch = touchpad.TouchHook(self.canvas.winfo_id())
+        except OSError:
+            self.touch = None                    # Tk's own events are used then (no sideways scrolling)
+        else:
+            self.win.after(self.TOUCH_POLL_MS, self._touch_loop)
+
+    def release_touch(self):
+        if self.touch is not None:
+            self.touch.detach()
+            self.touch = None
+
+    def _touch_loop(self):
+        if self.touch is None:
+            return
+        self._poll_touch()
+        self.win.after(self.TOUCH_POLL_MS, self._touch_loop)
+
+    def _poll_touch(self):
+        """Apply the gestures that have arrived since the last look."""
+        if self.touch is None:
+            return
+        events = self.touch.take()
+        if not events:
+            return
+        left, top = self.canvas.winfo_rootx(), self.canvas.winfo_rooty()
+        lines = []
+        for sideways, ctrl, delta, x, y in events:
+            self._gesture(sideways, ctrl, delta, x - left, y - top)
+            lines.append(f"{'sideways' if sideways else 'vertical'} {delta:+d}{' with Ctrl' if ctrl else ''} -> "
+                         f"{'zoom' if ctrl else 'drag'}")
+        self._log_touch(lines)
+
+    def _log_touch(self, lines):
+        try:
+            if self.touch_log.exists() and self.touch_log.stat().st_size > self.TOUCH_LOG_BYTES:
+                self.touch_log.unlink()
+        except OSError:
+            pass
+        for line in lines:
+            append_log(self.touch_log, line)
+
+    def _gesture(self, sideways, ctrl, delta, x, y):
+        """One scroll from the touchpad (or a wheel) at the pixel (x, y). With Ctrl it is a pinch: zoom. Otherwise two fingers
+        moving together: the map is dragged with them (scrolling up moves it down, scrolling right moves it left)."""
+        if ctrl:
+            self.zoom(self.PINCH_STEP ** (delta / 120.0), at=(x, y))
+        elif sideways:
+            self._two_finger_move(-delta * self.PAN_PX, 0)
+        else:
+            self._two_finger_move(0, delta * self.PAN_PX)
+
+    def _pinch(self, event):
+        self._gesture(False, True, event.delta, event.x, event.y)
+
+    def _two_finger_move(self, dx, dy):
+        """Drag the map by (dx, dy) pixels."""
+        if self.tf is None:
+            return
+        cx, cy, scale, w, h = self.tf
+        self.view = (cx - dx / scale, cy + dy / scale, min(w, h) / 2 / scale)
+        self.refresh(force=True)
 
     def apply_speed(self):
         try:
@@ -740,6 +1102,41 @@ class PathWindow:
         self.waypoints.append((cx + (event.x - w / 2) / scale, cy - (event.y - h / 2) / scale))
         self.refresh(force=True)
 
+    # -- looking around the map --
+    def zoom(self, factor, at=None):
+        """Magnify the map by `factor` (less than 1 = out) about the pixel `at`, which stays where it is; else the middle."""
+        if self.tf is None:
+            return
+        cx, cy, scale, w, h = self.tf
+        x, y = at if at is not None else (w / 2, h / 2)
+        place = cx + (x - w / 2) / scale, cy - (y - h / 2) / scale
+        half = min(max(min(w, h) / 2 / scale / factor, self.CLOSEST_CM), self.FARTHEST_CM)
+        new = min(w, h) / 2 / half
+        self.view = (place[0] - (x - w / 2) / new, place[1] + (y - h / 2) / new, half)
+        self.refresh(force=True)
+
+    def fit(self):
+        self.view = None
+        self.refresh(force=True)
+
+    def _press(self, event):
+        self._held = None if self.tf is None else (event.x, event.y, self.tf, False)
+
+    def _drag(self, event):
+        if self._held is None:
+            return
+        x, y, (cx, cy, scale, w, h), dragged = self._held
+        if not dragged and max(abs(event.x - x), abs(event.y - y)) < self.DRAG_PX:
+            return
+        self._held = (x, y, (cx, cy, scale, w, h), True)
+        self.view = (cx - (event.x - x) / scale, cy + (event.y - y) / scale, min(w, h) / 2 / scale)
+        self.refresh(force=True)
+
+    def _release(self, event):
+        held, self._held = self._held, None
+        if held is not None and not held[3]:             # it never became a drag: a click, which places a point
+            self._click(event)
+
     @staticmethod
     def _grid_step(span):
         for step in (5, 10, 20, 25, 50, 100, 200, 250, 500, 1000):
@@ -755,10 +1152,13 @@ class PathWindow:
         tr, c = self.app.tracker, self.canvas
         w, h = max(c.winfo_width(), 50), max(c.winfo_height(), 50)
         pts = tr.points
-        xs = [p[0] for p in pts] + [x for x, _ in self.waypoints] + [tr.x]
-        ys = [p[1] for p in pts] + [y for _, y in self.waypoints] + [tr.y]
+        reach = CAR_LENGTH_CM / 2                 # the whole car stays in view, not just its middle
+        xs = [p[0] for p in pts] + [x for x, _ in self.waypoints] + [tr.x - reach, tr.x + reach] + [w_[0] for w_ in tr.obstacles]
+        ys = [p[1] for p in pts] + [y for _, y in self.waypoints] + [tr.y - reach, tr.y + reach] + [w_[1] for w_ in tr.obstacles]
         cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
         half = max((max(max(xs) - min(xs), max(ys) - min(ys))) / 2 * 1.2, 60.0)
+        if self.view is not None:                        # zoomed or dragged: it stays where it was put
+            cx, cy, half = self.view
         scale = min(w, h) / 2 / half
         self.tf = (cx, cy, scale, w, h)
 
@@ -801,22 +1201,44 @@ class PathWindow:
             run += list(px(x, y))
         if len(run) >= 4:
             c.create_line(*run, fill=colour, width=3, capstyle="round", joinstyle="round")
+        # obstacles that stopped a path: a red wall across the way, its near side where the sensor saw it
+        for wx, wy, heading in tr.obstacles:
+            h_ = math.radians(heading)
+            along = (-math.sin(h_), math.cos(h_))
+            across = (math.cos(h_), math.sin(h_))
+            corners = [px(wx + across[0] * side * WALL_WIDE_CM / 2 + along[0] * deep,
+                          wy + across[1] * side * WALL_WIDE_CM / 2 + along[1] * deep)
+                       for side, deep in ((-1, 0.0), (1, 0.0), (1, WALL_THICK_CM), (-1, WALL_THICK_CM))]
+            c.create_polygon(*[v for corner in corners for v in corner], fill=BAD, outline="#ffb4ae", width=1, tags=("obstacle",))
+            tx, ty = px(wx + along[0] * (WALL_THICK_CM + 4), wy + along[1] * (WALL_THICK_CM + 4))
+            c.create_text(tx, ty, text="obstacle", fill=BAD, font=(FONT, 8, "bold"), tags=("obstacle",))
         # start marker
         sx, sy = px(0, 0)
         c.create_oval(sx - 6, sy - 6, sx + 6, sy + 6, outline=TEXT, width=2)
         c.create_text(sx + 10, sy + 10, text="start", anchor="nw", fill=TEXT, font=(FONT, 8))
-        # the car (triangle pointing the way it faces; heading + = left / counter-clockwise)
+        # the car, to scale: its outline about the point it turns around, a nose at the front, the sensor as a dot
+        # (heading + = left / counter-clockwise)
         hr = math.radians(tr.heading)
-        fx, fy = -math.sin(hr), -math.cos(hr)      # forward, in pixels
-        rx, ry = math.cos(hr), -math.sin(hr)       # right, in pixels
+        ahead, side = (-math.sin(hr), math.cos(hr)), (math.cos(hr), math.sin(hr))       # forward and right, in map cm
+
+        def on_car(forward, right):
+            return px(tr.x + ahead[0] * forward + side[0] * right, tr.y + ahead[1] * forward + side[1] * right)
+
+        half_long, half_wide = CAR_LENGTH_CM / 2, CAR_WIDTH_CM / 2
+        colour = WARN if self.app.runner.active else "#f0f6fc"
+        body = [on_car(f, r) for f, r in ((half_long, -half_wide), (half_long, half_wide), (-half_long, half_wide),
+                                          (-half_long, -half_wide))]
+        c.create_polygon(*[v for point in body for v in point], fill="", outline=colour, width=2, tags=("car",))
+        nose = [on_car(half_long, 0), on_car(half_long - 9, -half_wide * 0.6), on_car(half_long - 9, half_wide * 0.6)]
+        c.create_polygon(*[v for point in nose for v in point], fill=colour, outline="", tags=("car_nose",))
+        c.create_line(*on_car(SENSOR_AHEAD_CM, -half_wide), *on_car(SENSOR_AHEAD_CM, half_wide), fill=BAD, width=2,
+                      tags=("car_sensor",))                                              # the distance sensor
         X, Y = px(tr.x, tr.y)
-        tip = (X + fx * 14, Y + fy * 14)
-        bl = (X - fx * 8 - rx * 8, Y - fy * 8 - ry * 8)
-        br = (X - fx * 8 + rx * 8, Y - fy * 8 + ry * 8)
-        c.create_polygon(*tip, *bl, *br, fill=WARN if self.app.runner.active else "#f0f6fc", outline="")
+        c.create_oval(X - 3, Y - 3, X + 3, Y + 3, fill=colour, outline="")               # the point the map follows
 
         self.pos_var.set(f"Position  x {tr.x:+.0f} cm   y {tr.y:+.0f} cm      Heading {wrap180(tr.heading):+.0f}°\n"
-                         f"Driven {tr.total_cm:.0f} cm in total      Corners recorded: {len(straighten(tr.corners)) - 1}")
+                         f"Driven {tr.total_cm:.0f} cm in total      Corners recorded: {len(straighten(tr.corners)) - 1}"
+                         + (f"      Obstacles seen: {len(tr.obstacles)}" if tr.obstacles else ""))
         self.status_var.set(self.app.runner.status)
 
 
@@ -976,6 +1398,185 @@ def _nice_step(span, target=8):
     return 100
 
 
+DRIVE_START_S = 4.0     # a drive command the car has not begun after this long is given up
+BADGE_MIN_PX = 60       # a connection message in the top bar is never shortened below this width
+
+
+def elide(text, measure, max_px):
+    """`text`, or as much of its start as fits into `max_px` with dots after it. measure(text) gives a width in pixels."""
+    if measure(text) <= max_px:
+        return text
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if measure(text[:middle].rstrip() + "\u2026") <= max_px:
+            low = middle
+        else:
+            high = middle - 1
+    return text[:low].rstrip() + "\u2026"
+
+
+def share_width(total, first, second, minimum=BADGE_MIN_PX):
+    """Widths for two texts needing `first` and `second` pixels in a space of `total`: a short one gets all it needs and leaves
+    the rest to the long one; two long ones get half each."""
+    if first + second <= total:
+        return first, second
+    half = total // 2
+    if first <= half:
+        return first, max(minimum, total - first)
+    if second <= half:
+        return max(minimum, total - second), second
+    return max(minimum, half), max(minimum, half)
+
+
+class HoverText:
+    """The whole of a shortened message, shown under its badge while the mouse is on it."""
+
+    def __init__(self, badge, widgets):
+        self.badge, self.tip = badge, None
+        for widget in widgets:
+            widget.bind("<Enter>", self.show, add="+")
+            widget.bind("<Leave>", self.hide, add="+")
+
+    def show(self, _event=None):
+        if self.tip is not None or self.badge.shown.get() == self.badge.full.get():
+            return
+        tip = self.tip = tk.Toplevel(self.badge)
+        tip.wm_overrideredirect(True)
+        tk.Label(tip, textvariable=self.badge.full, bg=CARD_HI, fg=TEXT, font=(FONT, 10), wraplength=420, justify="left",
+                 padx=10, pady=6).pack()
+        tip.update_idletasks()
+        x = self.badge.winfo_rootx() + self.badge.winfo_width() - tip.winfo_reqwidth()
+        tip.wm_geometry(f"+{max(0, x)}+{self.badge.winfo_rooty() + self.badge.winfo_height() + 4}")
+
+    def hide(self, _event=None):
+        if self.tip is not None:
+            self.tip.destroy()
+            self.tip = None
+
+
+def gripper_text(app):
+    """The sensor in the gripper, in words."""
+    if app.tof_stamp is None:
+        return "no readings"
+    return "out of range" if app.tof_mm is None else f"{app.tof_mm} mm"
+
+
+def watch_rails(previous, arm_v, grip_v, arm_sag, grip_sag, arm_state, grip_state):
+    """The two servo supplies since the log last looked: the newest voltages, the deepest dips and the worst guard states."""
+    watch = (arm_v, grip_v, max(arm_sag, 0.0), max(grip_sag, 0.0), arm_state, grip_state)
+    if previous is not None:
+        watch = watch[:2] + tuple(max(a, b) for a, b in zip(watch[2:], previous[2:]))
+    return watch
+
+
+def supply_text(watch):
+    parts = []
+    for name, volts, sag, state in (("arm", watch[0], watch[2], watch[4]), ("gripper", watch[1], watch[3], watch[5])):
+        if volts < 0:
+            parts.append(f"{name} no sensor")
+            continue
+        guard = {1: " slowed by the guard", 2: " STOPPED by the guard"}.get(state, "")
+        parts.append(f"{name} {volts:.2f} V dip {sag:.0f} mV{guard}")
+    return "supply " + ", ".join(parts)
+
+
+def append_log(path, line):
+    """Add a line with the time to a run log. A log that cannot be written never gets in the way of the car."""
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%H:%M:%S')} {line}\n")
+    except OSError:
+        pass
+
+
+class LevelPanel(tk.Frame):
+    """The floor, on the right of the Motion card: a level whose dot shows which way the car leans (top = front), the floor's
+    tilt in words, the accelerometer's total, and a button that says "this floor is flat"."""
+    RADIUS, DOT = 22, 5
+
+    def __init__(self, parent, app, floor, path):
+        super().__init__(parent, bg=CARD)
+        self.floor, self.path = floor, path
+        size = 2 * self.RADIUS + 4
+        self.centre = size / 2
+        c = self.canvas = tk.Canvas(self, width=size, height=size, bg=CARD, highlightthickness=0)
+        c.pack()
+        c.create_oval(2, 2, size - 2, size - 2, outline=LINE, width=2)
+        inner = self.RADIUS * 2 / 15                                  # the ring of a floor that still counts as flat (2 deg)
+        c.create_oval(self.centre - inner - self.DOT, self.centre - inner - self.DOT, self.centre + inner + self.DOT,
+                      self.centre + inner + self.DOT, outline=LINE)
+        c.create_line(self.centre, 5, self.centre, size - 5, fill=LINE)
+        c.create_line(5, self.centre, size - 5, self.centre, fill=LINE)
+        self.dot = c.create_oval(0, 0, 0, 0, fill=MUTED, outline="")
+        self.words = tk.StringVar(master=self, value="--")
+        self.total = tk.StringVar(master=self, value="")
+        # small labels with no padding of their own: the panel must not be taller than the text beside it
+        tight = {"bg": CARD, "bd": 0, "pady": 0}
+        tk.Label(self, textvariable=self.words, fg=TEXT, font=(FONT, 8, "bold"), width=12, height=2, **tight).pack()
+        self.total_label = tk.Label(self, textvariable=self.total, fg=MUTED, font=(FONT, 8), **tight)
+        self.total_label.pack()
+        button = app._button(self, "Set as flat", self.set_flat)
+        button.configure(font=(FONT, 8), pady=1)
+        button.pack(pady=(2, 0))
+        self._place(0.0, 0.0, MUTED)
+
+    def _place(self, pitch, roll, colour):
+        x, y = dot_offset(pitch, roll, self.RADIUS - self.DOT)
+        x, y = self.centre + x, self.centre + y
+        self.canvas.coords(self.dot, x - self.DOT, y - self.DOT, x + self.DOT, y + self.DOT)
+        self.canvas.itemconfigure(self.dot, fill=colour)
+
+    def show(self, state):
+        """state: a floor.FloorState, or None when there are no readings."""
+        if state is None:
+            self.words.set("--")
+            self.total.set("")
+            self._place(0.0, 0.0, MUTED)
+            return
+        self.words.set(state.words.replace(" · ", "\n"))
+        self._place(state.pitch, state.roll, MUTED if not state.still else GOOD if state.words == "flat" else ACCENT)
+        self.total.set(f"{'floor' if state.still else 'moving'} · {state.total:.2f} g" + (" ?" if state.suspect else ""))
+        self.total_label.configure(fg=WARN if state.suspect else MUTED)
+
+    def set_flat(self):
+        if not self.floor.set_flat():
+            self.words.set("keep still")
+            return
+        try:
+            save_zero(self.path, self.floor.zero)
+        except OSError:
+            self.words.set("not saved")
+            return
+        self.words.set("flat")
+        self._place(0.0, 0.0, GOOD)
+
+
+class RunnerCar:
+    """What the path runner needs from the car: its own drive by encoder distance, and the wheel counts."""
+
+    def __init__(self, app):
+        self.app = app
+
+    def drive(self, cm, pct, assist):
+        return self.app.drive_encoder(cm, pct, assist, from_runner=True)
+
+    def drive_busy(self):
+        return self.app.drive_busy()
+
+    def drive_ok(self):
+        return not self.app.drive_failed
+
+    def drive_why(self):
+        return self.app.drive_fail_reason
+
+    def wheels(self):
+        return self.app.wheel_cm
+
+    def cancel(self):
+        self.app.drive_wait_seq = None       # the S that came with it ends the car's drive: nothing left to wait for
+
+
 class DashboardCar:
     """The Moves player's view of the car (see moves.PlayerCar): its commands, mapped onto what the dashboard already does."""
 
@@ -1016,6 +1617,19 @@ class DashboardCar:
 
     def connected(self):
         return self.app.connected.is_set()
+
+    def readings(self):
+        app = self.app
+        front = None if app.dist_stamp is None else Reading(app.dist_cm, app.dist_stamp)
+        sensors = f"{front_text(front)}, gripper {gripper_text(app)}"
+        if app.rail_watch is not None:
+            sensors += f", {supply_text(app.rail_watch)}"
+            app.rail_watch = None                            # told: the next look starts afresh
+        left, right = app.wheel_cm or (None, None)
+        return Readings(sensors, app.tracker.heading, left, right)
+
+    def failure(self):
+        return self.app.drive_fail_reason if self._driving else self.app.runner.status
 
 
 class PulseWindow:
@@ -1303,14 +1917,16 @@ class MovesWindow:
     """Record, edit, save and replay arm and car steps (see moves.py). 'Add arm pose' captures the four servo sliders and
     their speeds; drive, turn and wait steps ask for a number. Steps run one after another, top to bottom."""
 
-    def __init__(self, app, car=None):
+    def __init__(self, app, car=None, log_path=None):
         self.app = app
         self.car = car or DashboardCar(app)
+        self.log_path = Path(log_path) if log_path else data_file("moves_log.txt")        # every test play is written here
+        self._tail = LogTail()
         self.move = new_move("untitled")
         self.move["smooth"] = True          # new moves start smooth; a file without the setting (older ones) plays as before
         self.move["assist_gyro"] = True     # drives steer straight by the gyro heading and the wheel encoders (both on by default)
         self.move["assist_encoders"] = True
-        self.player = MovePlayer(self.car, SERVO_NAMES)
+        self.player = RepeatPlayer(self.car, SERVO_NAMES)
         self._was_active = False
         win = self.win = tk.Toplevel(app.root)
         win.title("Moves - record and replay arm and car steps")
@@ -1321,13 +1937,15 @@ class MovesWindow:
         self.smooth_var = tk.BooleanVar(master=win, value=True)
         self.assist_gyro_var = tk.BooleanVar(master=win, value=True)
         self.assist_enc_var = tk.BooleanVar(master=win, value=True)
+        self.times_var = tk.StringVar(master=win, value="1")        # how many times Test play runs the move
+        self.wait_var = tk.StringVar(master=win, value=f"{REPEAT_PAUSE_S:g}")      # seconds between two of those runs
 
         tk.Label(win, text="Pose the arm with the sliders in the dashboard, then Add arm pose. Steps run one after another, "
                            "top to bottom. Drives run at 100% or 50% speed and are counted by the car's wheel encoders.",
                  bg=BG, fg=MUTED, font=(FONT, 9), wraplength=760,
                  justify="left").pack(anchor="w", padx=12, pady=(10, 4))
         self.listbox = tk.Listbox(win, bg=CARD, fg=TEXT, selectbackground=ACCENT, selectforeground="#ffffff", activestyle="none",
-                                  highlightthickness=1, highlightbackground=LINE, relief="flat", font=(FONT, 10), height=12,
+                                  highlightthickness=1, highlightbackground=LINE, relief="flat", font=(FONT, 10), height=5,
                                   exportselection=False)
         self.listbox.pack(fill="both", expand=True, padx=12, pady=4)
 
@@ -1343,12 +1961,28 @@ class MovesWindow:
              ("Add turn (°)", self._add_turn_dialog, {}), ("Add wait (s)", self._add_wait_dialog, {})])
         row([("Edit", self._edit_dialog, {}), ("Delete", self.delete_selected, {}), ("Up", lambda: self.move_selected(-1), {}),
              ("Down", lambda: self.move_selected(1), {}), ("Save...", self._save_dialog, {}), ("Open...", self._open_dialog, {})])
-        play_row = row([("Test play", self._play_dialog, {}), ("STOP", self.stop, {"danger": True})], pady=(10, 0))
+        play_row = self.play_row = row([("Test play", self._play_dialog, {}), ("STOP", self.stop, {"danger": True})], pady=(10, 0))
+        times = tk.Frame(play_row, bg=BG)
+        times.pack(side="left", padx=(0, 6), after=play_row.winfo_children()[0])
+
+        def number(variable, low, high, step):
+            start = variable.get()
+            tk.Spinbox(times, from_=low, to=high, increment=step, textvariable=variable, width=4, bg=CARD, fg=TEXT,
+                       insertbackground=TEXT, buttonbackground=CARD_HI, relief="flat", font=(FONT, 10)).pack(side="left")
+            variable.set(start)                                     # the Spinbox puts its own lowest value in
+
+        def word(text):
+            tk.Label(times, text=text, bg=BG, fg=MUTED, font=(FONT, 9)).pack(side="left", padx=4)
+
+        number(self.times_var, 1, MAX_REPEATS, 1)
+        word("times, wait")
+        number(self.wait_var, 0, MAX_WAIT_S, 0.5)
+        word("s")
         tk.Checkbutton(
             play_row, text="Smooth arm moves (arrive together, no stops between arm steps)", variable=self.smooth_var,
             command=lambda: self.set_smooth(self.smooth_var.get()), bg=BG, fg=TEXT, selectcolor=CARD_HI, activebackground=BG,
             activeforeground=TEXT, highlightthickness=0, bd=0, takefocus=0, anchor="w", font=(FONT, 9), cursor="hand2",
-        ).pack(side="left", padx=(14, 0))
+        ).pack(side="left", padx=(8, 0))
         assist_row = tk.Frame(win, bg=BG)
         assist_row.pack(fill="x", padx=12, pady=(6, 0))
         tk.Label(assist_row, text="Drives steer straight with:", bg=BG, fg=MUTED, font=(FONT, 9)).pack(side="left")
@@ -1359,9 +1993,12 @@ class MovesWindow:
                 command=lambda: self.set_assist(self.assist_gyro_var.get(), self.assist_enc_var.get()),
             ).pack(side="left", padx=(10, 0))
         self.status_var = tk.StringVar(value="Add some steps, then Test play.")
-        tk.Label(win, textvariable=self.status_var, bg=BG, fg=TEXT, font=(FONT, 10), wraplength=600, justify="left",
-                 anchor="w").pack(fill="x", padx=12, pady=(8, 12))
-        win.after(50, self._tick)
+        # always three lines tall: with a height that followed the text, the buttons above jumped up and down during a run
+        status = self.status_label = tk.Label(win, textvariable=self.status_var, bg=BG, fg=TEXT, font=(FONT, 10), height=3,
+                                              wraplength=600, justify="left", anchor="nw")
+        status.pack(side="bottom", fill="x", padx=12, pady=(6, 8), before=self.listbox)
+        status.bind("<Configure>", lambda e: status.configure(wraplength=max(200, e.width - 8)))
+        win.after(50, self._loop)
 
     # ---- editing ------------------------------------------------------
     def _status(self, text):
@@ -1479,9 +2116,35 @@ class MovesWindow:
             return False
         if self.player.active:
             return False
-        started = self.player.start(self.move, time.monotonic())
+        times = self.times()
+        if times is None:
+            self._status(f"Times must be a whole number from 1 to {MAX_REPEATS}")
+            return False
+        wait = self.wait()
+        if wait is None:
+            self._status(f"The wait between runs must be a number from 0 to {MAX_WAIT_S} s")
+            return False
+        started = self.player.start(self.move, time.monotonic(), times, wait)
         self._status(self.player.status)
+        self._write_log()
         return started
+
+    def times(self):
+        """The number in the times box; None if it is not a whole number from 1 to MAX_REPEATS."""
+        text = self.times_var.get().strip()
+        return int(text) if text.isdigit() and 1 <= int(text) <= MAX_REPEATS else None
+
+    def wait(self):
+        """The seconds in the wait box (0.5 or 0,5); None if it is not a number from 0 to MAX_WAIT_S."""
+        try:
+            seconds = float(self.wait_var.get().strip().replace(",", "."))
+        except ValueError:
+            return None
+        return seconds if 0 <= seconds <= MAX_WAIT_S else None
+
+    def _write_log(self):
+        for line in self._tail.new(self.player.log):
+            append_log(self.log_path, line)
 
     def stop(self):
         was_playing = self.player.active
@@ -1489,20 +2152,26 @@ class MovesWindow:
         if not was_playing:
             self.car.stop()
         self._status(self.player.status if was_playing else "Stopped")
+        self._write_log()
 
-    def _tick(self):
-        if self.win is None:
-            return
+    def tick(self):
         self.player.tick(time.monotonic())
         if self.player.active or self._was_active:
             self._status(self.player.status)
         self._was_active = self.player.active
-        self.win.after(50, self._tick)
+        self._write_log()
+
+    def _loop(self):
+        if self.win is None:
+            return
+        self.tick()
+        self.win.after(50, self._loop)
 
     def close(self):
         if self.win is None:
             return
         self.player.abort("window closed")
+        self._write_log()
         self.app.moves_window = None
         win, self.win = self.win, None
         try:
@@ -1551,7 +2220,8 @@ class MovesWindow:
                 self.edit_selected_value(value)
 
     def _play_dialog(self):
-        if messagebox.askokcancel("Play moves", "The arm and the car will move. Is the area clear?", parent=self.win):
+        often = "" if self.times() in (None, 1) else f" The move runs {self.times()} times."
+        if messagebox.askokcancel("Play moves", f"The arm and the car will move.{often} Is the area clear?", parent=self.win):
             self.play()
 
     def _save_dialog(self):
@@ -1599,6 +2269,15 @@ class DashboardWorld:
     def balls_seen_since(self, stamp):
         return self.tracker.seen_since(stamp)
 
+    def ball_spread(self, since):
+        return self.tracker.spread_since(since)
+
+    def telemetry(self):
+        """The gyro's heading, the wheel encoders' distances and the gripper sensor, for the Collect log."""
+        app = self.app
+        left, right = app.wheel_cm or (None, None)
+        return Telemetry(app.tracker.heading, left, right, gripper_text(app))
+
 
 class CollectWindow:
     """Teach the camera its distances and the grab spot, then Collect: the car turns to the paper ball, hops toward it, and plays a
@@ -1611,7 +2290,7 @@ class CollectWindow:
         self.car = car or DashboardCar(app)
         self.moves_dir = Path(moves_dir)
         self.log_path = Path(log_path) if log_path else data_file("collect_log.txt")     # every run is written here
-        self._logged, self._end_logged, self._player_status = 0, True, ""
+        self._logged, self._end_logged, self._move_tail = 0, True, LogTail()
         self.tracker = BallTracker()
         self.world = DashboardWorld(app, self.tracker)
         self.approach = None
@@ -1620,7 +2299,7 @@ class CollectWindow:
         win = self.win = tk.Toplevel(app.root)
         win.title("Collect - drive to a paper ball and pick it up")
         win.configure(bg=BG)
-        win.geometry("640x640+160+40")
+        win.geometry("720x680+160+20")
         win.minsize(560, 520)
         win.protocol("WM_DELETE_WINDOW", self.close)
         self.status_var = tk.StringVar(master=win, value="Tick 'Detect paper balls' and put a ball in front of the camera.")
@@ -1672,11 +2351,7 @@ class CollectWindow:
 
     def _log(self, text):
         """Append a line to the run log (what it decided, which move step it was on, why it stopped). Never breaks Collect."""
-        try:
-            with open(self.log_path, "a", encoding="utf-8") as f:
-                f.write(f"{time.strftime('%H:%M:%S')} {text}\n")
-        except OSError:
-            pass
+        append_log(self.log_path, text)
 
     def _log_progress(self):
         """Write what is new since the last call: decision lines, the move step in progress, and how the run ended."""
@@ -1686,9 +2361,8 @@ class CollectWindow:
         for line in approach.log[self._logged:]:
             self._log(line)
         self._logged = len(approach.log)
-        if approach.player.active and approach.player.status != self._player_status:
-            self._player_status = approach.player.status
-            self._log(f"  move: {self._player_status}")
+        for line in self._move_tail.new(approach.player.log):
+            self._log(f"  move: {line}")
         if not approach.active and not self._end_logged:
             self._end_logged = True
             self._log(approach.status)
@@ -1808,7 +2482,7 @@ class CollectWindow:
         if not self.approach.start(time.monotonic() if now is None else now):
             self._status("Could not start.")
             return False
-        self._logged, self._end_logged, self._player_status = 0, False, ""
+        self._logged, self._end_logged, self._move_tail = 0, False, LogTail()
         self._log(f"Collect started: move '{self.move_var.get()}' ({len(self.move['steps'])} steps, smooth={self.move.get('smooth')}), "
                   f"grab spot {self.app.grab_spot.x_ratio:.3f} across / sensor {self.app.grab_spot.ultrasonic_cm:.1f} cm")
         self._status(self.approach.status)
@@ -1833,7 +2507,8 @@ class CollectWindow:
             self._status(self.approach.status)
             self.log_box.delete(0, "end")
             for line in self.approach.log[-12:]:
-                self.log_box.insert("end", line)
+                for part in textwrap.wrap(line, 100, subsequent_indent=" " * 13):    # the box does not wrap by itself
+                    self.log_box.insert("end", part)
             self.log_box.see("end")
         self._log_progress()
 
@@ -1951,11 +2626,21 @@ class Dashboard:
         self.dist_note = tk.StringVar(value="waiting for sensor")
         self.tof_var = tk.StringVar(value=TOF_WAITING)          # the whole text of the gripper line in the Distance card's title row
         self.tof_mm = None             # latest gripper sensor reading in mm, None = nothing in range or no sensor
+        self.wheel_cm = None           # latest (left, right) distance counted by the wheel encoders, in cm
+        self.rail_watch = None         # the servo supplies since the move log last looked (see watch_rails)
+        self.drive_fail_reason = ""    # why the last drive by encoder distance did not finish
         self.tof_stamp = None          # time.monotonic() of the newest reading, None = none since connecting
         self.heading_var = tk.StringVar(value="--")
         self.spin_var = tk.StringVar(value="Turning speed: --")
-        self.pitch_var = tk.StringVar(value="Front-back tilt: --")
-        self.roll_var = tk.StringVar(value="Side tilt: --")
+        self.tilt_var = tk.StringVar(value="Tilt: --")
+        self.accel_var = tk.StringVar(value="Accel: --")
+        self.floor_file = data_file("floor_level.json")                # "Set as flat" is remembered here
+        self.floor = Floor(load_zero(self.floor_file))
+        self.wheel_speed = 0.0         # cm/s by the wheel encoders, for "is the car standing still?"
+        self.mpu_watch = SensorWatch()                  # notices a motion sensor that stopped giving new readings
+        self.mpu_state = None                           # None = live, "frozen" or "silent"
+        self.sensor_log = data_file("sensor_log.txt")   # every time that happens is written here
+        self.mpu_log = MpuLog(data_file("mpu_log.csv"))  # every reading of the motion sensor, and the commands sent
         self._enc_ignore_until = 0.0   # after "Reset to 0": drop encoder readings older than this
         self.rail_text = tk.StringVar(value="Servo supply: waiting for data")
         self.rail_alert = tk.StringVar(value="")
@@ -1990,14 +2675,23 @@ class Dashboard:
 
         # Path map: dead reckoning from the gyro heading + wheel-encoder distance
         self.tracker = PathTracker()
-        self.runner = PathRunner(self.tracker, self._runner_send, lambda: int(self.car_speed.get()),
-                                 lambda: self.dist_cm, self._runner_finished)
+        self.path_settings_file = data_file("path_settings.json")
+        self.path_settings = load_settings(self.path_settings_file)
+        self.odometer = Odometer()     # the distance along the way from the two wheel counters
+        self.hand_stop = ""            # why driving forward by hand was just slowed, stopped or refused
+        self.hand_slowed = False       # hand driving is limited to HAND_SLOW_PCT because of an obstacle
+        self.guard_bypassed = False    # the drive pad's button: hand driving ignores the front sensor (never saved)
+        self.runner = PathRunner(self.tracker, self._runner_send, lambda: self.dist_cm, RunnerCar(self),
+                                 lambda: self.path_settings, self._runner_finished,
+                                 self.pose)
         self.runner_ok = True          # how the last drive/turn run ended (the Moves player reads this)
         # the car's own encoder drive (command M<cm> <speed>): it reports a state number with every encoder reading
         self.encoder_seq = 0           # encoder readings received so far
         self.drive_state = 0           # 0 idle, 1 driving, 2 stopping, 3 failed (stalled or too slow)
         self.drive_failed = False
         self.drive_wait_seq = None     # encoder_seq when the drive command was sent; None = no drive is being waited for
+        self.drive_seen = False        # the car has reported driving since that command
+        self.drive_start_by = 0.0      # ... which it has to do before this time
         self.drive_deadline = 0.0
         self._applying_servo = False   # True while send_servo_command moves the sliders itself (their callbacks must not send)
         self.path_window = None
@@ -2041,9 +2735,13 @@ class Dashboard:
         dot = tk.Canvas(f, width=12, height=12, bg=CARD, highlightthickness=0)
         dot.pack(side="left", padx=(10, 4), pady=8)
         oval = dot.create_oval(2, 2, 10, 10, fill=MUTED, outline="")
-        tk.Label(f, text=label, bg=CARD, fg=MUTED, font=(FONT, 9, "bold")).pack(side="left")
-        tk.Label(f, textvariable=var, bg=CARD, fg=TEXT, font=(FONT, 10)).pack(side="left", padx=(6, 12))
-        f.dot, f.oval = dot, oval
+        title = tk.Label(f, text=label, bg=CARD, fg=MUTED, font=(FONT, 9, "bold"))
+        title.pack(side="left")
+        shown = tk.StringVar(master=f, value=var.get())             # the message as it fits (see _fit_badges)
+        text = tk.Label(f, textvariable=shown, bg=CARD, fg=TEXT, font=(FONT, 10))
+        text.pack(side="left", padx=(6, 12))
+        f.dot, f.oval, f.title, f.text, f.full, f.shown = dot, oval, title, text, var, shown
+        f.hover = HoverText(f, (f, dot, title, text))
         return f
 
     def _build_ui(self):
@@ -2055,6 +2753,18 @@ class Dashboard:
         # header
         header = tk.Frame(root, bg=BG)
         header.grid(row=0, column=0, columnspan=2, sticky="ew", padx=16, pady=(8, 4))
+        self._build_header(header)
+
+        # camera column
+        left = tk.Frame(root, bg=BG)
+        left.grid(row=1, column=0, sticky="nsew", padx=(16, 8))
+        left.rowconfigure(0, weight=1)
+        left.columnconfigure(0, weight=1)
+        self._build_camera_card(left)
+        self._build_right_column(root)
+
+    def _build_header(self, header):
+        """The top bar: the title, the window buttons and the two connection messages."""
         tk.Label(header, text="LitterVision", bg=BG, fg=TEXT, font=(FONT, 20, "bold")).pack(side="left")
         tk.Label(header, text="  car dashboard", bg=BG, fg=MUTED, font=(FONT, 12)).pack(side="left", pady=(7, 0))
         self.car_badge = self._badge(header, "CAR (BLE)", self.car_text)
@@ -2065,14 +2775,40 @@ class Dashboard:
         self._button(header, "Pulse chart", self.open_pulse_window).pack(side="right", padx=(0, 8))
         self._button(header, "Moves", self.open_moves_window).pack(side="right", padx=(0, 8))
         self._button(header, "Collect", self.open_collect_window).pack(side="right", padx=(0, 8))
+        self.header, self._badge_fit = header, None
+        self._badge_font = tkfont.Font(font=self.cam_badge.text.cget("font"))
+        header.bind("<Configure>", lambda e: self._fit_badges())
+        for badge in (self.cam_badge, self.car_badge):
+            badge.full.trace_add("write", lambda *_: self._fit_badges())
 
-        # camera column
-        left = tk.Frame(root, bg=BG)
-        left.grid(row=1, column=0, sticky="nsew", padx=(16, 8))
-        left.rowconfigure(0, weight=1)
-        left.columnconfigure(0, weight=1)
-        self._build_camera_card(left)
+    def _fit_badges(self):
+        """Shorten the connection messages to the room the title and the buttons leave: a long one must never push them out."""
+        width = self.header.winfo_width()
+        badges = (self.cam_badge, self.car_badge)
+        texts = tuple(badge.full.get() for badge in badges)
+        if width <= 1 or self._badge_fit == (width, texts):         # not on screen yet, or nothing changed
+            return
+        self._badge_fit = (width, texts)
+        others = [w for w in self.header.winfo_children() if w not in badges]
+        gaps = 8 * (len(others) + 1) + 8                             # the space between the things in the bar, and a little air
+        chrome = sum(b.dot.winfo_reqwidth() + 14 + b.title.winfo_reqwidth() + 18 + 2 + 6 for b in badges)
+        room = width - sum(w.winfo_reqwidth() for w in others) - gaps - chrome
+        widths = share_width(room, *(self._badge_font.measure(text) for text in texts))
+        for badge, text, max_px in zip(badges, texts, widths):
+            badge.shown.set(elide(text, self._badge_font.measure, max_px))
 
+    def _fit_level(self, width):
+        """Show the floor level only if the Motion card, `width` pixels inside, has room for it beside the dial and the text."""
+        body, info, buttons, widest = self._motion_parts
+        text = max(widest, buttons.winfo_reqwidth())
+        room = width - self.dial.winfo_reqwidth() - 14 - text - 4
+        if room >= self.level.winfo_reqwidth():
+            if not self.level.winfo_manager():
+                self.level.pack(side="right", anchor="n", before=info)
+        elif self.level.winfo_manager():
+            self.level.pack_forget()
+
+    def _build_right_column(self, root):
         # right column
         right = tk.Frame(root, bg=BG)
         right.grid(row=1, column=1, sticky="nsew", padx=(8, 16))
@@ -2118,19 +2854,27 @@ class Dashboard:
         info.pack(side="left", fill="x", expand=True)
         self.heading_label = tk.Label(info, textvariable=self.heading_var, bg=CARD, fg=TEXT, font=(FONT, 15, "bold"))
         self.heading_label.pack(anchor="w")
-        for var in (self.spin_var, self.pitch_var, self.roll_var):
-            tk.Label(info, textvariable=var, bg=CARD, fg=MUTED, font=(FONT, 10)).pack(anchor="w")
+        for var, size in ((self.spin_var, 10), (self.tilt_var, 10), (self.accel_var, 9)):
+            line = tk.Label(info, textvariable=var, bg=CARD, fg=MUTED, font=(FONT, size))
+            line.pack(anchor="w")
+            if var is self.spin_var:
+                self.spin_label = line                  # turns into the warning when the motion sensor is stuck
         btns = tk.Frame(info, bg=CARD)
         btns.pack(anchor="w", pady=(8, 0))
         self._button(btns, "Reset heading", lambda: self._send("Z")).pack(side="left")
         self._button(btns, "Calibrate (keep still)", lambda: self._send("C")).pack(side="left", padx=6)
+        # the floor level sits on the right when the card is wide enough for it (it must not make the card taller or cut the text)
+        self.level = LevelPanel(m, self, self.floor, self.floor_file)
+        widest = tkfont.Font(font=(FONT, 10)).measure("Tilt: 12° front down · 12° right")
+        self._motion_parts = (m, info, btns, widest)
+        m.bind("<Configure>", lambda e: self._fit_level(e.width))
         self._draw_dial()
 
         # drive
         drive_card, dr = self._card(right, "Drive  (arrows / WASD)")
         drive_card.grid(row=2, column=0, sticky="ew", pady=(10, 0))
         for c in range(3):
-            dr.columnconfigure(c, weight=1)
+            dr.columnconfigure(c, weight=1, uniform="pad")     # equal, so a button whose text changes moves nothing
         # corner buttons: turn in place by an exact angle with the gyro (to test how accurate it is)
         for label, delta, r, c in (("↶ 90°", 90, 0, 0), ("↷ -90°", -90, 0, 2), ("↶ 180°", 180, 2, 0)):
             self._button(dr, label, lambda dlt=delta: self.turn_by(dlt)).grid(row=r, column=c, padx=3, pady=3, sticky="nsew")
@@ -2144,6 +2888,10 @@ class Dashboard:
                 b.bind("<ButtonPress-1>", lambda e, k=cmd: self._drive_button(k))
                 b.bind("<ButtonRelease-1>", lambda e: self._drive_button_release())
                 b.bind("<Leave>", lambda e: self._drive_button_release())  # only stops if the button was held
+        # the pad's free corner: switch off the obstacle guard of hand driving (it costs no height there)
+        self.guard_button = self._button(dr, "", self._toggle_guard_bypass)
+        self.guard_button.grid(row=2, column=2, padx=3, pady=3, sticky="nsew")
+        self._show_guard_bypass()
         # one speed slider for all wheels (sent as P<percent>)
         self.speed_dragging, self.last_speed_send, self.pending_speed = False, 0.0, None
         # two speed sliders side by side: driving straight (P<percent>) and turning on the spot (Q<percent>)
@@ -2200,7 +2948,6 @@ class Dashboard:
         servo_card.grid(row=2, column=0, columnspan=2, sticky="ew", padx=16, pady=(6, 8))
         self.servo_scales, self.speed_scales, self.servo_values = [], [], []
         self.dragging, self.last_servo_send, self.pending_servo_send = set(), {}, {}
-        self.actual_markers = []
         self.servo_commanded = set()      # servos that have been sent a command (an idle one must not be woken by a speed change)
         self.last_angles = self._load_servo_memory()
         self.memory_save_job = None
@@ -2216,9 +2963,6 @@ class Dashboard:
             tk.Label(top, textvariable=val, bg=CARD, fg=ACCENT, font=(FONT, 10, "bold")).pack(side="right")
             scale = self._scale(col, SERVO_RANGE_DEFAULT[i][0], SERVO_RANGE_DEFAULT[i][1], SERVO_DEFAULT_ANGLES[i], lambda v, idx=i: self._slider_changed(idx, v))
             scale.pack(fill="x")
-            # red marker (only the elbow's is ever shown): the angle a limit is holding the elbow at, while one is acting
-            marker = tk.Frame(scale, bg=BAD, width=6)
-            self.actual_markers.append(marker)
             scale.bind("<ButtonPress-1>", lambda e, idx=i: self.dragging.add(idx))
             scale.bind("<ButtonRelease-1>", lambda e, idx=i: self._servo_released(idx))
             self.servo_scales.append(scale)
@@ -2238,9 +2982,12 @@ class Dashboard:
             tk.Label(rg, textvariable=rng_var, bg=CARD, fg=MUTED, font=(FONT, 8)).pack(side="right")
             RangeSlider(rg, SERVO_MIN_ANGLES[i], SERVO_MAX_ANGLES[i], *SERVO_RANGE_DEFAULT[i],
                         lambda lo, hi, idx=i, var=rng_var: self._range_changed(idx, lo, hi, var)).pack(side="left", fill="x", expand=True, padx=6)
+        self.limit_zones = self._make_elbow_zones(self.servo_scales[1])
+        self.servo_scales[1].bind("<Configure>", lambda e: self._draw_elbow_zones(), add="+")
         presets = tk.Frame(s, bg=CARD)
         presets.grid(row=1, column=0, columnspan=len(SERVO_NAMES), sticky="w", pady=(6, 0))
         self._button(presets, "All default", self._set_default_servos).pack(side="left")
+        self._button(presets, "All closed", self._set_closed_servos).pack(side="left", padx=(8, 0))
         self.idle_note = tk.Label(presets, text="Servos stay idle after power-up until you first move a slider or press All default.",
                                   bg=CARD, fg=MUTED, font=(FONT, 9))
         self.idle_note.pack(side="left", padx=14)
@@ -2329,6 +3076,7 @@ class Dashboard:
         self._refresh_badges()
         self._path_tick()
         self._tof_tick(time.monotonic())
+        self._mpu_tick(time.monotonic())
         self._record_tick()
         if not self.closing:
             self.root.after(30, self._pump)
@@ -2645,7 +3393,39 @@ class Dashboard:
         except ValueError:
             return
         stamp = time.monotonic()       # when the reading arrived (the UI thread handles it a moment later)
-        self._post(lambda: self._show_mpu(yaw * YAW_SIGN, pitch * PITCH_SIGN, roll * ROLL_SIGN, gz * YAW_SIGN, stamp))
+        self._post(lambda: self._show_mpu(yaw * YAW_SIGN, pitch * PITCH_SIGN, roll * ROLL_SIGN, gz * YAW_SIGN, stamp,
+                                          accel=(ax, ay, az), rates=(gx, gy, gz)))
+        self._post(lambda: self._note_mpu(text, stamp))
+
+    def _note_mpu(self, text, stamp):
+        self.mpu_watch.reading(text, stamp)
+        self.mpu_log.write(stamp, text, self.wheel_cm, self.wheel_speed)
+
+    def _log_command(self, message):
+        """Write a command that can move the car or change the gyro into the motion log (arm commands are left out)."""
+        log = getattr(self, "mpu_log", None)
+        if log is not None and message[:1] in ("U", "D", "L", "R", "S", "Y", "M", "C", "Z", "G"):
+            log.note(time.monotonic(), f"sent {message}")
+
+    def _mpu_tick(self, now):
+        """Say on the card (and in the sensor log) when the motion values are old: the car repeats the last reading when the
+        sensor stops answering, and that would otherwise look live."""
+        state, seconds = self.mpu_watch.check(now) if self.connected.is_set() else (None, 0.0)
+        if state != self.mpu_state:
+            if state is None:
+                append_log(self.sensor_log, f"motion sensor back after {now - self._mpu_stuck_since:.1f} s")
+                self.spin_label.configure(fg=MUTED)
+            else:
+                self._mpu_stuck_since = now - seconds
+                append_log(self.sensor_log, f"motion sensor {state} ({seconds:.1f} s), last line: {self.mpu_watch.text}")
+                self.spin_label.configure(fg=WARN)
+            self.mpu_state = state
+            log = getattr(self, "mpu_log", None)
+            if log is not None:
+                log.note(now, f"sensor {state or 'back'}")
+        if state is not None:                              # again on every tick: repeated old readings overwrite the line
+            self.spin_var.set("Motion sensor stuck: old values" if state == "frozen" else "Motion sensor: no readings")
+            self.level.show(None)
 
     def _on_encoder(self, _sender, data):
         try:
@@ -2668,23 +3448,32 @@ class Dashboard:
         if len(vals) < 6:
             return
         arm_v, grip_v, arm_sag, grip_sag, arm_state, grip_state = vals[:6]
-        if len(vals) >= 11:
-            self._post(lambda a=int(vals[10]): self._show_held_angle(a))
         arm_noise, grip_noise = (vals[6], vals[7]) if len(vals) >= 8 else (0.0, 0.0)
         arm_base, grip_base = (vals[8], vals[9]) if len(vals) >= 10 else (-1.0, -1.0)
         self._post(lambda: self._show_servo_status(arm_v, grip_v, arm_sag, grip_sag, int(arm_state), int(grip_state),
                                                    arm_noise, grip_noise, arm_base, grip_base))
 
-    def _show_held_angle(self, angle):
-        """Red, non-draggable marker on the elbow slider at the angle the car's limit is holding the elbow at (the blue handle
-        stays where you put it). The car sends -1 while no limit is acting, and then the marker is hidden."""
-        scale, marker = self.servo_scales[1], self.actual_markers[1]
-        if angle < 0:
-            marker.place_forget()
+    def _make_elbow_zones(self, scale):
+        """The two red strips of the elbow slider: below the lowest and above the highest angle the car allows."""
+        return tk.Frame(scale, bg=BAD), tk.Frame(scale, bg=BAD)
+
+    def _draw_elbow_zones(self):
+        """Mark on the elbow slider where the elbow may not go with the shoulder at its slider's angle. Always shown, also with
+        the limit bypassed; they lie along the bottom of the track, so the handle stays in sight."""
+        scale = self.servo_scales[1]
+        if scale.winfo_width() <= 1:                                      # not on screen yet
             return
-        lo, hi = float(scale.cget("from")), float(scale.cget("to"))
-        x, _ = scale.coords(min(max(angle, lo), hi))
-        marker.place(x=x - 3, y=0, width=6, relheight=1.0)
+        low, high = elbow_window(int(self.servo_scales[2].get()))
+        first, last = float(scale.cget("from")), float(scale.cget("to"))
+        half = int(scale.cget("sliderlength")) // 2
+        x = lambda angle: scale.coords(min(max(angle, first), last))[0]
+        spans = ((x(first) - half, x(low) + (half if low > last else 0)) if low > first else None,
+                 (x(high) - (half if high < first else 0), x(last) + half) if high < last else None)
+        for zone, span in zip(self.limit_zones, spans):
+            if span is None:
+                zone.place_forget()
+            else:
+                zone.place(x=span[0], rely=1.0, anchor="sw", width=max(1, span[1] - span[0]), height=5)
 
     def _show_limit_message(self, message):
         if message:
@@ -2714,6 +3503,7 @@ class Dashboard:
                 k = ka if name == "arm" else kg
                 levels.append(f"{name}: slows below {base - slow * k / 1000.0:.2f} V, stops below {base - stop * k / 1000.0:.2f} V")
         self.guard_levels_var.set("   ·   ".join(levels))
+        self.rail_watch = watch_rails(self.rail_watch, arm_v, grip_v, arm_sag, grip_sag, arm_state, grip_state)
         self.sag_peak[0] = max(self.sag_peak[0], arm_sag)
         self.sag_peak[1] = max(self.sag_peak[1], grip_sag)
 
@@ -2738,6 +3528,7 @@ class Dashboard:
         if not self.connected.is_set():
             return
         self.tracker.enc_last = None
+        self.odometer.forget_counters()
         self._enc_ignore_until = time.monotonic() + 0.7
         self.enc_dist_var.set("0.0")
         self.enc_speed_var.set("stopped")
@@ -2747,17 +3538,16 @@ class Dashboard:
     def _show_encoder(self, lcm, rcm, lv, rv, stamp):
         if stamp < self._enc_ignore_until:
             return
+        self.wheel_cm = (lcm, rcm)
+        self.wheel_speed = (lv + rv) / 2
         avg, speed = (lcm + rcm) / 2, (lv + rv) / 2
-        self.tracker.feed_encoder(avg, stamp)
+        straight = self.drive_state in (1, 2) or self.tracker.cmd in ("U", "D")      # not while turning in place
+        self.tracker.feed_encoder(self.odometer.feed(lcm, rcm, straight, self.path_settings), stamp)
         self.enc_dist_var.set(f"{avg:.1f}")
         self.enc_speed_var.set(f"{speed:.1f} cm/s" if abs(speed) >= 0.5 else "stopped")
         self.enc_wheels_var.set(f"L {lcm:.1f} · R {rcm:.1f}")
 
-    @staticmethod
-    def _describe(value, positive, negative):
-        return "level" if abs(value) < 1 else f"{abs(value):.0f}° {positive if value > 0 else negative}"
-
-    def _show_mpu(self, yaw, pitch, roll, gz, stamp=None):
+    def _show_mpu(self, yaw, pitch, roll, gz, stamp=None, accel=None, rates=None):
         self.tracker.feed_yaw(yaw, resync=self._yaw_resync, gz=gz, now=stamp)
         self._yaw_resync = False
         self.gz = gz
@@ -2768,8 +3558,12 @@ class Dashboard:
             self.heading_var.set(f"Turned {abs(yaw):.0f}° {'left' if yaw > 0 else 'right'}")
         spin = "stopped" if abs(gz) < 2 else f"{abs(gz):.0f}°/s {'left' if gz > 0 else 'right'}"
         self.spin_var.set(f"Turning speed: {spin}")
-        self.pitch_var.set(f"Front-back tilt: {self._describe(pitch, 'front up', 'front down')}")
-        self.roll_var.set(f"Side tilt: {self._describe(roll, 'leaning right', 'leaning left')}")
+        self.tilt_var.set(f"Tilt: {tilt_words(pitch, roll)}")
+        if accel is not None:
+            spin = max(abs(r) for r in rates) if rates else abs(gz)    # tipping the car is moving too, not only turning
+            state = self.floor.update(pitch, roll, accel, spin, self.wheel_speed)
+            self.accel_var.set("Accel  x {:+.2f}  y {:+.2f}  z {:+.2f} g".format(*state.accel))
+            self.level.show(state)
         self._draw_dial()
 
     def _reset_readouts(self):
@@ -2780,10 +3574,16 @@ class Dashboard:
         self.tof_var.set(TOF_WAITING)
         self.tof_label.configure(fg=MUTED)
         self.tof_mm = self.tof_stamp = None
+        self.wheel_cm = None
         self.heading_var.set("--")
         self.spin_var.set("Turning speed: --")
-        self.pitch_var.set("Front-back tilt: --")
-        self.roll_var.set("Side tilt: --")
+        self.tilt_var.set("Tilt: --")
+        self.accel_var.set("Accel: --")
+        self.wheel_speed = 0.0
+        self.floor.reset()
+        self.level.show(None)
+        self.mpu_watch.reset()
+        self.hand_slowed = False
         self.heading_deg = 0.0
         self.dist_cm = None
         self.dist_stamp = None
@@ -2793,9 +3593,8 @@ class Dashboard:
         self.rail_text.set("Servo supply: waiting for data")
         self.rail_alert.set("")
         self._show_limit_message("")
-        for marker in self.actual_markers:
-            marker.place_forget()
         self.tracker.enc_last = None   # the car may have rebooted: its encoder counters start from 0 again
+        self.odometer.forget_counters()
         self._yaw_resync = True        # the car may have rebooted: its yaw starts from 0 again
         self._draw_dial()
 
@@ -2849,7 +3648,9 @@ class Dashboard:
                 self._post(self._send_turn_speed)
                 self._post(self._send_straight)   # and the straight-drive checkbox
                 self._post(self._send_guard)      # and the overload guard settings
+                self._post(self._send_wheel_rule)  # and which wheel counter to trust
                 self._post(self._reset_elbow_bypass)   # and the elbow limit is on (a bypass never survives a reconnect)
+                self._post(self._reset_guard_bypass)   # and so is the distance guard of hand driving
                 self._post(lambda s=time.monotonic() - started: self.car_text.set(f"Connected to AI_Car ({s:.1f} s)"))
                 while not self.stop_event.is_set() and client.is_connected:
                     await asyncio.sleep(0.1)
@@ -2903,9 +3704,92 @@ class Dashboard:
         if client and client.is_connected and char:
             await client.write_gatt_char(char, message.encode("ascii"), response=self.write_response)
 
+    def pose(self):
+        """The arm's pose by the servo sliders: "closed", "default" or "other"."""
+        return arm_pose([int(scale.get()) for scale in self.servo_scales])
+
+    def car_speed_pct(self):
+        return int(self.car_speed.get())
+
+    def _distance_ahead(self, now):
+        """The front sensor's reading if hand driving is guarded and the reading is fresh, else None."""
+        s = getattr(self, "path_settings", None)
+        if getattr(self, "guard_bypassed", False):
+            return None
+        if s is None or s.manual_guard != "on" or self.dist_cm is None or self.dist_stamp is None:
+            return None
+        return self.dist_cm if now - self.dist_stamp <= HAND_FRESH_S else None
+
+    def _hand_slow(self, d, now):
+        """Limit hand driving to HAND_SLOW_PCT because of an obstacle d cm ahead."""
+        stop, s = self.path_settings.stop_cm(self.pose()), self.path_settings
+        if self.hand_slowed or s.hand_slow_cm <= 0 or d >= stop + s.hand_slow_cm or self.car_speed_pct() <= HAND_SLOW_PCT:
+            return
+        self.hand_slowed = True
+        self._send(f"P{HAND_SLOW_PCT}")
+        self.runner._log(now, f"HAND slow: {HAND_SLOW_PCT}% with an obstacle {d:.0f} cm ahead")
+        self.hand_stop = f"Slowed to {HAND_SLOW_PCT}%: obstacle {d:.0f} cm ahead"
+
+    def _hand_full_speed(self):
+        """Give the speed slider's speed back to the car."""
+        if self.hand_slowed:
+            self.hand_slowed = False
+            self._send(f"P{self.car_speed_pct()}")
+
+    def _toggle_guard_bypass(self):
+        """The drive pad's 'Bypass distance guard' button: hand driving ignores the front sensor until it is pressed again.
+        A slow-down or a creep the guard has under way ends at once. Paths still stop for obstacles."""
+        self.guard_bypassed = not self.guard_bypassed
+        if self.guard_bypassed:
+            Dashboard._hand_full_speed(self)
+            if self.runner.active and self.runner.label == "Approach":
+                self.runner.abort("distance guard bypassed")
+            self.hand_stop = ""
+        self.runner._log(time.monotonic(), f"HAND guard {'bypassed' if self.guard_bypassed else 'back on'}")
+        self._show_guard_bypass()
+
+    def _reset_guard_bypass(self):
+        """After every (re)connect the guard is on again, like the elbow limit."""
+        if self.guard_bypassed:
+            Dashboard._toggle_guard_bypass(self)
+
+    def _show_guard_bypass(self):
+        off = self.guard_bypassed
+        self.guard_button.configure(text="Distance guard OFF" if off else "Bypass distance guard",
+                                    bg=WARN if off else CARD_HI, fg=BG if off else TEXT)
+
+    def _obstacle_guard(self, now):
+        """While the car is driven forward by hand: slow it down as an obstacle comes near, then brake and let the car creep up
+        to the stop distance with its own drives, which it ends by itself (a stop sent from here arrives 10 cm late). Letting
+        go of the control ends that. (Paths look after themselves; Collect and Moves drive by distance and are not touched.)"""
+        if not self.connected.is_set() or self.runner.active or self.tracker.cmd != "U":
+            return Dashboard._hand_full_speed(self)
+        d = Dashboard._distance_ahead(self, now)
+        if d is None:
+            return                                      # no echo says nothing: whatever speed it has, it keeps
+        stop = self.path_settings.stop_cm(self.pose())
+        if d > stop + self.path_settings.hand_slow_cm + HAND_CLEAR_CM:
+            Dashboard._hand_full_speed(self)
+        Dashboard._hand_slow(self, d, now)
+        if d > stop + HAND_BRAKE_CM:
+            return
+        self._send("S")
+        self.runner._log(now, f"HAND brake: obstacle {d:.0f} cm ahead (arm {self.pose()}, stop distance {stop:g} cm)")
+        self.runner.approach(now, HAND_BRAKE_SETTLE_S)
+
     def _send(self, message):
         if not self.connected.is_set() or not self.loop or not self.loop.is_running():
             return
+        if message == "U" and not self._runner_sending:
+            now = time.monotonic()
+            d = Dashboard._distance_ahead(self, now)
+            if d is not None and d <= self.path_settings.stop_cm(self.pose()) + HAND_BRAKE_CM:
+                self._send("S")                              # takes over from whatever else was driving the car
+                self.runner._log(now, f"HAND forward with an obstacle {d:.0f} cm ahead: creeping up to it")
+                self.runner.approach(now, HAND_PRESS_SETTLE_S)
+                return
+            if d is not None:                                # from standstill: it never gets faster than the limit
+                Dashboard._hand_slow(self, d, now)
         if message in ("U", "D", "L", "R", "S"):
             if self.runner.active and not self._runner_sending:
                 self.runner.abort("manual control")       # you touched the controls: take over
@@ -2917,6 +3801,7 @@ class Dashboard:
             self.tracker.set_command(message)
         elif message in ("Z", "C"):
             self._yaw_resync = True                        # the car zeroes its heading on these
+        Dashboard._log_command(self, message)
         asyncio.run_coroutine_threadsafe(self._write(message), self.loop)
 
     def _runner_send(self, message):
@@ -2976,9 +3861,13 @@ class Dashboard:
             self.tracker.set_command("S")
             return
         self.tracker.update(dt, int(self.car_speed.get()), now)
-        self.run_status_var.set("" if self.runner.status == "Idle" else self.runner.status)
+        self._obstacle_guard(now)
+        if (self.tracker.cmd != "S" and not self.hand_slowed) or self.runner.active:
+            self.hand_stop = ""                         # the car moves (a stop above set it to S): the message is old
+        self.run_status_var.set(self.hand_stop or ("" if self.runner.status == "Idle" else self.runner.status))
         if self.runner.active:
             self.runner.tick(now, self.gz)
+        self.runner.settle_obstacle(now)
         if self.path_window is not None:
             self.path_window.refresh()
 
@@ -2993,7 +3882,7 @@ class Dashboard:
             self.runner.status = "Nothing recorded to return along"
             return
         self.tracker.recording, self.tracker.phase = False, "back"
-        self.runner.start(steps, "Return", time.monotonic())
+        self.runner.start(steps, "Return", time.monotonic(), path=True)
 
     def turn_by(self, delta):
         """Turn in place by `delta` degrees (+ = left) using the gyro, then report how close it got."""
@@ -3002,15 +3891,17 @@ class Dashboard:
         self._send("S")
         return self.runner.start([["turn_to", self.tracker.heading + delta]], f"Turn {delta:+g}°", time.monotonic())
 
-    def drive_encoder(self, cm, pct, assist=3):
+    def drive_encoder(self, cm, pct, assist=3, from_runner=False):
         """Drive `cm` straight (+ forward, - back) at `pct` percent speed. The car counts its own wheel encoders (no Bluetooth
         delay, so even a 5 cm drive is exact) and stops where the distance says. `assist` is the straight-drive assist for this
         drive only (1 = gyro heading, 2 = encoders; 3 = both, 0 = none); the car puts its own setting back afterwards.
         Returns whether the command was sent."""
-        if not self.connected.is_set() or self.runner.active:
+        if not self.connected.is_set() or (self.runner.active and not from_runner):
             return False
         self.drive_failed = False
         self.drive_wait_seq = self.encoder_seq
+        self.drive_seen = False
+        self.drive_start_by = time.monotonic() + DRIVE_START_S
         self.drive_deadline = time.monotonic() + 5.0 + abs(cm) / 3.0    # slower than 3 cm/s overall: something is wrong
         self._send(f"M{cm:g} {pct} {assist}")
         return True
@@ -3019,21 +3910,33 @@ class Dashboard:
         """Every encoder reading carries the car's drive state (0 idle, 1 driving, 2 stopping, 3 failed)."""
         self.drive_state = state
         self.encoder_seq += 1
+        if state != 0 and self.drive_wait_seq is not None:
+            self.drive_seen = True
         if state == 3:
             self.drive_failed = True
+            self.drive_fail_reason = ("the car gave up (a wheel's counter did not advance for 1.5 s, or the drive was slower than "
+                                      "4 cm/s)")
 
     def drive_busy(self):
-        """True from the drive command until the car has reported idle. It has to report at least twice after the command, so a
-        short drive that is already over by the first reading is not mistaken for one that never started."""
+        """True from the drive command until the car has reported driving and then idle again. Idle readings alone prove
+        nothing: some were already on their way when the command went out. (Even the shortest drive reports itself for over half
+        a second, so several readings show it.)"""
         if self.drive_wait_seq is None:
             return False
         if time.monotonic() > self.drive_deadline:
+            self.drive_fail_reason = (f"the car did not report the drive finished in time (last state {self.drive_state}, "
+                                      f"{self.encoder_seq - self.drive_wait_seq} readings since the command)")
             self.drive_failed, self.drive_wait_seq = True, None          # no word from the car: give up waiting
             return False
-        if self.drive_state != 0 or self.encoder_seq < self.drive_wait_seq + 2:
-            return True
-        self.drive_wait_seq = None
-        return False
+        if self.drive_seen and self.drive_state == 0:
+            self.drive_wait_seq = None
+            return False
+        if not self.drive_seen and time.monotonic() > self.drive_start_by:
+            self.drive_fail_reason = (f"the car never reported that it started the drive ({self.encoder_seq - self.drive_wait_seq} "
+                                      f"readings since the command, all idle)")
+            self.drive_failed, self.drive_wait_seq = True, None
+            return False
+        return True
 
     def path_run_plan(self, waypoints):
         """Drive from here through the waypoints clicked on the map (recorded, so it can be returned along)."""
@@ -3045,7 +3948,7 @@ class Dashboard:
             self.runner.status = "Click waypoints on the map first"
             return
         self.tracker.recording, self.tracker.phase = True, "out"
-        self.runner.start(steps, "Run path", time.monotonic())
+        self.runner.start(steps, "Run path", time.monotonic(), path=True)
 
     def path_abort(self):
         self.runner.abort("aborted by you")
@@ -3059,7 +3962,21 @@ class Dashboard:
         if self.path_window is not None:
             self.path_window.refresh(force=True)
 
+    def apply_path_settings(self, **values):
+        """Take new path settings (from the Path map's boxes), keep them, and tell the car which wheel to trust."""
+        self.path_settings = self.path_settings.changed(**values)
+        try:
+            save_settings(self.path_settings_file, self.path_settings)
+        except OSError:
+            pass
+        self._send_wheel_rule()
+
+    def _send_wheel_rule(self):
+        self._send(self.path_settings.wheel_command())
+
     def _runner_finished(self, ok):
+        if not ok:
+            self.drive_wait_seq = None       # the stop that came with the abort ended any drive of the car's own
         self.runner_ok = ok
         self.tracker.recording, self.tracker.phase = True, "out"
         if ok and self.runner.label == "Return":
@@ -3095,7 +4012,10 @@ class Dashboard:
             self._send_speed_throttled()
 
     def _send_speed(self):
-        self._send(f"P{int(self.car_speed.get())}")
+        pct = int(self.car_speed.get())
+        if self.hand_slowed:                                # near an obstacle the slider cannot go past the limit
+            pct = min(pct, HAND_SLOW_PCT)
+        self._send(f"P{pct}")
 
     def _turn_speed_changed(self, value):
         self.car_turn_var.set(f"{int(float(value))}%")
@@ -3185,6 +4105,8 @@ class Dashboard:
     # ---- servos -------------------------------------------------------
     def _slider_changed(self, index, value):
         self.servo_values[index].set(f"{int(float(value))}°")
+        if index == 2:
+            self._draw_elbow_zones()                  # the elbow's limits depend on the shoulder
         if index in self.dragging:
             self._send_servo_throttled(index)
 
@@ -3196,6 +4118,8 @@ class Dashboard:
         if value < lo or value > hi:          # the servo was outside the new range: bring it to the nearest end
             scale.set(min(max(value, lo), hi))
             self._send_servo(index)
+        if index in (1, 2):
+            self.root.after_idle(self._draw_elbow_zones)  # once the slider has taken its new ends
 
     def _send_servo_throttled(self, index):
         if index in self.pending_servo_send:
@@ -3269,8 +4193,15 @@ class Dashboard:
             pass
 
     def _set_default_servos(self):
+        self._set_pose(SERVO_DEFAULT_ANGLES)
+
+    def _set_closed_servos(self):
+        self._set_pose(SERVO_CLOSED_ANGLES)
+
+    def _set_pose(self, angles):
+        """Move the sliders, and with them the servos, to these angles at the speeds the speed sliders show."""
         for index, scale in enumerate(self.servo_scales):
-            scale.set(SERVO_DEFAULT_ANGLES[index])
+            scale.set(angles[index])
             self._send_servo(index)
 
     # ---- keyboard / shutdown -----------------------------------------
@@ -3298,6 +4229,7 @@ class Dashboard:
         self._save_servo_memory()
         self.root.withdraw()            # the window disappears at once; the car link is closed properly in the background
         self.stop_recording()           # the recording's notes (frame count, rotation) are written
+        self.mpu_log.close()
         self.stop_event.set()
         self.camera.stop_event.set()
         self.detector.stop_event.set()

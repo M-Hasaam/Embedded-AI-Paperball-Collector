@@ -5,6 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from helpers.moves import LogTail, Readings, RepeatPlayer  # noqa: E402
 from helpers.moves import (ARM_MARGIN_S, MoveFileError, MovePlayer, arm_duration, arm_step, describe_step,  # noqa: E402
                    drive_step, load_move, new_move, save_move, sync_speeds, turn_step, validate_move, wait_step)
 
@@ -169,6 +170,13 @@ class FakeCar:
         self.motion_result = True
         self.start_result = True
         self.busy = False
+        self.sensors, self.heading, self.wheels, self.why = "front 20.0 cm, gripper 90 mm", 0.0, (0.0, 0.0), ""
+
+    def readings(self):
+        return Readings(self.sensors, self.heading, *self.wheels)
+
+    def failure(self):
+        return self.why
 
     def servo(self, index, angle, speed):
         self.calls.append(("servo", index, angle, speed))
@@ -196,6 +204,7 @@ class FakeCar:
     def stop(self):
         self.calls.append(("stop",))
         self.busy = False
+        getattr(self, "on_stop", lambda: None)()
 
     def connected(self):
         return self.connected_flag
@@ -215,6 +224,228 @@ def move_of(*steps):
     move = new_move("t")
     move["steps"] = list(steps)
     return move
+
+
+class MoveLogTest(unittest.TestCase):
+    def played(self, *steps, at=0.0):
+        car = FakeCar()
+        player = player_for(car)
+        player.start(move_of(*steps), at)
+        return car, player
+
+    @staticmethod
+    def text(player):
+        return "\n".join(player.log)
+
+    def test_it_names_the_move_and_each_step_with_what_the_sensors_say(self):
+        _, player = self.played(drive_step(20))
+        for part in ("move 't': 1 steps, smooth off, drives steered by gyro and encoders", "step 1/1: Drive: forward 20 cm at 100%",
+                     "before : front 20.0 cm, gripper 90 mm, heading +0.0, wheels L 0.0 R 0.0 cm"):
+            self.assertIn(part, self.text(player))
+
+    def test_a_running_drive_is_sampled_twice_a_second(self):
+        car, player = self.played(drive_step(20))
+        for tick in range(1, 13):                                     # 1.2 s, the right wheel never counts
+            car.wheels = (tick * 1.0, 0.0)
+            player.tick(tick / 10)
+        samples = [line for line in player.log if "moving :" in line]
+        self.assertEqual(len(samples), 2)
+        self.assertIn("moving : 0.5 s, wheels L +5.0 R +0.0 cm", samples[0])
+
+    def test_the_result_of_a_drive(self):
+        car, player = self.played(drive_step(20))
+        car.wheels, car.heading, car.sensors = (19.5, 20.2), 0.4, "front 4.2 cm, gripper 30 mm"
+        car.finish_motion()
+        player.tick(1.5)
+        self.assertIn("result : took 1.5 s; asked +20 cm; wheels L +19.5 R +20.2 cm; heading moved left 0.4 deg; "
+                      "front 4.2 cm, gripper 30 mm", self.text(player))
+        self.assertIn("done after 1.5 s", self.text(player))
+
+    def test_the_result_of_a_turn(self):
+        car, player = self.played(turn_step(90))
+        car.heading, car.wheels = 88.5, (-8.0, 8.5)
+        car.finish_motion()
+        player.tick(2.0)
+        self.assertIn("result : took 2.0 s; turned left 88.5 deg (asked left 90); wheels L -8.0 R +8.5 cm", self.text(player))
+
+    def test_a_failed_drive_says_why_and_where_things_stood(self):
+        car, player = self.played(drive_step(5, 50), wait_step(1))
+        car.motion_result, car.why = False, "the car gave up"
+        car.wheels = (3.0, 0.0)
+        car.finish_motion()
+        player.tick(1.5)
+        reason = "the drive did not finish normally: the car gave up"
+        self.assertEqual(player.status, f"Stopped: {reason}")
+        text = self.text(player)
+        for part in ("result : took 1.5 s; asked +5 cm; wheels L +3.0 R +0.0 cm", "at the stop: front 20.0 cm",
+                     f"stopped after 1.5 s: {reason}"):
+            self.assertIn(part, text)
+        self.assertEqual(text.count("result :"), 1)
+        self.assertNotIn("step 2/2", text)
+
+    def test_stopping_it_by_hand_logs_the_motion_so_far(self):
+        car, player = self.played(drive_step(20))
+        player.tick(0.2)
+        car.wheels = (4.0, 4.0)
+        player.abort("stopped by you")
+        self.assertIn("wheels L +4.0 R +4.0 cm", self.text(player))
+        self.assertIn("stopped after 0.2 s: stopped by you", self.text(player))
+
+    def test_arm_steps_are_logged_too(self):
+        _, player = self.played(arm_step({1: (150, 30)}, wait=0), wait_step(1))
+        player.tick(5.0)
+        self.assertIn("step 1/2: Arm: Elbow 150", self.text(player))
+        self.assertIn("step 2/2: Wait: 1 s", self.text(player))
+        self.assertEqual(self.text(player).count("before :"), 2)
+
+    def test_each_run_starts_a_new_log_and_a_tail_hands_out_only_new_lines(self):
+        car, player = self.played(wait_step(1))
+        tail = LogTail()
+        self.assertEqual(tail.new(player.log), player.log)
+        self.assertEqual(tail.new(player.log), [])
+        player.tick(1.1)
+        self.assertIn("done after", "\n".join(tail.new(player.log)))
+        player.start(move_of(wait_step(1)), 2.0)
+        self.assertEqual(tail.new(player.log), player.log)
+        self.assertNotIn("done after", self.text(player))
+
+
+class RepeatTest(unittest.TestCase):
+    """Playing a move many times over and counting how many runs failed."""
+
+    def setUp(self):
+        self.car = FakeCar()
+        self.player = RepeatPlayer(self.car, NAMES)
+        self.now = 0.0
+
+    def start(self, times, *steps):
+        return self.player.start(move_of(*(steps or (drive_step(5, 50),))), self.now, times)
+
+    def advance(self, seconds):
+        for _ in range(int(round(seconds * 10))):
+            self.now = round(self.now + 0.1, 1)
+            self.player.tick(self.now)
+
+    def finish_drive(self, ok=True, why=""):
+        self.car.motion_result, self.car.why = ok, why
+        self.car.finish_motion()
+        self.advance(0.1)
+
+    def drives(self):
+        return self.car.kinds().count("start_drive")
+
+    def text(self):
+        return "\n".join(self.player.log)
+
+    def test_it_plays_the_move_the_asked_number_of_times_with_a_pause_between(self):
+        self.assertTrue(self.start(3))
+        for run in (1, 2, 3):
+            self.assertEqual(self.drives(), run)
+            self.finish_drive()
+            if run < 3:
+                self.assertTrue(self.player.active)
+                self.advance(1.5)
+                self.assertEqual(self.drives(), run)                  # still pausing
+                self.advance(0.7)
+        self.assertFalse(self.player.active)
+        self.assertIs(self.player.ok, True)
+        self.assertEqual(self.player.status, "3 runs: 3 succeeded, 0 failed")
+        self.assertIn("=== run 2 of 3 ===", self.text())
+        self.assertIn("=== 3 runs: 3 succeeded, 0 failed ===", self.text())
+
+    def test_the_wait_between_runs_can_be_chosen(self):
+        self.assertTrue(self.player.start(move_of(drive_step(5, 50)), self.now, 3, pause_s=0.5))
+        self.finish_drive()
+        self.assertIn("next run in 0.5 s", self.player.status)
+        self.advance(0.4)
+        self.assertEqual(self.drives(), 1)
+        self.advance(0.1)
+        self.assertEqual(self.drives(), 2)
+
+    def test_no_wait_at_all_starts_the_next_run_at_once(self):
+        self.player.start(move_of(drive_step(5, 50)), self.now, 2, pause_s=0)
+        self.finish_drive()
+        self.advance(0.1)
+        self.assertEqual(self.drives(), 2)
+
+    def test_a_failed_run_is_counted_and_the_next_one_still_happens(self):
+        self.start(4, drive_step(5, 50), wait_step(0.1))
+        for ok in (True, False, False, True):
+            self.finish_drive(ok, "" if ok else "the car gave up")
+            self.advance(2.5)
+        self.assertFalse(self.player.active)
+        self.assertIs(self.player.ok, False)
+        self.assertEqual(self.player.status, "4 runs: 2 succeeded, 2 failed")
+        self.assertIn("  failed 2 x at step 1/2 (Drive: forward 5 cm at 50%): the drive did not finish normally: the car gave up "
+                      "(runs 2, 3)", self.text())
+
+    def test_the_car_stopping_itself_after_a_failure_does_not_end_the_repeats(self):
+        # on the dashboard, the stop a failing run sends looks like "you touched the controls" and calls abort again
+        self.car.on_stop = lambda: self.player.abort("manual control")
+        self.start(2)
+        self.finish_drive(False, "the car gave up")
+        self.assertTrue(self.player.active, self.player.status)
+        self.advance(2.5)
+        self.assertEqual(self.drives(), 2)
+
+    def test_a_first_step_that_cannot_start_fails_that_run_only(self):
+        self.car.on_stop = lambda: self.player.abort("manual control")
+        self.car.start_result = False
+        self.assertTrue(self.start(2))
+        self.advance(2.5)
+        self.assertFalse(self.player.active)
+        self.assertEqual(self.player.status, "2 runs: 0 succeeded, 2 failed")
+
+    def test_stop_ends_all_the_runs_also_during_the_pause(self):
+        for during_pause in (False, True):
+            self.setUp()
+            self.start(5)
+            self.finish_drive()
+            self.advance(0.5 if during_pause else 2.2)
+            self.player.abort("stopped by you")
+            self.assertFalse(self.player.active)
+            self.assertIn("stop", self.car.kinds())
+            before = self.drives()
+            self.advance(5.0)
+            self.assertEqual(self.drives(), before)
+            self.assertIn("stopped by you", self.player.status)
+            self.assertIn("1 succeeded, 0 failed", self.player.status)
+            self.assertIn("of 5 runs", self.text())
+
+    def test_a_disconnected_car_ends_the_runs(self):
+        self.start(5)
+        self.car.connected_flag = False
+        self.advance(0.2)
+        self.assertFalse(self.player.active)
+        self.assertIn("car disconnected", self.player.status)
+
+    def test_one_run_behaves_as_before(self):
+        self.start(1)
+        self.finish_drive()
+        self.assertEqual((self.player.active, self.player.ok, self.player.status), (False, True, "Done"))
+        self.assertNotIn("===", self.text())
+        self.setUp()
+        self.start(1)
+        self.finish_drive(False, "the car gave up")
+        self.assertEqual(self.player.status, "Stopped: the drive did not finish normally: the car gave up")
+
+    def test_while_it_runs_the_status_shows_the_count(self):
+        self.start(10)
+        self.assertEqual(self.player.status, "Run 1/10 (0 ok, 0 failed) - Step 1/1: Drive: forward 5 cm at 50%")
+        self.finish_drive()
+        self.assertEqual(self.player.status, "Run 1/10 done (1 ok, 0 failed) - next run in 2 s")
+
+    def test_refused_when_there_is_nothing_to_play_or_no_car(self):
+        self.assertFalse(self.player.start(move_of(), 0.0, 3))
+        self.assertEqual(self.player.status, "Nothing to play")
+        self.car.connected_flag = False
+        self.assertFalse(self.start(3))
+        self.assertEqual(self.player.status, "Car not connected")
+
+    def test_refused_while_already_running(self):
+        self.start(3)
+        self.assertFalse(self.start(3))
+        self.assertEqual(self.drives(), 1)
 
 
 class PlayerTest(unittest.TestCase):

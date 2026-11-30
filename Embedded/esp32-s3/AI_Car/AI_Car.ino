@@ -6,6 +6,8 @@
 #include <Wire.h>
 #include <VL53L0X.h>   // Arduino library "VL53L0X" by Pololu (Library Manager)
 #include <math.h>
+#include "gyro_still.h" // decides from the readings whether the car really stands still (for the gyro's zero point)
+#include "drive_wheels.h" // how far a straight drive has gone when the two wheel counts differ
 
 // HC-SR04 ultrasonic sensor pins.
 // The sensor is powered from the S3's 3V3 pin (on the converter's 5V it sent the S3 into a brownout restart loop
@@ -40,6 +42,10 @@ const float MPU_FILTER_ALPHA = 0.98f;             // complementary filter: gyro 
 const float MPU_GYRO_LSB_PER_DPS = 65.5f;         // gyro range +-500 deg/s
 const float MPU_YAW_DEADBAND_DPS = 0.3f;          // ignore tiny gyro noise so heading doesn't creep
 const int MPU_CAL_SAMPLES = 200;                  // gyro offset calibration (keep the car still)
+// A calibration made while the car moves is refused. And with the motors off and the wheels not turning, every window of
+// MPU_STILL_WINDOW readings that is steady (see gyro_still.h) shows the true zero: if the stored one is missing or more than a
+// degree per second off, it is replaced. So a bad start corrects itself once the car is left alone.
+const int MPU_STILL_WINDOW = 100;                 // readings (2 s at 50 Hz)
 // The gyro's zero point drifts as the chip warms up, so a heading calibrated at power-on creeps while the car stands still
 // (a few degrees a minute). While the car is certainly still (no motor command, no turn, wheels not turning, gyro quiet) the
 // heading is frozen and the zero point is re-learned slowly. A real rotation (> MPU_STILL_DPS) always counts.
@@ -92,6 +98,8 @@ bool mpuOk = false;
 float mpuPitch = 0, mpuRoll = 0;                  // degrees
 float mpuYaw = 0;                                 // heading change in degrees, + = counter-clockwise from above
 float gyroBiasX = 0, gyroBiasY = 0, gyroBiasZ = 0; // deg/s measured while still
+bool gyroZeroKnown = false;                       // false until a calibration from a still car has been accepted
+GyroStill stillWatch;                             // the readings since the car was last driven or its wheels turned
 volatile bool mpuCalRequested = false;
 volatile bool mpuYawResetRequested = false;
 float mpuAx = 0, mpuAy = 0, mpuAz = 0;            // g
@@ -239,14 +247,14 @@ const int SERVO_BACKOFF_DEG = 5;                   // when the overload guard st
 
 // ---- Elbow limit that depends on the shoulder angle ----
 // The elbow can break if it goes outside this window for the shoulder's angle (measured on the arm; plotted in
-// docs/arm-limits). Between two rows the TIGHTER of the two is used, and LIMIT_MARGIN keeps the elbow a little inside
-// every limit that is tighter than the servo's own 80..180 range. See elbowWindow(), updateServos() and the V / H commands.
+// docs/arm-limits). Between two rows the TIGHTER of the two is used: exactly the blue area of that plot. LIMIT_MARGIN can
+// keep the elbow further inside; it is 0, so the limits are the measured ones. See elbowWindow(), updateServos(), V / H.
 const int GRIPPER = 0, ELBOW = 1, SHOULDER = 2;
 const int LIMIT_ROWS = 14;
 const int LIMIT_SHOULDER[LIMIT_ROWS]  = {  40,  60,  70,  80,  90, 100, 110, 115, 120, 130, 140, 150, 160, 170};
 const int LIMIT_ELBOW_MIN[LIMIT_ROWS] = { 135, 120, 105, 100, 100, 100, 100, 100,  95,  95,  95,  90, 100, 120};
 const int LIMIT_ELBOW_MAX[LIMIT_ROWS] = { 180, 180, 180, 180, 180, 180, 180, 180, 180, 170, 170, 160, 150, 145};
-const int LIMIT_MARGIN = 3;                        // degrees kept inside the table's limits (servo overshoot and play)
+const int LIMIT_MARGIN = 0;                        // extra degrees kept inside the table's limits (was 3)
 const int LIMIT_LOOKAHEAD = 5;                     // the elbow moves clear of the next few shoulder degrees ahead of the shoulder
 int elbowDesired = SERVO_DEFAULT_ANGLES[ELBOW];    // where the elbow was last asked to go; it is pulled into the window while it moves
 bool elbowWaiting = false;                         // the elbow was commanded before the shoulder started: it starts right after it
@@ -491,6 +499,10 @@ float driveCoastSec[4] = {0.20f, 0.15f, 0.28f, 0.22f};   // how long the car rol
 // until restart). Short drives get their own values because the speed the car measures lags behind while it is still speeding up,
 // which makes it stop a little late: a 5 cm drive needs a longer allowance than a 30 cm drive at the same power.
 
+// Which wheel counter decides a drive when the two differ a lot (command W<trust> <cm> <percent>; the dashboard sends its
+// setting on connecting). The right one by default: in the logged drives with a disagreement it was the right one 12 of 15 times.
+WheelRule wheelRule = {WHEEL_RIGHT, 4.0f, 15.0f};
+
 void driveWheelCm(float &left, float &right) {     // distance each wheel covered in the direction of the drive
   noInterrupts();
   long l = encoderLeftTicks, r = encoderRightTicks;
@@ -554,10 +566,11 @@ void updateDrive() {
   }
   float dl, dr;
   driveWheelCm(dl, dr);
-  float done = (dl + dr) / 2.0f;                   // how far the car went (both wheels averaged)
-  // Speed and arrival are judged from the SLOWER wheel: an encoder that chatters on a slot edge while the motors start to
-  // hum adds ticks without the wheel moving, and one such wheel must not make a short drive look finished.
-  float sure = dl < dr ? dl : dr;
+  // While the wheels agree: speed and arrival are judged from the SLOWER one (an encoder that chatters on a slot edge while
+  // the motors start to hum adds ticks without the wheel moving, and must not make a short drive look finished), and the
+  // distance covered is their mean. When they differ a lot, the trusted wheel decides both (see drive_wheels.h).
+  float done = coveredCm(dl, dr, wheelRule);
+  float sure = reachedCm(dl, dr, wheelRule);
   if (now - driveSampleMs >= 100) {                // speed along the drive, smoothed, from the last 100 ms
     float inst = (sure - driveLastCm) / ((now - driveSampleMs) / 1000.0f);
     driveSpeedCmS = 0.5f * driveSpeedCmS + 0.5f * inst;
@@ -599,7 +612,9 @@ void updateDrive() {
       float step = constrain(0.6f * over / driveStopSpeed, -0.05f, 0.05f);
       driveCoastSec[driveCls] = constrain(driveCoastSec[driveCls] + step, 0.03f, 0.8f);
     }
-    Serial.printf("Drive done: asked %.1f cm, covered %.1f cm (%+.1f), coast class %d now %.2f s\n", fabsf(driveTargetCm), done, over, driveCls, driveCoastSec[driveCls]);
+    Serial.printf("Drive done: asked %.1f cm, covered %.1f cm (%+.1f), left %.1f right %.1f%s, coast class %d now %.2f s\n",
+                  fabsf(driveTargetCm), done, over, dl, dr, wheelsDisagree(dl, dr, wheelRule) ? " (wheels disagree)" : "",
+                  driveCls, driveCoastSec[driveCls]);
     endDrive(0);
   }
 }
@@ -661,6 +676,20 @@ void handleCommand(String message) {
       startDrive(cm, pct, got == 3 ? mode : -1);
     } else {
       Serial.printf("Bad drive command: %s\n", message.c_str());
+    }
+    return;
+  }
+
+  // Wheel trust: W<trust> <cm> <percent>: trust 0 = always the lower count, 1 = right, 2 = left; the wheels disagree when they
+  // are more than <cm> apart and more than <percent> of the larger count.
+  if (message.charAt(0) == 'W') {
+    int trust = -1, cm = -1, pct = -1;
+    if (sscanf(message.c_str(), "W%d %d %d", &trust, &cm, &pct) == 3 && trust >= WHEEL_LOWER && trust <= WHEEL_LEFT &&
+        cm >= 1 && cm <= 100 && pct >= 0 && pct <= 100) {
+      wheelRule = {trust, (float)cm, (float)pct};
+      Serial.printf("Wheel rule: trust %d (0 lower, 1 right, 2 left), disagree beyond %d cm and %d%%\n", trust, cm, pct);
+    } else {
+      Serial.println("Invalid wheel command. Use: W1 4 15");
     }
     return;
   }
@@ -1021,32 +1050,41 @@ void updateBuzzer() {
   }
 }
 
-// Averages the gyro while the car is still to find its zero offset. Takes ~1 s.
+// Stores the zero point a still window shows.
+void takeGyroZero(const GyroStill& window) {
+  gyroBiasX = window.mean[0];
+  gyroBiasY = window.mean[1];
+  gyroBiasZ = window.mean[2];
+}
+
+// Averages the gyro while the car is still to find its zero offset. Takes ~1 s. If the readings show that the car moved,
+// nothing is taken: updateMpu() calibrates as soon as the car stands still.
 void calibrateGyro() {
-  float sx = 0, sy = 0, sz = 0;
-  int n = 0;
+  GyroStill window;
   for (int i = 0; i < MPU_CAL_SAMPLES; i++) {
     Wire.beginTransmission(MPU_ADDR);
-    Wire.write(0x43);  // GYRO_XOUT_H
-    if (Wire.endTransmission(false) == 0 && Wire.requestFrom(MPU_ADDR, (uint8_t)6) == 6) {
-      int16_t g[3];
-      for (int k = 0; k < 3; k++) {
+    Wire.write(0x3B);  // ACCEL_XOUT_H: accelerometer, temperature, gyro
+    if (Wire.endTransmission(false) == 0 && Wire.requestFrom(MPU_ADDR, (uint8_t)14) == 14) {
+      int16_t raw[7];
+      for (int k = 0; k < 7; k++) {
         uint8_t hi = Wire.read();
         uint8_t lo = Wire.read();
-        g[k] = (int16_t)((hi << 8) | lo);
+        raw[k] = (int16_t)((hi << 8) | lo);
       }
-      sx += g[0]; sy += g[1]; sz += g[2];
-      n++;
+      window.add(raw[4] / MPU_GYRO_LSB_PER_DPS, raw[5] / MPU_GYRO_LSB_PER_DPS, raw[6] / MPU_GYRO_LSB_PER_DPS,
+                 raw[0] / 16384.0f, raw[1] / 16384.0f, raw[2] / 16384.0f);
     }
     delay(5);
   }
-  if (n > 0) {
-    gyroBiasX = sx / n / MPU_GYRO_LSB_PER_DPS;
-    gyroBiasY = sy / n / MPU_GYRO_LSB_PER_DPS;
-    gyroBiasZ = sz / n / MPU_GYRO_LSB_PER_DPS;
-  }
+  gyroZeroKnown = window.still(MPU_CAL_SAMPLES / 2);
   mpuYaw = 0;
-  Serial.printf("Gyro bias: %.2f %.2f %.2f deg/s\n", gyroBiasX, gyroBiasY, gyroBiasZ);
+  stillWatch.reset();
+  if (gyroZeroKnown) {
+    takeGyroZero(window);
+    Serial.printf("Gyro bias: %.2f %.2f %.2f deg/s\n", gyroBiasX, gyroBiasY, gyroBiasZ);
+  } else {
+    Serial.println("Gyro calibration refused: the car moved. It calibrates by itself once the car stands still.");
+  }
 }
 
 bool mpuInit() {
@@ -1158,6 +1196,22 @@ void updateMpu() {
       lastTicksL = ticksL;
       lastTicksR = ticksR;
       bool driving = motorState[0] || motorState[1] || motorState[2] || motorState[3] || turnActive;
+      if (driving || wheelsMoved) {
+        stillWatch.reset();
+      } else {
+        stillWatch.add(raw[4] / MPU_GYRO_LSB_PER_DPS, raw[5] / MPU_GYRO_LSB_PER_DPS, raw[6] / MPU_GYRO_LSB_PER_DPS,
+                       mpuAx, mpuAy, mpuAz);
+        if (stillWatch.n >= MPU_STILL_WINDOW) {
+          const float zero[3] = {gyroBiasX, gyroBiasY, gyroBiasZ};
+          if (stillWatch.still(MPU_STILL_WINDOW) && gyroZeroIsWrong(stillWatch, zero, gyroZeroKnown)) {
+            takeGyroZero(stillWatch);
+            if (!gyroZeroKnown) mpuYaw = 0;       // the heading counted without a zero point means nothing
+            gyroZeroKnown = true;
+            Serial.printf("Gyro zero set while standing still: %.2f %.2f %.2f deg/s\n", gyroBiasX, gyroBiasY, gyroBiasZ);
+          }
+          stillWatch.reset();
+        }
+      }
       if (driving || wheelsMoved || fabsf(mpuGz) > MPU_STILL_DPS) stillSince = 0;
       else if (stillSince == 0) stillSince = now;
       bool still = stillSince != 0 && now - stillSince >= MPU_STILL_MS;

@@ -17,7 +17,7 @@ class CtrlCTest(unittest.TestCase):
         calls = []
         app = types.SimpleNamespace(interrupted=interrupted, closing=False, ui_queue=queue.Queue(),
                                     _refresh_camera=lambda: calls.append("camera"), _refresh_badges=lambda: None,
-                                    _path_tick=lambda: None, _tof_tick=lambda now: None, _record_tick=lambda: None, _close=lambda: calls.append("close"), _pump=lambda: None,
+                                    _path_tick=lambda: None, _tof_tick=lambda now: None, _mpu_tick=lambda now: None, _record_tick=lambda: None, _close=lambda: calls.append("close"), _pump=lambda: None,
                                     root=types.SimpleNamespace(after=lambda ms, fn: calls.append("again")))
         dashboard.Dashboard._pump(app)
         return calls
@@ -337,6 +337,51 @@ class DashboardCarTest(unittest.TestCase):
         self.assertFalse(car.motion_ok())                             # runner_ok is False
 
 
+class MoveReadingsTest(unittest.TestCase):
+    """What the car tells the move log: its sensors, and why a drive or turn did not finish."""
+
+    def app(self, **changes):
+        values = dict(dist_cm=12.5, dist_stamp=1.0, tof_mm=38, tof_stamp=1.0, wheel_cm=(10.0, 11.0),
+                      tracker=types.SimpleNamespace(heading=-3.5), rail_watch=None,
+                      runner=types.SimpleNamespace(status="Turn +9: turn timed out"), drive_fail_reason="")
+        values.update(changes)
+        return types.SimpleNamespace(**values)
+
+    def test_readings(self):
+        readings = dashboard.DashboardCar(self.app()).readings()
+        self.assertEqual(readings.sensors, "front 12.5 cm, gripper 38 mm")
+        self.assertEqual((readings.heading, readings.left_cm, readings.right_cm), (-3.5, 10.0, 11.0))
+
+    def test_readings_without_any_sensor(self):
+        app = self.app(dist_stamp=None, tof_stamp=None, wheel_cm=None)
+        readings = dashboard.DashboardCar(app).readings()
+        self.assertEqual(readings.sensors, "front: no reading, gripper no readings")
+        self.assertIsNone(readings.left_cm)
+
+    def test_the_servo_supply_shows_the_worst_since_the_last_look(self):
+        watch = dashboard.watch_rails(None, 5.80, 5.90, 30.0, 40.0, 0, 0)
+        watch = dashboard.watch_rails(watch, 5.78, 5.50, 20.0, 420.0, 0, 2)
+        watch = dashboard.watch_rails(watch, 5.79, 5.88, 10.0, 15.0, 0, 0)
+        app = self.app(rail_watch=watch)
+        car = dashboard.DashboardCar(app)
+        self.assertIn("supply arm 5.79 V dip 30 mV, gripper 5.88 V dip 420 mV STOPPED by the guard", car.readings().sensors)
+        self.assertNotIn("supply", car.readings().sensors)                # told once: the next line starts afresh
+
+    def test_a_supply_without_a_voltage_wire(self):
+        app = self.app(rail_watch=dashboard.watch_rails(None, -1.0, 5.0, 0.0, 300.0, 0, 1))
+        self.assertIn("supply arm no sensor, gripper 5.00 V dip 300 mV slowed by the guard",
+                      dashboard.DashboardCar(app).readings().sensors)
+
+    def test_why_a_motion_failed(self):
+        app = self.app(drive_fail_reason="the car gave up", drive_encoder=lambda cm, pct, assist: True,
+                       turn_by=lambda deg: True, _runner_sending=False)
+        car = dashboard.DashboardCar(app)
+        car.start_drive(5, 50, 3)
+        self.assertEqual(car.failure(), "the car gave up")
+        car.start_turn(9)
+        self.assertEqual(car.failure(), "Turn +9: turn timed out")
+
+
 class EncoderDriveTest(unittest.TestCase):
     """Dashboard side of the car's M<cm> <speed> drive: the car counts its own encoders and reports a drive state
     (0 idle, 1 driving, 2 stopping, 3 failed) as a 7th number of every encoder reading."""
@@ -346,7 +391,7 @@ class EncoderDriveTest(unittest.TestCase):
         return types.SimpleNamespace(
             sent=sent, _send=sent.append, connected=types.SimpleNamespace(is_set=lambda: connected),
             runner=types.SimpleNamespace(active=runner_active, abort=lambda reason: None), encoder_seq=5, drive_state=0,
-            drive_failed=True, drive_wait_seq=None, drive_deadline=0.0)
+            drive_failed=True, drive_wait_seq=None, drive_deadline=0.0, drive_seen=False, drive_start_by=0.0)
 
     def note(self, app, state):
         dashboard.Dashboard._note_drive_state(app, state)
@@ -365,14 +410,41 @@ class EncoderDriveTest(unittest.TestCase):
             self.assertFalse(dashboard.Dashboard.drive_encoder(app, 20, 100))
             self.assertEqual(app.sent, [])
 
-    def test_a_short_drive_that_is_already_over_is_not_missed(self):
+    def test_idle_readings_from_before_the_car_started_do_not_finish_the_drive(self):
+        # seen on the car: readings already on their way (or a slow command) said "idle" twice, the dashboard called the 5 cm
+        # drive finished, and the gripper closed while the car was still moving
         app = self.app()
-        dashboard.Dashboard.drive_encoder(app, 5, 100)
-        self.note(app, 0)                                             # the first reading after the command: not enough yet
-        self.assertTrue(dashboard.Dashboard.drive_busy(app))
-        self.note(app, 0)                                             # the second, still idle: it really is over
+        dashboard.Dashboard.drive_encoder(app, 5, 50)
+        for _ in range(5):
+            self.note(app, 0)
+            self.assertTrue(dashboard.Dashboard.drive_busy(app))
+        for state in (1, 1, 2, 2):                                    # now the car takes the command and drives
+            self.note(app, state)
+            self.assertTrue(dashboard.Dashboard.drive_busy(app))
+        self.note(app, 0)
         self.assertFalse(dashboard.Dashboard.drive_busy(app))
         self.assertFalse(app.drive_failed)
+
+    def test_a_drive_that_never_starts_is_a_failure_not_a_success(self):
+        app = self.app()
+        dashboard.Dashboard.drive_encoder(app, 5, 50)
+        self.note(app, 0)
+        self.note(app, 0)
+        app.drive_start_by = 0.0                                      # the time it had to start in has passed
+        self.assertFalse(dashboard.Dashboard.drive_busy(app))
+        self.assertTrue(app.drive_failed)
+        self.assertIn("never reported that it started", app.drive_fail_reason)
+
+    def test_the_next_drive_has_to_be_seen_starting_again(self):
+        app = self.app()
+        dashboard.Dashboard.drive_encoder(app, 5, 50)
+        for state in (1, 0):
+            self.note(app, state)
+        self.assertFalse(dashboard.Dashboard.drive_busy(app))
+        dashboard.Dashboard.drive_encoder(app, -5, 50)
+        self.note(app, 0)
+        self.note(app, 0)
+        self.assertTrue(dashboard.Dashboard.drive_busy(app))
 
     def test_busy_while_the_car_reports_driving_or_stopping(self):
         app = self.app()
@@ -391,6 +463,16 @@ class EncoderDriveTest(unittest.TestCase):
         self.note(app, 0)
         self.assertTrue(app.drive_failed)
         self.assertFalse(dashboard.Dashboard.drive_busy(app))
+        self.assertIn("the car gave up", app.drive_fail_reason)
+
+    def test_a_car_that_never_reports_finishing_is_explained(self):
+        app = self.app()
+        dashboard.Dashboard.drive_encoder(app, 30, 100)
+        self.note(app, 1)
+        app.drive_deadline = 0.0
+        self.assertFalse(dashboard.Dashboard.drive_busy(app))
+        self.assertTrue(app.drive_failed)
+        self.assertIn("did not report the drive finished in time (last state 1, 1 readings", app.drive_fail_reason)
 
     def test_abort_ends_the_wait(self):
         app = self.app()
@@ -493,33 +575,6 @@ class RemainingAheadTest(unittest.TestCase):
         self.assertAlmostEqual(dashboard.remaining_along_heading(0, 0, 0, 0, 10), 10.0)
         self.assertAlmostEqual(dashboard.remaining_along_heading(0, 0, 90, -10, 0), 10.0)   # facing left: forward is -x
         self.assertAlmostEqual(dashboard.remaining_along_heading(0, 0, 0, 0, -2), -2.0)     # already passed
-
-
-class RunnerMoveArrivalTest(unittest.TestCase):
-    def runner_with(self, step, y, cmd):
-        stub = types.SimpleNamespace(x=0.0, y=y, cmd=cmd, cm_per_s_100=30.0, corners=[], heading_now=lambda now: 0.0)
-        sent = []
-        runner = dashboard.PathRunner(stub, sent.append, lambda: 100, lambda: None)
-        runner.log_file = Path(tempfile.gettempdir()) / "moves_test_runner_log.txt"
-        runner.active, runner.steps, runner.idx = True, [step], 0
-        runner.state, runner.until, runner.move_from, runner.coast_cm = "moving", 1e9, (0.0, 0.0), 10.0
-        return runner, stub, sent
-
-    def test_runner_stops_backward_move_at_target(self):
-        runner, stub, sent = self.runner_with(["move", -20.0, 0.0, -20.0], -5.0, "D")
-        runner.tick(1.0, 0.0)
-        self.assertEqual(sent, [])                      # still 15 cm from the target: keep reversing
-        stub.y = -15.0                                  # within the coast distance of the target
-        runner.tick(2.0, 0.0)
-        self.assertEqual(sent, ["S"])
-
-    def test_runner_still_stops_forward_move_at_target(self):
-        runner, stub, sent = self.runner_with(["move", 20.0, 0.0, 20.0], 5.0, "U")
-        runner.tick(1.0, 0.0)
-        self.assertEqual(sent, [])
-        stub.y = 15.0
-        runner.tick(2.0, 0.0)
-        self.assertEqual(sent, ["S"])
 
 
 if __name__ == "__main__":
