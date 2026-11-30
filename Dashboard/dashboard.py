@@ -88,7 +88,7 @@ async def subscribe_all(client, pairs):
             failed[uuid] = str(e) or type(e).__name__
     return failed
 TOF_STALE_S = 1.5                 # no gripper reading for this long = show "no new readings" (the car sends about ten a second)
-TOF_NEAR_MM = 60                 # closer than this = something is in the jaws. The VL53L0X reads about 30-50 mm for anything closer than its 30 mm blind zone (a 1 cm object read 40), so 60 still counts that
+TOF_NEAR_MM = 80                 # this close or closer = something is in the jaws (picked), as fits the gripper with the 2.5:1 gears. The VL53L0X reads about 30-50 mm for anything closer than its 30 mm blind zone (a 1 cm object read 40)
 # The S3's ADC reads a few percent high, so the displayed servo-supply voltage is multiplied by these (arm, gripper).
 # To set one: meter voltage / voltage the dashboard shows now (gripper: 5.175 / 5.44 = 0.951).
 RAIL_DISPLAY_SCALE = (1.0, 0.951)
@@ -3359,7 +3359,7 @@ class Dashboard:
             self.tof_var.set("Gripper: out of range")
             self.tof_label.configure(fg=MUTED)
             return
-        near = mm < TOF_NEAR_MM
+        near = mm <= TOF_NEAR_MM
         self.tof_var.set(f"Gripper {mm} mm · in jaws" if near else f"Gripper {mm} mm")
         self.tof_label.configure(fg=GOOD if near else TEXT)
 

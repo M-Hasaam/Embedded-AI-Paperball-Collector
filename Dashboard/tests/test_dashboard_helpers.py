@@ -94,6 +94,13 @@ class GripperSensorTest(unittest.TestCase):
         self.assertNotIn("in jaws", app.tof_var.v)
         self.assertNotEqual(app.tof_label.fg, dashboard.GOOD)
 
+    def test_80_mm_and_closer_is_picked_with_the_new_gripper(self):
+        app = self.make_app()
+        for mm, picked in ((40, True), (80, True), (81, False), (84, False)):
+            dashboard.Dashboard._show_tof(app, mm)
+            self.assertEqual("in jaws" in app.tof_var.v, picked, mm)
+            self.assertEqual(app.tof_label.fg == dashboard.GOOD, picked, mm)
+
     def test_nothing_in_range_clears_the_value(self):
         app = self.make_app()
         dashboard.Dashboard._show_tof(app, 80)
