@@ -299,6 +299,137 @@ class StopDistanceTest(unittest.TestCase):
         self.assertIn("arm closed: stop 5 cm from an obstacle", self.log())
 
 
+class CollectTravelTest(unittest.TestCase):
+    """While Collect travels ("Bring back") it drives at 100% until what is ahead reads 30 cm, then at 50%."""
+    setUp, run_path, log = PathDriveTest.setUp, PathDriveTest.run_path, PathDriveTest.log
+    start_and_wait_for_a_drive, one_tick = StopDistanceTest.start_and_wait_for_a_drive, StopDistanceTest.one_tick
+    off = PathDriveTest.off
+
+    def travel(self, point):
+        self.run_path([point], label="Bring back")
+
+    def start_travelling(self, point):
+        self.runner.start(dashboard.plan_steps([point]), "Bring back", self.car.now, path=True)
+        for _ in range(100):
+            self.one_tick()
+            if self.runner.state == "driving":
+                return
+        self.fail("it never drove")
+
+    def test_with_nothing_ahead_it_is_fast_then_slow_for_the_last_part(self):
+        self.travel((0.0, 80.0))
+        self.assertEqual(self.car.drives, [(60.0, 100, 1), (20.0, 50, 1)])
+
+    def test_something_far_ahead_does_not_make_the_whole_drive_slow(self):
+        self.car.wall_y = 65.0
+        self.travel((0.0, 80.0))
+        self.assertEqual(self.car.drives[0], (35.0, 100, 1))
+        for _cm, pct, _ in self.car.drives[1:]:
+            self.assertEqual(pct, 50, self.car.drives)
+        self.assertTrue(18.0 <= self.car.wall_y - self.tracker.y <= 22.0, self.car.wall_y - self.tracker.y)
+
+    def test_something_beyond_the_point_leaves_the_drive_fast(self):
+        self.car.wall_y = 110.0
+        self.travel((0.0, 80.0))
+        self.assertEqual(self.car.drives, [(60.0, 100, 1), (20.0, 50, 1)])
+        self.assertEqual(self.finished, [True])
+
+    def test_close_to_something_it_is_slow(self):
+        self.car.wall_y = 29.0
+        self.travel((0.0, 80.0))
+        self.assertTrue(self.car.drives)
+        self.assertEqual({pct for _cm, pct, _ in self.car.drives}, {50})
+
+    def covered(self, cm, ahead=None):
+        """The car is `cm` into its drive, and the sensor reads `ahead`."""
+        self.tracker._advance(cm - self.tracker.y, self.car.now)
+        self.car.distance = ahead
+        self.one_tick()
+
+    def test_shortly_before_the_fast_part_ends_it_slows_without_stopping(self):
+        self.start_travelling((0.0, 80.0))                                   # 60 at 100
+        stops = self.car.sent.count("S")
+        self.covered(52.0)
+        self.assertEqual(self.car.drives, [(60.0, 100, 1), (25.0, 50, 1)])   # 80 - 52, less 3 for the message's delay
+        self.assertEqual((self.car.cancelled, self.car.sent.count("S")), (0, stops))
+        for _ in range(100):
+            self.one_tick()
+        self.assertEqual(self.finished, [True])
+        self.assertLess(self.off((0.0, 80.0)), 3.5)
+
+    def test_not_before_that(self):
+        self.start_travelling((0.0, 80.0))
+        self.covered(48.0)
+        self.assertEqual(len(self.car.drives), 1)
+
+    def test_the_last_point_is_reached_to_within_a_centimetre(self):
+        # the ball is released from where the car stands: 3 cm short put it outside the goal area in a simulated run
+        self.car.gain = 0.95                                                  # each drive ends 5% short: 1.2 cm are left at the end
+        steps = dashboard.plan_steps([(0.0, 80.0)]) + [["turn_to", 0.0]]      # as Collect asks: the place, then the way to face
+        self.runner.start(steps, "Bring back", self.car.now, path=True)
+        for _ in range(2400):
+            if not self.runner.active:
+                break
+            self.one_tick()
+        self.assertLess(self.off((0.0, 80.0)), 1.1)
+        self.assertEqual(self.finished, [True])
+
+    def test_a_point_on_the_way_is_still_reached_to_the_usual_3_cm(self):
+        self.runner.start(dashboard.plan_steps([(0.0, 40.0), (0.0, 80.0)]), "Bring back", self.car.now, path=True)
+        self.car.gain = 0.96
+        for _ in range(100):
+            self.one_tick()
+            if self.runner.idx >= 2:
+                break
+        self.assertLess(len(self.car.drives), 4)
+
+    def test_a_reading_under_30_slows_it_without_stopping(self):
+        self.start_travelling((0.0, 80.0))
+        self.covered(10.0, 35.0)
+        self.assertEqual(len(self.car.drives), 1)
+        self.covered(12.0, 29.8)
+        self.assertEqual(self.car.drives[-1], (8.3, 50, 1))                  # up to 20 cm before it, less what a drive runs past
+        self.assertEqual(self.car.cancelled, 0)
+        self.assertTrue(self.runner.active)
+
+    def test_too_near_for_a_slow_drive_it_stops_and_looks(self):
+        self.start_travelling((0.0, 80.0))
+        self.covered(10.0, 24.0)
+        self.assertEqual((len(self.car.drives), self.car.cancelled), (1, 1))
+        self.assertTrue(self.runner.active)
+
+    def test_a_planned_path_still_stops_between_fast_and_slow(self):
+        self.runner.start(dashboard.plan_steps([(0.0, 80.0)]), "Run path", self.car.now, path=True)
+        for _ in range(100):
+            self.one_tick()
+            if self.runner.state == "driving":
+                break
+        self.covered(52.0)
+        self.assertEqual(len(self.car.drives), 1)
+
+    def test_a_last_point_2_cm_off_is_driven_to_but_a_planned_path_calls_it_reached(self):
+        # a ball is released from where the car stands: 2.5 cm off the place can put it outside the goal area
+        steps = dashboard.plan_steps([(0.0, 2.5)]) + [["turn_to", 0.0]]
+        self.runner.start(steps, "Bring back", self.car.now, path=True)
+        for _ in range(200):
+            if not self.runner.active:
+                break
+            self.one_tick()
+        self.assertEqual(self.car.drives, [(2.5, 50, 1)])
+        self.setUp()
+        self.runner.start(steps, "Run path", self.car.now, path=True)
+        for _ in range(200):
+            if not self.runner.active:
+                break
+            self.one_tick()
+        self.assertEqual(self.car.drives, [])
+
+    def test_a_planned_path_is_driven_as_before(self):
+        self.car.wall_y = 65.0
+        self.run_path([(0.0, 80.0)])
+        self.assertEqual(self.car.drives[0], (43.5, 50, 1))                   # all of it slow, up to the obstacle
+
+
 class ArmPoseTest(unittest.TestCase):
     def test_the_pose_is_told_from_the_servo_sliders(self):
         for angles, pose in (([180, 135, 40, 90], "closed"), ([179, 137, 42, 90], "closed"), ([90, 120, 90, 90], "default"),

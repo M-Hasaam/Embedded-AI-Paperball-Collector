@@ -54,8 +54,8 @@ from helpers.elbow_limit import elbow_window
 from helpers.floor import Floor, dot_offset, load_zero, save_zero, tilt_words
 from helpers.grab_spot import SPOT_FILE, GrabSpot, GrabSpotError, load_spot, save_spot
 from helpers.mpu_log import MpuLog
-from helpers.path_settings import (ASSISTS, SPEEDS, SWITCH, TRUSTS, Odometer, PathSettings, load_settings, save_settings,
-                                   wheels_disagree)
+from helpers.path_settings import (ASSISTS, BRAKE_CM, ROLL_AHEAD_CM, ROLL_LAG_CM, ROLL_MIN_CM, SPEEDS, SWITCH, TRUSTS,
+                                   Odometer, PathSettings, load_settings, save_settings, wheels_disagree)
 from helpers.paths import DATA_DIR, data_file
 from helpers.recorder import DEFAULT_RATE, RATES, FrameRecorder
 from helpers.sensor_watch import SensorWatch
@@ -147,6 +147,8 @@ HAND_SLOW_PCT = 50                # further out, hand driving near an obstacle i
 HAND_CLEAR_CM = 5.0               # ... which is given back only this much beyond where it was taken
 HAND_FRESH_S = 1.0                           # a distance reading older than this proves nothing
 MIN_FAST_CM = 10.0                # a fast part shorter than this is not worth it: it overshoots (3 cm at 100% went 8)
+ARRIVE_LAST_CM = 1.0              # Collect's last point (where it releases a ball: the goal area leaves 2 cm to spare) is reached this closely
+LINED_UP_DEG = 5.0                # Collect needs no stop before a place it is to arrive at, pointing this close to the way wanted
 WALL_WIDE_CM, WALL_THICK_CM = 14.0, 3.0      # how an obstacle is drawn on the map, across the way and along it
 SAME_OBSTACLE_CM = 10.0           # two sightings this close together are one obstacle
 OBSTACLE_SETTLE_S = 1.0           # after stopping for one, its place is taken again once the car has come to rest
@@ -595,7 +597,7 @@ class PathRunner:
         self.started = self.sample_at = 0.0
         self.target = None               # the point the car is driving to
         self.drives, self.reversed = 0, False
-        self.drive_cm, self.drive_from = 0.0, None
+        self.drive_cm, self.drive_from, self.drive_left = 0.0, None, 0.0
         self.wall = None                 # (time to look again, the obstacle that stopped the car)
         self.via = set()                 # points of a Return that only lead round the goal area: no corner of the route
         self.log_file = data_file("path_runner_log.txt")   # everything a path did, to see where it goes wrong
@@ -701,29 +703,41 @@ class PathRunner:
         tr = self.tracker
         return remaining_along_heading(tr.x, tr.y, tr.heading_now(now), *self.target)
 
+    def _arrive_cm(self):
+        """How close counts as at the point: the setting, but for the last point of Collect's travel (before the turn to the way
+        wanted there, where a ball is released from) no more than ARRIVE_LAST_CM."""
+        cm = self.get_settings().arrive_cm
+        if self.label == "Bring back" and self.idx + 2 == len(self.steps):
+            return min(cm, ARRIVE_LAST_CM)
+        return cm
+
     def _next_drive(self, now):
         """The next straight drive towards the point, or the end of this leg."""
         s = self.get_settings()
         left = self._remaining(now)
         ahead = self.get_dist()
         room = None if ahead is None else ahead - self._stop_cm()       # how far the car may still go
-        creeping = self.label == "Approach"
+        creeping, travelling = self.label == "Approach", self.label == "Bring back"
+        arrive = self._arrive_cm()
         if creeping and ahead is None:
             return self.abort("no distance reading")
-        if left > s.arrive_cm and room is not None and room < MIN_ROOM_CM:
+        if left > arrive and room is not None and room < MIN_ROOM_CM:
             if self.drives:
                 self._log(now, f"no room left to the point ({left:.1f} cm to go)")
             return self._stop_for_obstacle(now, ahead)
-        if abs(left) <= s.arrive_cm or (left < 0 and self.reversed) or self.drives >= self.MAX_DRIVES:
+        if abs(left) <= arrive or (left < 0 and self.reversed) or self.drives >= self.MAX_DRIVES:
             return self._end_leg(now, left)
+        quick = left - s.slow_within_cm                # how much of it may be driven fast
+        if travelling and ahead is not None:
+            quick = min(quick, ahead - BRAKE_CM)       # Collect: fast until what is ahead reads this, however far the point
         if left < 0:
             self.reversed = True                       # went past: back up once
             kind, cm, pct = "back", left, s.slow_pct
-        elif left - s.slow_within_cm >= max(MIN_FAST_CM, s.arrive_cm) and not creeping:
-            kind, cm, pct = "fast", left - s.slow_within_cm, s.fast_pct
+        elif quick >= max(MIN_FAST_CM, arrive) and not creeping:
+            kind, cm, pct = "fast", quick, s.fast_pct
         else:
             kind, cm, pct = "slow", left, s.slow_pct
-        if cm > 0 and room is not None and room < cm + APPROACH_SLOW_CM:
+        if cm > 0 and room is not None and room < cm + APPROACH_SLOW_CM and not (travelling and kind == "fast"):
             # something stands within reach of this drive: creep, and never further than the room there is
             kind, pct = ("up to the obstacle" if room < left else "slow"), s.slow_pct
             cm = min(left, max(room - DRIVE_OVER_CM, 0.5))
@@ -731,12 +745,38 @@ class PathRunner:
         self.drive_clear = None if ahead is None or cm < 0 else ahead - cm
         if self.drives == 0:
             self.tracker.set_command("U")              # the map: one straight stretch, its end becomes a corner
-        self.drive_cm, self.drive_from = cm, self.car.wheels()
+        self.drive_cm, self.drive_from, self.drive_left = cm, self.car.wheels(), left
         if not self.car.drive(round(cm, 1), pct, s.assist_mode()):
             return self.abort("could not start the drive")
         self.drives += 1
         self.state, self.sample_at = "driving", now + self.SAMPLE_S
         self._log(now, f"DRIVE {kind}: {cm:.1f} cm at {pct}% ({left:.1f} cm to the point, straight assist {s.assist})")
+
+    # -- Collect slows down without stopping --
+    def _roll_on(self, now, ahead):
+        """Change the running fast drive into the slow one for what is left, never farther than the room before what is ahead:
+        a new drive sent while one runs only changes the car's speed. False when that cannot be done."""
+        s = self.get_settings()
+        cm = self._remaining(now) - ROLL_LAG_CM
+        if ahead is not None:
+            cm = min(cm, ahead - self._stop_cm() - DRIVE_OVER_CM)
+        cm = round(cm, 1)
+        if cm < ROLL_MIN_CM or not self.car.drive(cm, s.slow_pct, s.assist_mode()):
+            return False
+        self.drive_fast, self.drive_clear = False, None if ahead is None else ahead - cm
+        self.drive_cm, self.drive_from, self.drive_left = cm, self.car.wheels(), self._remaining(now)
+        self._log(now, f"DRIVE slow, rolling on: {cm:.1f} cm at {s.slow_pct}% ({self.drive_left:.1f} cm to the point)")
+        return True
+
+    def _slow_when_nearly_there(self, now):
+        gone = self.drive_left - self._remaining(now)
+        if self.drive_cm - gone > min(ROLL_AHEAD_CM, self.drive_cm / 2):
+            return
+        ahead = self.get_dist()
+        short = self.drive_left - self.drive_cm > self.get_settings().slow_within_cm + 0.5
+        if short and (ahead is None or ahead > BRAKE_CM + ROLL_AHEAD_CM):
+            return                      # cut short by something that is gone: it ends, and the next drive may be fast again
+        self._roll_on(now, ahead)
 
     def _wheel_change(self):
         now = self.car.wheels()
@@ -799,7 +839,7 @@ class PathRunner:
                 dist = math.hypot(dx, dy)
                 self.legs_done += 1
                 self.target = (step[1], step[2])
-                if dist <= self.get_settings().arrive_cm:
+                if dist <= self._arrive_cm():
                     self._log(now, f"POINT {self.legs_done} of {self.legs_total} already reached: {dist:.1f} cm from it")
                     self.idx += 1
                     return
@@ -837,7 +877,10 @@ class PathRunner:
                 d, stop = self.get_dist(), self._stop_cm()
                 if d is not None:
                     if self.drive_fast:
-                        if d < stop + FAST_BRAKE_CM:
+                        if self.label == "Bring back":
+                            if d < BRAKE_CM and not self._roll_on(now, d):
+                                return self._brake(now, d, "something close during a fast drive")
+                        elif d < stop + FAST_BRAKE_CM:
                             return self._brake(now, d, "something close during a fast drive")
                     elif d < stop - 1.0:
                         self._log_drive_end(now)
@@ -845,6 +888,8 @@ class PathRunner:
                     elif d < stop + SLOW_BRAKE_CM and (self.drive_clear is None or self.drive_clear > stop + 2 * SLOW_BRAKE_CM):
                         return self._brake(now, d, "something new during a slow drive")
             if self.car.drive_busy():
+                if self.drive_fast and self.label == "Bring back":
+                    self._slow_when_nearly_there(now)
                 if now >= self.sample_at:
                     self.sample_at = now + self.SAMPLE_S
                     change = self._wheel_change()
@@ -5316,13 +5361,17 @@ class Dashboard:
         self.tracker.settle_corner()
         self.tracker.recording, self.tracker.phase = False, "back"
         t, places = self.tracker, [(x, y)]
-        if stage and math.hypot(x - t.x, y - t.y) > stage + 1.0:
+        around = Dashboard._around_goal(self, (t.x, t.y), places)
+        far = math.hypot(x - t.x, y - t.y)
+        lined_up = around is not None and len(around) == 1 and far > 0 and \
+            abs(wrap180(math.degrees(math.atan2(t.x - x, y - t.y)) - heading)) <= LINED_UP_DEG
+        if stage and far > stage + 1.0 and not lined_up:
             fx, fy = forward(heading)
             before = (x - fx * stage, y - fy * stage)
             work = getattr(self, "work_area", None)
             if work is None or work.contains(before, inset(self.dims)):
                 places.insert(0, before)
-        around = Dashboard._around_goal(self, (t.x, t.y), places)
+                around = Dashboard._around_goal(self, (t.x, t.y), places)
         if around is None:
             self.runner.status = "Bring back stopped: no way inside the work area"
             return False

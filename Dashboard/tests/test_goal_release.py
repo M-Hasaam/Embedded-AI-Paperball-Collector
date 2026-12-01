@@ -158,8 +158,23 @@ class DashboardKeepsOutTest(DashboardTest):
         self.assert_clear((0.0, 0.0), *self.points())
         self.assertEqual(self.started[-1][-1], ["turn_to", 0.0])
 
+    def test_lined_up_with_nothing_to_go_round_it_drives_straight_to_the_place(self):
+        self.app.set_goal(None)
+        for x, heading in ((0.0, 0.0), (8.0, -4.0)):                          # dead ahead, and 4 degrees off
+            self.app.runner.active = False
+            self.record_starts()
+            self.assertTrue(self.app.return_to(x, 100.0, heading, 15.0))
+            self.assertEqual(self.started[-1], [["goto", x, 100.0], ["turn_to", heading]], heading)
+
+    def test_arriving_at_an_angle_keeps_the_short_last_stretch(self):
+        self.app.set_goal(None)
+        self.record_starts()
+        self.assertTrue(self.app.return_to(60.0, 100.0, 0.0, 15.0))
+        self.assertEqual(self.started[-1], [["goto", 60.0, 85.0], ["goto", 60.0, 100.0], ["turn_to", 0.0]])
+
     def test_the_last_stretch_to_the_release_place_is_short(self):
         self.record_starts()
+        self.at(30.0, 0.0)                                                    # coming in at an angle
         self.app.return_to(0.0, 61.0, 0.0, 15.0)
         self.assertEqual(self.points(), [(0.0, 46.0), (0.0, 61.0)])
 
