@@ -96,8 +96,10 @@ Dashboard/             the PC program (python Dashboard/dashboard.py)
                        (the trained paper-ball model on the camera picture), paths.py (where everything lives); Collect (drive
                        to a ball, pick it up, bring it back to the start and release it): ball_distance.py, grab_spot.py,
                        ball_approach.py, ball_delivery.py
-  data/                what the dashboard writes (the car's address, the servo memory, the runner log, the camera distance
-                       calibration, the grab spot, data/recordings/ = the Record button's camera frames); not kept in git
+  data/                what the dashboard writes (the car's address, the servo memory, the logs, data/recordings/ = the Record
+                       button's camera frames); not kept in git
+  calibration/         every calibration as JSON, kept in git: the camera distances, the grab spot, the floor level, the path
+                       settings, the car's size and speed, ... (see its README)
   moves/               recorded arm and car moves (JSON), made in the dashboard's Moves window
   tests/               the automatic tests (python -m unittest discover -s Dashboard/tests)
 Training/
