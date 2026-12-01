@@ -101,6 +101,12 @@ class GripperSensorTest(unittest.TestCase):
             self.assertEqual("in jaws" in app.tof_var.v, picked, mm)
             self.assertEqual(app.tof_label.fg == dashboard.GOOD, picked, mm)
 
+    def test_a_sensor_reported_missing_leaves_no_reading_behind(self):
+        app = self.make_app()
+        dashboard.Dashboard._show_tof(app, 43)
+        dashboard.Dashboard._show_tof_missing(app)
+        self.assertIsNone(app.tof_stamp)                              # so nothing takes it for a fresh "out of range"
+
     def test_nothing_in_range_clears_the_value(self):
         app = self.make_app()
         dashboard.Dashboard._show_tof(app, 80)
@@ -546,7 +552,7 @@ class ManualControlHookTest(unittest.TestCase):
     def collect_app(self, sending, active=True):
         app, _ = self.fake_app(sending=sending)
         stops = []
-        app.collect_window = types.SimpleNamespace(approach=types.SimpleNamespace(active=active), stop=lambda: stops.append(1))
+        app.collect_window = types.SimpleNamespace(active=active, stop=lambda: stops.append(1))
         return app, stops
 
     def test_manual_control_stops_collect(self):
@@ -565,6 +571,52 @@ class ManualControlHookTest(unittest.TestCase):
         app, stops = self.collect_app(sending=False, active=False)
         self.send(app, "S")
         self.assertEqual(stops, [])
+
+    def return_app(self, runner_active=False):
+        sent, started = [], []
+        tracker = types.SimpleNamespace(x=1.0, y=2.0, heading=3.0, recording=True, phase="out", settle_corner=lambda: None)
+
+        def start(steps, label, now, path=False):
+            started.append((steps, label, path))
+            return True
+
+        app = types.SimpleNamespace(tracker=tracker, runner=types.SimpleNamespace(active=runner_active, start=start, status=""),
+                                    _runner_sending=False, connected=types.SimpleNamespace(is_set=lambda: True))
+        app._path_ready = lambda: True
+        app._send = lambda message: sent.append((message, app._runner_sending))
+        app.return_to = lambda *place: dashboard.Dashboard.return_to(app, *place)
+        return app, sent, started
+
+    def test_bringing_back_drives_to_the_place_and_turns_to_the_heading(self):
+        app, sent, started = self.return_app()
+        self.assertTrue(app.return_to(5.0, 7.0, 30.0))
+        self.assertEqual(started, [([["goto", 5.0, 7.0], ["turn_to", 30.0]], "Bring back", True)])
+        self.assertEqual(sent, [("S", True)])                          # its own stop: not "you touched the controls"
+        self.assertFalse(app._runner_sending)
+        self.assertEqual(app.tracker.phase, "back")
+
+    def test_it_does_not_take_over_a_path_that_is_running(self):
+        app, sent, started = self.return_app(runner_active=True)
+        self.assertFalse(app.return_to(5.0, 7.0, 30.0))
+        self.assertEqual((sent, started), ([], []))
+
+    def test_the_car_tells_collect_where_it_is_and_drives_back(self):
+        app, _, started = self.return_app()
+        car = dashboard.DashboardCar(app)
+        self.assertEqual(car.position(), (1.0, 2.0, 3.0))
+        car._driving = True
+        self.assertTrue(car.start_return(5.0, 7.0, 30.0))
+        self.assertEqual(len(started), 1)
+        app.runner.active = True
+        self.assertTrue(car.motion_active())                           # the way back is the path runner's motion
+
+    def test_clearing_the_path_map_stops_collect(self):
+        stops = []
+        app = types.SimpleNamespace(runner=types.SimpleNamespace(abort=lambda reason: None), path_window=None,
+                                    tracker=types.SimpleNamespace(recording=False, reset=lambda: None),
+                                    collect_window=types.SimpleNamespace(active=True, stop=lambda: stops.append(1)))
+        dashboard.Dashboard.path_clear(app)
+        self.assertEqual(stops, [1])                                    # the place it was to drive back to is gone
 
     def test_commands_that_are_not_driving_do_not_abort(self):
         app, aborted = self.fake_app(sending=False)

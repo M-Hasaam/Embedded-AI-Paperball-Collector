@@ -204,6 +204,10 @@ class FakeWorld:
     def telemetry(self):
         return getattr(self, "sensors", Telemetry())
 
+    def gripper_holds(self, since):
+        self.gripper_asked = since
+        return getattr(self, "holds", None)                          # True, False, or None = no reading since then
+
 
 class FakePlayer:
     def __init__(self):
@@ -365,6 +369,65 @@ class ApproachTest(unittest.TestCase):
         self.assertIs(self.approach.ok, False)
         self.assertIn("5", self.approach.status)
         self.assertEqual(len(self.player.started), 5)
+
+    def picked_up(self, holds, ball_on_floor):
+        """The pick-up move has just ended; the gripper sensor says `holds`."""
+        self.go(16.2)
+        self.player.finish(True)
+        self.world.holds = holds
+        if not ball_on_floor:
+            self.world.ball_value = None
+
+    def test_a_ball_in_the_gripper_is_a_pick_whatever_else_is_on_the_floor(self):
+        self.picked_up(holds=True, ball_on_floor=True)                # another ball is in view
+        self.advance(2.0)
+        self.assertIs(self.approach.ok, True)
+        self.assertIn("picked", self.approach.status)
+        self.assertEqual(self.drives(), [])                           # it does not back up and try again
+        self.assertEqual(self.player.started, [MOVE])
+
+    def test_an_empty_gripper_is_a_miss_even_with_no_ball_in_view(self):
+        self.picked_up(holds=False, ball_on_floor=False)
+        self.advance(1.2)
+        self.assertTrue(self.approach.active)
+        self.assertEqual(self.drives(), [("start_drive", -10.0, 50, 3)])
+        self.assertIn("2", self.approach.status)                      # attempt 2
+
+    def test_gives_up_after_five_empty_picks(self):
+        self.go(16.2)
+        self.world.holds = False
+        for _ in range(10):
+            if not self.approach.active:
+                break
+            self.player.finish(True)
+            self.advance(2.0)
+            self.car.finish_motion()
+            self.advance(2.0)
+        self.assertIs(self.approach.ok, False)
+        self.assertIn("5", self.approach.status)
+        self.assertEqual(len(self.player.started), 5)
+
+    def test_the_gripper_is_read_only_after_the_arm_has_stopped(self):
+        self.picked_up(holds=True, ball_on_floor=False)
+        ended = self.now
+        self.advance(0.5)
+        self.assertTrue(self.approach.active)                         # not at once
+        self.advance(0.8)
+        self.assertIs(self.approach.ok, True)
+        self.assertGreaterEqual(self.world.gripper_asked, ended + 0.3 - 1e-9)       # only a reading taken after the move counts
+
+    def test_the_gripper_decides_without_waiting_for_the_camera(self):
+        self.picked_up(holds=True, ball_on_floor=False)
+        self.world.frame = -10.0                                      # the camera has stopped
+        for _ in range(12):
+            self.now += 0.1
+            self.approach.tick(self.now)
+        self.assertIs(self.approach.ok, True)
+
+    def test_the_log_says_what_the_gripper_showed(self):
+        self.picked_up(holds=True, ball_on_floor=True)
+        self.advance(2.0)
+        self.assertTrue(any("the gripper holds a ball" in line for line in self.approach.log))
 
     def test_waits_before_judging_the_pick(self):
         self.go(16.2)

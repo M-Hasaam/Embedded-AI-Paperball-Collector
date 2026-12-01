@@ -33,6 +33,7 @@ from bleak import BleakClient, BleakScanner
 from PIL import Image, ImageTk
 
 from helpers.ball_detector import DetectorWorker, draw_detections, summarize
+from helpers.ball_delivery import Delivery
 from helpers.ball_approach import Approach, BallTracker, Reading, Telemetry
 from helpers.ball_distance import (CALIB_FILE, CalibrationError, DistanceModel, draw_guides, draw_spot_marker, load_model,
                                    save_model)
@@ -87,6 +88,8 @@ async def subscribe_all(client, pairs):
         except Exception as e:
             failed[uuid] = str(e) or type(e).__name__
     return failed
+PICK_MOVE = "pick"                # Collect's moves as chosen when its window opens (Dashboard/moves): the pick-up move ...
+RELEASE_MOVE = "release"          # ... and the one it plays to put the ball down after bringing it back
 TOF_STALE_S = 1.5                 # no gripper reading for this long = show "no new readings" (the car sends about ten a second)
 TOF_NEAR_MM = 80                 # this close or closer = something is in the jaws (picked), as fits the gripper with the 2.5:1 gears. The VL53L0X reads about 30-50 mm for anything closer than its 30 mm blind zone (a 1 cm object read 40)
 # The S3's ADC reads a few percent high, so the displayed servo-supply voltage is multiplied by these (arm, gripper).
@@ -1606,6 +1609,15 @@ class DashboardCar:
         self._driving = False
         return self._as_runner(self.app.turn_by, deg)
 
+    def position(self):
+        """(x, y, heading) on the path map: where the car is, by the gyro and the wheel encoders."""
+        t = self.app.tracker
+        return t.x, t.y, t.heading
+
+    def start_return(self, x, y, heading):
+        self._driving = False                     # the way back is the path runner's motion, like a turn
+        return self.app.return_to(x, y, heading)
+
     def motion_active(self):
         return self.app.drive_busy() if self._driving else self.app.runner.active
 
@@ -2278,6 +2290,14 @@ class DashboardWorld:
         left, right = app.wheel_cm or (None, None)
         return Telemetry(app.tracker.heading, left, right, gripper_text(app))
 
+    def gripper_holds(self, since):
+        """True when a reading of the gripper sensor taken since then shows a ball in the jaws, False when it shows none, None when
+        there is no such reading (no sensor, or it has gone quiet)."""
+        app = self.app
+        if app.tof_stamp is None or app.tof_stamp < since:
+            return None
+        return app.tof_mm is not None and app.tof_mm <= TOF_NEAR_MM
+
 
 class CollectWindow:
     """Teach the camera its distances and the grab spot, then Collect: the car turns to the paper ball, hops toward it, and plays a
@@ -2294,18 +2314,21 @@ class CollectWindow:
         self.tracker = BallTracker()
         self.world = DashboardWorld(app, self.tracker)
         self.approach = None
+        self.delivery = None          # after a pick: bringing the ball back and releasing it
+        self._home = self._release = None            # where Collect was pressed, and the release move, when it is to bring back
         self.samples = []             # (distance cm, bottom row) pairs for the camera calibration
         self.move = None              # the selected pick-up move, validated
         win = self.win = tk.Toplevel(app.root)
         win.title("Collect - drive to a paper ball and pick it up")
         win.configure(bg=BG)
-        win.geometry("720x680+160+20")
+        win.geometry("720x710+160+20")
         win.minsize(560, 520)
         win.protocol("WM_DELETE_WINDOW", self.close)
         self.status_var = tk.StringVar(master=win, value="Tick 'Detect paper balls' and put a ball in front of the camera.")
         self.distance_var = tk.StringVar(master=win, value="")
         self.spot_var = tk.StringVar(master=win, value=self._spot_text())
         self.move_var = tk.StringVar(master=win)
+        self.release_var = tk.StringVar(master=win)
 
         def label(text, **kw):
             return tk.Label(win, text=text, bg=BG, fg=kw.pop("fg", MUTED), font=(FONT, kw.pop("size", 9)), justify="left",
@@ -2338,12 +2361,32 @@ class CollectWindow:
         self.combo.bind("<<ComboboxSelected>>", lambda e: self.select_move(self.move_var.get()))
         app._button(run, "Collect", self._collect_dialog).pack(side="left", padx=8)
         app._button(run, "STOP", self.stop, danger=True).pack(side="left")
+        back = tk.Frame(win, bg=BG)
+        back.pack(fill="x", padx=12, pady=(4, 0))
+        self.bring_var = tk.BooleanVar(master=win, value=True)
+        tk.Checkbutton(
+            back, text="Bring the ball back to the start and release it with", variable=self.bring_var,
+            bg=BG, fg=TEXT, selectcolor=CARD_HI, activebackground=BG, activeforeground=TEXT, highlightthickness=0, bd=0,
+            takefocus=0, anchor="w", font=(FONT, 9), cursor="hand2",
+        ).pack(side="left")
+        self.release_combo = ttk.Combobox(back, textvariable=self.release_var, values=self.move_names(), width=18, state="readonly",
+                                          postcommand=lambda: self.release_combo.configure(values=self.move_names()))
+        self.release_combo.pack(side="left", padx=8)
         tk.Label(win, textvariable=self.status_var, bg=BG, fg=TEXT, font=(FONT, 10, "bold"), wraplength=600, justify="left",
                  anchor="w").pack(fill="x", padx=12, pady=(10, 4))
         self.log_box = tk.Listbox(win, bg=CARD, fg=TEXT, highlightthickness=1, highlightbackground=LINE, relief="flat",
                                   font=(FONT, 9), height=12, activestyle="none", exportselection=False)
         self.log_box.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        self._choose_the_usual_moves()
         win.after(50, self._loop)
+
+    def _choose_the_usual_moves(self):
+        """The usual pick-up and release moves are chosen already, where their files exist."""
+        names, hint = self.move_names(), self.status_var.get()
+        if PICK_MOVE in names and self.select_move(PICK_MOVE):
+            self._status(hint)                              # the first hint says what to do; "Move: ..." would hide it
+        if RELEASE_MOVE in names:
+            self.release_var.set(RELEASE_MOVE)
 
     # ---- helpers ------------------------------------------------------
     def _status(self, text):
@@ -2366,6 +2409,17 @@ class CollectWindow:
         if not approach.active and not self._end_logged:
             self._end_logged = True
             self._log(approach.status)
+        delivery = self.delivery
+        if delivery is None:
+            return
+        for line in delivery.log[self._back_logged:]:
+            self._log(line)
+        self._back_logged = len(delivery.log)
+        for line in self._back_tail.new(delivery.player.log):
+            self._log(f"  move: {line}")
+        if not delivery.active and not self._back_end_logged:
+            self._back_end_logged = True
+            self._log(delivery.status)
 
     def _spot_text(self):
         spot = self.app.grab_spot
@@ -2442,25 +2496,36 @@ class CollectWindow:
     def move_names(self):
         return sorted(p.stem for p in self.moves_dir.glob("*.json")) if self.moves_dir.exists() else []
 
-    def select_move(self, name):
+    def _read_move(self, name):
+        """The move in the file, ready to play; None (and why in the status) when it cannot be."""
         try:
             move = load_move(self.moves_dir / f"{name}.json")
         except MoveFileError as e:
-            self.move = None
             self._status(str(e))
-            return False
+            return None
         problems = validate_move(move, list(zip(SERVO_MIN_ANGLES, SERVO_MAX_ANGLES)))
         if problems:
-            self.move = None
             self._status(f"{name} will not play: {problems[0]}")
+            return None
+        return move
+
+    def select_move(self, name):
+        move = self._read_move(name)
+        if move is None:
+            self.move = None
             return False
         self.move = move
         self.move_var.set(name)
         self._status(f"Move: {name}")
         return True
 
+    @property
+    def active(self):
+        """The car is being driven by Collect: on the way to a ball, picking it up, or bringing it back."""
+        return any(part is not None and part.active for part in (self.approach, self.delivery))
+
     def collect(self, now=None):
-        if self.approach is not None and self.approach.active:
+        if self.active:
             self._status("Already collecting")
             return False
         if self.app.grab_spot is None:
@@ -2474,6 +2539,15 @@ class CollectWindow:
             return False
         if not self.select_move(self.move_var.get()):    # read the file again: it may have been edited and saved since it was chosen
             return False
+        release = home = None
+        if self.bring_var.get():
+            if not self.release_var.get():
+                self._status("Choose a release move first (or untick bringing the ball back).")
+                return False
+            release = self._read_move(self.release_var.get())      # found out now, not with a ball in the jaws
+            if release is None:
+                return False
+            home = self.car.position()
         self.app.detect_var.set(True)                    # the camera needs the model running
         self.app.detector.error = ""
         self.app.detector.enabled = True
@@ -2483,15 +2557,24 @@ class CollectWindow:
             self._status("Could not start.")
             return False
         self._logged, self._end_logged, self._move_tail = 0, False, LogTail()
+        self.delivery, self._home, self._release = None, home, release
         self._log(f"Collect started: move '{self.move_var.get()}' ({len(self.move['steps'])} steps, smooth={self.move.get('smooth')}), "
                   f"grab spot {self.app.grab_spot.x_ratio:.3f} across / sensor {self.app.grab_spot.ultrasonic_cm:.1f} cm")
         self._status(self.approach.status)
         return True
 
+    def _abort(self, reason):
+        """Stop whichever part is driving; returns it (None when nothing was)."""
+        for part in (self.approach, self.delivery):
+            if part is not None and part.active:
+                part.abort(reason)
+                return part
+        return None
+
     def stop(self):
-        if self.approach is not None and self.approach.active:
-            self.approach.abort("stopped by you")
-            self._status(self.approach.status)
+        part = self._abort("stopped by you")
+        if part is not None:
+            self._status(part.status)
             self._log_progress()
         else:
             self.car.stop()
@@ -2501,12 +2584,21 @@ class CollectWindow:
         self._feed()
         if self.approach is None:
             return
-        was_active = self.approach.active
+        was_active = self.active
+        picking = self.approach.active
         self.approach.tick(now)
-        if was_active or self.approach.active:
-            self._status(self.approach.status)
+        if picking and not self.approach.active and self.approach.ok and self._home is not None:
+            self._log_progress()                          # the pick's last lines come before the way back's
+            self.delivery = Delivery(self.world, self.car, MovePlayer(self.car, SERVO_NAMES), self._release, self._home)
+            self._back_logged, self._back_end_logged, self._back_tail = 0, False, LogTail()
+            self.delivery.start(now)
+        elif self.delivery is not None:
+            self.delivery.tick(now)
+        if was_active or self.active:
+            part = self.approach if self.delivery is None else self.delivery
+            self._status(part.status)
             self.log_box.delete(0, "end")
-            for line in self.approach.log[-12:]:
+            for line in (self.approach.log + (self.delivery.log if self.delivery is not None else []))[-12:]:
                 for part in textwrap.wrap(line, 100, subsequent_indent=" " * 13):    # the box does not wrap by itself
                     self.log_box.insert("end", part)
             self.log_box.see("end")
@@ -2521,8 +2613,7 @@ class CollectWindow:
     def close(self):
         if self.win is None:
             return
-        if self.approach is not None and self.approach.active:
-            self.approach.abort("window closed")
+        if self._abort("window closed") is not None:
             self._log_progress()
         self.app.collect_window = None
         win, self.win = self.win, None
@@ -2541,7 +2632,9 @@ class CollectWindow:
         self.record_sample(cm)
 
     def _collect_dialog(self):
-        if messagebox.askokcancel("Collect", "The car will drive by itself and the arm will move. Is the area clear?", parent=self.win):
+        back = " It then drives back here and releases the ball." if self.bring_var.get() else ""
+        if messagebox.askokcancel("Collect", f"The car will drive by itself and the arm will move.{back} Is the area clear?",
+                                  parent=self.win):
             self.collect()
 
 
@@ -3380,7 +3473,7 @@ class Dashboard:
         self.tof_label.configure(fg=WARN)
 
     def _show_tof_missing(self):
-        self.tof_mm = None
+        self.tof_mm = self.tof_stamp = None
         self.tof_var.set("Gripper: not found")
         self.tof_label.configure(fg=MUTED)
 
@@ -3797,7 +3890,7 @@ class Dashboard:
             if self.moves_window is not None and self.moves_window.player.active and not self._runner_sending:
                 self.moves_window.player.abort("manual control")
             collect = self.collect_window
-            if collect is not None and collect.approach is not None and collect.approach.active and not self._runner_sending:
+            if collect is not None and collect.active and not self._runner_sending:
                 collect.stop()                             # collecting drives the car by itself: any manual command ends it
             self.tracker.set_command(message)
         elif message in ("Z", "C"):
@@ -3885,6 +3978,19 @@ class Dashboard:
         self.tracker.recording, self.tracker.phase = False, "back"
         self.runner.start(steps, "Return", time.monotonic(), path=True)
 
+    def return_to(self, x, y, heading):
+        """Drive straight to the place (x, y) on the path map, then turn to `heading`: Collect bringing a ball back."""
+        if not self._path_ready() or self.runner.active:
+            return False
+        self._runner_sending = True                     # this stop is ours: it must not count as "you touched the controls"
+        try:
+            self._send("S")
+        finally:
+            self._runner_sending = False
+        self.tracker.settle_corner()
+        self.tracker.recording, self.tracker.phase = False, "back"
+        return self.runner.start([["goto", x, y], ["turn_to", heading]], "Bring back", time.monotonic(), path=True)
+
     def turn_by(self, delta):
         """Turn in place by `delta` degrees (+ = left) using the gyro, then report how close it got."""
         if not self._path_ready() or self.runner.active:
@@ -3957,6 +4063,8 @@ class Dashboard:
         self._send("S")
 
     def path_clear(self):
+        if self.collect_window is not None and self.collect_window.active:
+            self.collect_window.stop()                  # the place it would drive back to is about to be forgotten
         self.runner.abort("path cleared")
         self.tracker.recording = True
         self.tracker.reset()

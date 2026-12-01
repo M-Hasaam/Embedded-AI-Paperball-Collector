@@ -109,6 +109,7 @@ class World(Protocol):
     def balls_seen_since(self, stamp: float) -> int: ...     # camera results since then that showed a ball on the floor
     def ball_spread(self, since: float) -> Optional[tuple]: ...   # (leftmost, rightmost, results), for the log
     def telemetry(self) -> Telemetry: ...                    # gyro, wheels and gripper sensor, for the log
+    def gripper_holds(self, since: float) -> Optional[bool]: ...    # is a ball in the jaws, by a reading taken since then; None = no
 
 
 class Approach:
@@ -149,6 +150,7 @@ class Approach:
     CAMERA_MARGIN_CM = 5.0
     VERIFY_S = 1.5                  # after the move the car stands still this long, and the camera looks for a ball left on the floor
     MISS_FRAMES = 2                 # this many results showing a floor ball (after the move) means the pick missed
+    GRIP_LOOK_S = 0.8               # the gripper sensor judges the pick this long after the move (the camera only without it)
     MAX_ATTEMPTS = 5
     RETRY_BACK_CM = 10.0            # after a miss: back up this far, then turn to the ball's new place and approach again
 
@@ -233,7 +235,16 @@ class Approach:
             self.abort(self.player.status)
 
     def _tick_verifying(self, now):
-        """The move is done. A ball still lying on the floor means it missed (or rolled away): back up and try again."""
+        """The move is done: did it pick the ball up? The gripper sensor says so, whatever else the camera sees (a pick-up move run
+        again would open the jaws and drop a ball that is held). Without a reading from it, the camera judges: a ball still lying
+        on the floor means it missed (or rolled away). After a miss: back up and try again."""
+        if now >= self._verify_since + self.GRIP_LOOK_S:
+            holds = self.world.gripper_holds(self._verify_since + self.FRAME_AFTER_S)
+            if holds is not None:
+                self.status = "Checking the pick"
+                self.log.append(f"  check  : the gripper {'holds a ball' if holds else 'is empty'}")
+                self._log_scene(now, self.world.ball(), self.world.reading())
+                return self._finish_ok() if holds else self._missed(now)
         if self._camera_dead(now, self._verify_since):
             return self.abort("no new camera frame")
         if self._camera_paused(now, self._verify_since):
@@ -253,6 +264,10 @@ class Approach:
         self._log_scene(now, self.world.ball(), self.world.reading())
         if seen < self.MISS_FRAMES:
             return self._finish_ok()
+        self._missed(now)
+
+    def _missed(self, now):
+        """The pick did not get the ball: back up and approach again, unless that was the last attempt."""
         if self.attempts >= self.MAX_ATTEMPTS:
             return self.abort(f"missed {self.attempts} times", show=False)      # the check just wrote where things stood
         self.attempts += 1
