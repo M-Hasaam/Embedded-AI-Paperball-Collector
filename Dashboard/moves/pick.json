@@ -1,5 +1,5 @@
 {
-  "name": "pick_down_up",
+  "name": "pick",
   "version": 1,
   "steps": [
     {
@@ -205,6 +205,32 @@
         {
           "i": 2,
           "angle": 90,
+          "speed": 60
+        },
+        {
+          "i": 3,
+          "angle": 90,
+          "speed": 60
+        }
+      ],
+      "wait": 0.5
+    },
+     {
+      "type": "arm",
+      "servos": [
+        {
+          "i": 0,
+          "angle": 170,
+          "speed": 600
+        },
+        {
+          "i": 1,
+          "angle": 150,
+          "speed": 30
+        },
+        {
+          "i": 2,
+          "angle": 40,
           "speed": 60
         },
         {
