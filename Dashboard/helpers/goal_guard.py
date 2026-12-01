@@ -5,7 +5,7 @@ fence() returns a fence.Fence while there is something to keep to, else None. on
 """
 import math
 
-from helpers.moves import forward_cm
+from helpers.goal_area import forward
 
 LEAST_DRIVE_CM = 3.0          # the car cannot drive less than this usefully: with less room, the drive is refused
 OVERSHOOT_CM = 1.5            # a drive can run this much past where it was to stop: that much room is left beyond every drive
@@ -74,10 +74,25 @@ class GoalGuardPlayer:
 
     def start(self, move, now, *args, **kwargs):
         self._refused = ""
-        fence, forward = self.fence(), forward_cm(move)
-        reach = forward + OVERSHOOT_CM
-        if fence is not None and forward > 0 and fence.allowed_drive(self.car.position(), reach) < reach - 1e-9:
+        fence = self.fence()
+        if fence is not None and self._reaches_over(fence, move):
             self._refused = "Stopped: the pick-up would reach into the goal area or out of the work area"
             self.on_block()
             return False
         return self.player.start(move, now, *args, **kwargs)
+
+    def _reaches_over(self, fence, move):
+        """Does any drive of the move, taken from where the car then stands and faces (after the drives and turns before it), take it
+        over the fence, with room left to run past it?"""
+        x, y, heading = self.car.position()
+        for step in move.get("steps", []):
+            if step.get("type") == "turn":
+                heading += step["deg"]
+            elif step.get("type") == "drive":
+                cm = step["cm"]
+                reach = abs(cm) + OVERSHOOT_CM
+                if abs(fence.allowed_drive((x, y, heading), math.copysign(reach, cm))) < reach - 1e-9:
+                    return True
+                fx, fy = forward(heading)
+                x, y = x + fx * cm, y + fy * cm
+        return False
