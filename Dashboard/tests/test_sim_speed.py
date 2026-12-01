@@ -1,4 +1,4 @@
-"""The simulation's speed: its own clock runs 1x to 8x real time, in the same small steps whatever the speed."""
+"""The simulation's speed: its own clock runs 1x to 64x real time, in the same small steps whatever the speed."""
 import sys
 import time
 import unittest
@@ -48,6 +48,25 @@ class ClockTest(unittest.TestCase):
         self.clock.speed = 4
         self.assertLessEqual(self.pass_real(5.0), 14)                         # at most a tenth of a second's worth
 
+    def test_a_frame_stops_when_its_real_time_is_used_up(self):
+        self.clock.speed = 64
+        self.real += 0.1                                                      # 213 steps are due
+        taken = 0
+        for _ in self.clock.steps():
+            taken += 1
+            self.real += 0.01                                                 # each takes a hundredth of a second to work out
+        self.assertEqual(taken, round(SimClock.FRAME_BUDGET_S / 0.01))
+        self.assertAlmostEqual(self.clock.monotonic(), 100.0 + taken * SimClock.STEP_S)
+
+    def test_the_steps_a_frame_had_no_time_for_are_dropped(self):
+        self.clock.speed = 64
+        self.real += 0.1
+        for _ in self.clock.steps():
+            self.real += 0.01
+        self.clock.speed = 1
+        self.clock._seen = self.real
+        self.assertEqual(self.pass_real(0.03), 1)                             # nothing left over to hurry through
+
 
 class SpeedInTheWindowTest(DashboardTest):
     def setUp(self):
@@ -71,7 +90,7 @@ class SpeedInTheWindowTest(DashboardTest):
 
     def test_one_times_is_chosen_at_the_start_and_the_choices_are_shown(self):
         self.assertEqual(self.app.sim_speed_var.get(), 1)
-        self.assertEqual([b.cget("text") for b in self.app.speed_buttons], ["1x", "2x", "4x", "8x"])
+        self.assertEqual([b.cget("text") for b in self.app.speed_buttons], ["1x", "2x", "4x", "8x", "16x", "32x", "64x"])
         self.win.geometry("1130x740+3000+3000")
         self.win.update()
         for button in self.app.speed_buttons:
@@ -87,7 +106,7 @@ class SpeedInTheWindowTest(DashboardTest):
     def test_the_car_moves_that_much_faster(self):
         self.with_clock()
         self.app._send("U")
-        for factor, button in ((1, 0), (8, 3)):
+        for factor, button in ((1, 0), (8, 3), (64, 6)):
             self.app.speed_buttons[button].invoke()
             was = self.app.sim.y
             for _ in range(20):
@@ -101,6 +120,85 @@ class SpeedInTheWindowTest(DashboardTest):
         self.assertTrue(collect.collect())
         self.step(3.0)                                                        # only the dashboard's own tick
         self.assertGreater(len(collect.approach.log), 0)
+
+    def test_a_window_that_is_behind_takes_its_next_frame_sooner(self):
+        self.with_clock()
+        real_tick = self.app._sim_tick
+
+        def slow_tick(now):
+            self.real[0] += 0.01                                              # each step takes this long to work out
+            real_tick(now)
+
+        with mock.patch.object(self.app.root, "after") as after:
+            self.pump()
+            self.assertEqual(after.call_args.args[0], 30)
+            self.app.speed_buttons[6].invoke()
+            with mock.patch.object(self.app, "_sim_tick", slow_tick):
+                self.pump()
+            self.assertEqual(after.call_args.args[0], 5)
+            self.app.speed_buttons[0].invoke()
+            self.pump()
+            self.assertEqual(after.call_args.args[0], 30)
+
+    def test_cards_that_are_never_shown_are_not_drawn(self):
+        app = self.app
+        with mock.patch.object(app.level, "show") as level, mock.patch.object(app._tof_font, "measure") as measure, \
+                mock.patch.object(app.dial, "create_line") as needle, mock.patch.object(app.dist_bar, "create_rectangle") as bar:
+            self.step(1.0)
+        for drawn in (level, measure, needle, bar):
+            drawn.assert_not_called()
+        self.assertNotEqual(app.sensor_panel.values["distance"].get(), "--")   # the column that is shown still lives
+
+    def test_cards_that_are_never_shown_get_no_text(self):
+        app = self.app
+        app.sim.balls = [[0.0, 80.0]]
+        app.set_goal(Goal(80.0, 80.0))
+        self.assertTrue(app.collect_window.collect())
+        names = ("dist_var", "dist_note", "us_var", "tof_var", "heading_var", "spin_var", "tilt_var", "accel_var",
+                 "enc_dist_var", "enc_speed_var", "enc_wheels_var")
+        writes = []
+        for name in names:
+            patch = mock.patch.object(getattr(app, name), "set", lambda value, name=name: writes.append(name))
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.step(4.0)
+        self.assertEqual(sorted(set(writes)), [])
+        self.assertNotEqual(app.wheel_cm, (0.0, 0.0))                         # the car drove, and the readings still arrive
+        self.assertNotEqual(app.sensor_panel.values["encoders"].get(), "--")
+
+    def test_the_collect_log_is_written_out_once_a_frame(self):
+        self.with_clock()
+        self.app.sim.balls = [[0.0, 80.0]]
+        self.app.set_goal(Goal(80.0, 80.0))
+        self.app.speed_buttons[6].invoke()
+        collect = self.app.collect_window
+        self.assertTrue(collect.collect())
+        with mock.patch.object(collect.log_box, "delete", wraps=collect.log_box.delete) as rewritten:
+            for _ in range(10):
+                self.pump()
+        self.assertLessEqual(rewritten.call_count, 10)
+        self.assertGreater(collect.log_box.size(), 0)
+
+    def test_a_whole_run_at_sixty_four_times_goes_as_it_does_at_one(self):
+        self.with_clock()
+        app, sim = self.app, self.app.sim
+        goal = Goal(-90.0, 60.0, 10.0)
+        app.set_goal(goal)
+        sim.perfect = True
+        sim.balls = [[10.0, 90.0], [50.0, 40.0]]
+        app.speed_buttons[6].invoke()
+        collect = app.collect_window
+        collect.home_var.set(True)
+        for _ in range(3):
+            self.pump()
+        self.assertTrue(collect.collect(), collect.status_var.get())
+        pumps = 0
+        while collect.active and pumps < 600:
+            self.pump()
+            pumps += 1
+            self.assertFalse(body_inside((sim.x, sim.y, sim.h), goal, app.dims))
+        self.assertEqual(collect.status_var.get(), "Done: 2 balls delivered, back at the start")
+        self.assertEqual([in_goal(goal, *b) for b in sim.balls], [True, True])
 
     def test_a_whole_run_at_eight_times_goes_as_it_does_at_one(self):
         self.with_clock()
