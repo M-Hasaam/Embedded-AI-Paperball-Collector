@@ -22,6 +22,59 @@ def result(frame_id, boxes, stamp=None):
 BOX = (300, 300, 340, 340)                 # centre x 320 = 0.5 of 640, bottom edge 340
 
 
+def ball_at(across, bottom, width=60):
+    """A box whose middle is `across` (0..1) of the picture and whose bottom edge is `bottom` (0..1) of it down."""
+    x, y = across * 640, bottom * 480
+    return (x - width / 2, y - 50, x + width / 2, y)
+
+
+class TwoBallsTest(unittest.TestCase):
+    """Two balls about equally far: the car must stay with one. Seen on the car (recording 2026-12-01 03:34): the bottom edges
+    differed by under 1 % of the picture, whichever ball was off to the side looked the lower one, and the car turned from one to
+    the other 25 times until it gave up."""
+
+    def seen(self, tracker, balls, first=1):
+        for i in range(first, first + 3):
+            tracker.update(result(i, balls))
+        return tracker.ball()
+
+    def test_of_balls_about_equally_far_it_takes_the_one_nearest_the_grab_line(self):
+        # as recorded: facing the middle ball, the one at the side was 0.4 % lower
+        ball = self.seen(BallTracker(), [ball_at(0.45, 0.371), ball_at(0.80, 0.375)])
+        self.assertAlmostEqual(ball.x_ratio, 0.45)
+
+    def test_it_stays_with_the_ball_it_turned_to(self):
+        tracker = BallTracker()
+        one = self.seen(tracker, [ball_at(0.18, 0.381), ball_at(0.54, 0.373), ball_at(0.81, 0.354)])    # before the turn
+        self.assertAlmostEqual(one.x_ratio, 0.54)
+        two = self.seen(tracker, [ball_at(0.45, 0.371), ball_at(0.80, 0.375)], first=10)               # after a turn to it
+        self.assertAlmostEqual(two.x_ratio, 0.45)
+
+    def test_close_up_a_ball_at_the_side_that_looks_lower_is_still_no_nearer(self):
+        # two balls about 21 cm away: the one at the side is less far *ahead*, so its bottom edge is 4.6 % lower
+        ball = self.seen(BallTracker(), [ball_at(0.57, 0.594), ball_at(0.92, 0.640)])
+        self.assertAlmostEqual(ball.x_ratio, 0.57)
+
+    def test_far_off_a_ball_a_third_farther_does_not_count_as_equally_near(self):
+        # bottom edges only 3 % apart, but near the horizon that is a quarter of the distance
+        ball = self.seen(BallTracker(), [ball_at(0.48, 0.340), ball_at(0.75, 0.370)])
+        self.assertAlmostEqual(ball.x_ratio, 0.75)
+
+    def test_a_clearly_nearer_ball_wins_wherever_it_is(self):
+        ball = self.seen(BallTracker(), [ball_at(0.47, 0.37), ball_at(0.90, 0.45)])
+        self.assertAlmostEqual(ball.x_ratio, 0.90)
+
+    def test_the_grab_line_it_was_given_decides(self):
+        tracker = BallTracker()
+        tracker.aim = 0.80
+        self.assertAlmostEqual(self.seen(tracker, [ball_at(0.45, 0.375), ball_at(0.78, 0.371)]).x_ratio, 0.78)
+        tracker.reset()
+        self.assertEqual(tracker.aim, 0.80)                                    # a reset forgets the balls, not where it aims
+
+    def test_it_still_says_how_many_balls_there_were(self):
+        self.assertEqual(self.seen(BallTracker(), [ball_at(0.45, 0.371), ball_at(0.80, 0.375)]).in_view, 2)
+
+
 class TrackerTest(unittest.TestCase):
     def test_steady_after_three_frames(self):
         tracker = BallTracker()

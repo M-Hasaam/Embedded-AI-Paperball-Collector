@@ -20,8 +20,12 @@ class Ball:
 
 class BallTracker:
     """Picks the nearest ball (the lowest in the picture) from each detector result and calls it steady after `need_frames`
-    results in a row whose ball moved no more than `max_jump_px` pixels. One stray box does not make the car turn."""
+    results in a row whose ball moved no more than `max_jump_px` pixels. One stray box does not make the car turn. Of balls
+    about equally near, it takes the one closest to the grab line (`aim`, across the picture): the car then stays with the ball
+    it has turned to, instead of turning from one to another whose bottom edge looks lower from there."""
 
+    SAME_NEAR = 0.20             # balls whose distances differ by no more than this share of it are about equally near
+    HORIZON_FRAC = 0.25          # the floor's far edge, down the picture: how far below it a ball stands says how near it is
     HELD_ABOVE_FRAC = 0.23       # a box whose bottom edge is in the top 23% of the picture is the ball in the gripper, not on the floor
     #                              (the floor's far edge is at ~25%, so a ball 2 m away, bottom edge ~34%, is still a floor ball)
 
@@ -29,6 +33,7 @@ class BallTracker:
         # max_gap results in a row without a ball are put up with (a hard ball flickers around the confidence threshold), and so is
         # any gap shorter than hold_s seconds (a moving car blurs the ball for a few results)
         self.need_frames, self.max_jump_px, self.max_gap, self.hold_s = need_frames, max_jump_px, max_gap, hold_s
+        self.aim = 0.5               # where across the picture a ball is wanted (the grab spot's place); kept over reset()
         self.reset()
 
     def reset(self):
@@ -53,7 +58,9 @@ class BallTracker:
             return                   # a short gap: the ball is still there, and keeps the time of the picture it was last seen in
         self._gap = 0
         self._last_seen = result.stamp
-        d = max(floor, key=lambda det: det.y2)
+        closeness = [self._closeness(det, result) for det in floor]
+        near = [det for det, c in zip(floor, closeness) if c >= (1.0 - self.SAME_NEAR) * max(closeness)]
+        d = min(near, key=lambda det: abs((det.x1 + det.x2) / 2.0 / result.width - self.aim))
         centre = ((d.x1 + d.x2) / 2.0, (d.y1 + d.y2) / 2.0)
         size = float(max(d.x2 - d.x1, d.y2 - d.y1))
         # a close ball is boxed whole in one result and by its top half in the next: its centre moves about as far as its own size
@@ -66,6 +73,13 @@ class BallTracker:
         self._seen.append((result.stamp, centre[0] / result.width))
         self._ball = Ball(centre[0] / result.width, float(d.y2), result.stamp, width=float(d.x2 - d.x1), height=float(d.y2 - d.y1),
                           confidence=float(d.score), in_view=len(floor), bottom_ratio=d.y2 / result.height)
+
+    def _closeness(self, det, result):
+        """Bigger = nearer, in proportion to 1 / distance. How far a ball stands below the horizon says how far it is *ahead*;
+        one off to the side is farther away than that, by the angle it is seen at (a turn changes the angle, not the distance)."""
+        below = max(det.y2 / result.height - self.HORIZON_FRAC, 0.001)
+        across = (det.x1 + det.x2) / 2.0 / result.width
+        return below * math.cos(math.radians(ball_angle_deg(across)))
 
     def ball(self):
         """The newest steady ball, else None."""

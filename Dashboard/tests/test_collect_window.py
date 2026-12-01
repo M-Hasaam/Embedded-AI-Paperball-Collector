@@ -311,6 +311,12 @@ class CollectWindowTest(unittest.TestCase):
         self.assertFalse(self.window.collect(self.now))                            # already running
         self.assertEqual(self.car.calls, [])
 
+    def test_collect_tells_the_tracker_where_the_grab_line_is(self):
+        self.ready_to_collect()
+        self.app.grab_spot = GrabSpot(0.62, 16.0)
+        self.assertTrue(self.window.collect(self.now))
+        self.assertEqual(self.window.tracker.aim, 0.62)
+
     def test_collect_runs_to_the_move(self):
         self.ready_to_collect()
         self.window.bring_var.set(False)                              # the pick alone (bringing back has its own tests)

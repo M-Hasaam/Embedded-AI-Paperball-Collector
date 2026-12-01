@@ -2552,6 +2552,7 @@ class CollectWindow:
         self.app.detector.error = ""
         self.app.detector.enabled = True
         self.tracker.reset()
+        self.tracker.aim = self.app.grab_spot.x_ratio     # of balls equally near, the one in line for the grab
         self.approach = Approach(self.world, self.car, MovePlayer(self.car, SERVO_NAMES), self.move, self.app.grab_spot)
         if not self.approach.start(time.monotonic() if now is None else now):
             self._status("Could not start.")
