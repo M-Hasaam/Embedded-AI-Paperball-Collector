@@ -40,6 +40,7 @@ from helpers.goal_area import (Goal, drop_inside_cm, forward, heading_to, in_fra
                                release_pose, way_round)
 from helpers.goal_guard import GoalGuardCar, GoalGuardPlayer
 from helpers.sim_camera import SimCamera, SimDetector
+from helpers.sim_clock import SimClock
 from helpers.sim_world import SimWorld
 from helpers.gripper_warmup import GripperWarmup
 from helpers.front_distance import ARM_REACHED_SHOULDER, GRIPPER_AHEAD_CM, front_distance
@@ -895,25 +896,31 @@ class PathWindow:
     CLOSEST_CM = 15.0           # half the height or width of the view, zoomed all the way in ...
     FARTHEST_CM = 2000.0        # ... and out
     DRAG_PX = 5                 # the pointer must move this far for a press to be a drag instead of a click
-    GOAL_RADIUS_CM, GOAL_LEAST_CM, GOAL_MOST_CM = 20.0, 8.0, 100.0
+    GOAL_RADIUS_CM, GOAL_LEAST_CM, GOAL_MOST_CM = 10.0, 8.0, 100.0
     BALL_DRAWN_CM = 2.5         # a paper ball's radius on the map
     BALL_CLICK_PX = 10          # a click this near a ball (or within 6 cm) takes it away
     DIM_FIELDS = ((("length", "Body length"), ("width", "width"), ("claw", "claw ahead"), ("ultrasonic", "ultrasonic")),
                   (("gripper_sensor", "Gripper sensor"), ("camera", "camera"), ("fov", "view \u00b0"), ("camera_range", "sees to")))
 
-    def __init__(self, app, touch_log=None):
+    def __init__(self, app, touch_log=None, host=None, controls=None):
+        """A window of its own; or, given `host` (the simulation's single window), the map fills it, the ball and goal controls go
+        into `controls`, the car's dimensions open under the map and the path settings are not shown."""
         self.app = app
+        embedded = host is not None
         self.touch_log = Path(touch_log) if touch_log else data_file("touchpad_log.txt")     # every gesture, to check them
         self.touch = None
         self.sim = getattr(app, "sim", None)
         self.click_mode = self._back_mode = "path" if self.sim is None else "ball"      # what a click on the map does
-        win = self.win = tk.Toplevel(app.root)
-        win.title("Path map - gyro heading + wheel-encoder distance" + ("" if self.sim is None else " (simulation)"))
-        win.configure(bg=BG)
-        h = min(920, win.winfo_screenheight() - 90)
-        win.geometry(f"660x{h}+80+20" if self.sim is None else f"660x{h}+10+0")
-        win.minsize(580, 700)
-        win.protocol("WM_DELETE_WINDOW", self.close)
+        if embedded:
+            win = self.win = tk.Frame(host, bg=BG)
+            win.pack(fill="both", expand=True)
+        else:
+            win = self.win = tk.Toplevel(app.root)
+            win.title("Path map - gyro heading + wheel-encoder distance")
+            win.configure(bg=BG)
+            win.geometry(f"660x{min(920, win.winfo_screenheight() - 90)}+80+20")
+            win.minsize(580, 700)
+            win.protocol("WM_DELETE_WINDOW", self.close)
         self.waypoints = []
         self.tf = None
         self._last_draw = 0.0
@@ -937,9 +944,10 @@ class PathWindow:
         for button in (self.zoom_in_button, self.zoom_out_button, self.fit_button):
             button.configure(width=3, padx=4, pady=1, cursor="hand2")
             button.pack(side="left", padx=(3, 0))
-        self.canvas.bind("<Button-3>", lambda e: self._undo_waypoint())
+        self.canvas.bind("<Button-3>", self._right_click)
         self.canvas.bind("<Configure>", lambda e: self.refresh(force=True))
-        self._build_goal_controls(win)
+        drawer = tk.Frame(win, bg=BG) if embedded else None            # the car's dimensions, shown on request
+        self._build_goal_controls(controls if embedded else win, drawer)
 
         info = tk.Frame(win, bg=BG)
         info.pack(fill="x", padx=12)
@@ -947,22 +955,39 @@ class PathWindow:
         self.status_var = tk.StringVar(value="")
         tk.Label(info, textvariable=self.pos_var, bg=BG, fg=TEXT, font=(FONT, 10, "bold"), justify="left").pack(anchor="w")
         tk.Label(info, textvariable=self.status_var, bg=BG, fg=MUTED, font=(FONT, 10)).pack(anchor="w")
-        hint = ("Click the map to plan waypoints (right-click removes the last one). Two fingers apart or together zoom, two "
-                "fingers moving drag the map. Drive by hand and the path is recorded.") if self.sim is None else (
-                "Click the map to add a ball, click a ball to take it away. With Add ball off, clicks plan waypoints.")
-        tk.Label(info, text=hint, bg=BG, fg=MUTED, font=(FONT, 9), wraplength=550, justify="left").pack(anchor="w")
+        hint = ("Click the map to add a ball (Add ball) or a path point (Plan path). Right-click a ball to remove it; right-click "
+                "elsewhere removes the last point." if embedded else
+                "Click the map to plan waypoints (right-click removes the last one). Two fingers apart or together zoom, two "
+                "fingers moving drag the map. Drive by hand and the path is recorded.")
+        self.hint_label = tk.Label(info, text=hint, bg=BG, fg=MUTED, font=(FONT, 9), wraplength=420 if embedded else 550,
+                                   justify="left")
+        self.hint_label.pack(anchor="w")
 
         row1 = tk.Frame(win, bg=BG)
-        row1.pack(fill="x", padx=12, pady=(8, 0))
+        row1.pack(fill="x", padx=12, pady=(8, 12 if embedded else 0))
+        self.settings_button = self.clear_path_button = None
+        if embedded:
+            self.settings_button = app._button(row1, "Car settings", lambda: self._toggle_drawer(drawer))
+            self.settings_button.pack(side="left", padx=(0, 12))
         app._button(row1, "Return to start", self._return).pack(side="left")
-        app._button(row1, "Run planned path", self._run_plan).pack(side="left", padx=6)
-        app._button(row1, "ABORT", app.path_abort, danger=True).pack(side="left")
-        app._button(row1, "Clear path (here = origin)", app.path_clear).pack(side="right")
-        app._button(row1, "Clear plan", self.clear_plan).pack(side="right", padx=6)
+        if embedded:                    # a map click adds a ball unless Plan path is on; STOP, beside Collect, ends a path too
+            self.plan_button = app._button(row1, "Plan path", self._toggle_plan_mode)
+            self.plan_button.pack(side="left", padx=(6, 0))
+        self.run_button = app._button(row1, "Run path" if embedded else "Run planned path", self._run_plan)
+        self.run_button.pack(side="left", padx=6)
+        if embedded:
+            self.clear_path_button = app._button(row1, "Clear path", self._clear_both)
+            self.clear_path_button.pack(side="left")
+            self._show_mode()
+        else:
+            app._button(row1, "ABORT", app.path_abort, danger=True).pack(side="left")
+            app._button(row1, "Clear path (here = origin)", app.path_clear).pack(side="right")
+            app._button(row1, "Clear plan", self.clear_plan).pack(side="right", padx=6)
+        # how paths are driven: not shown in the simulation, but its values are still read from these boxes
+        settings = tk.Frame(win, bg=BG) if embedded else win
+        self._build_settings(settings)
 
-        self._build_settings(win)
-
-        row2 = tk.Frame(win, bg=BG)
+        row2 = tk.Frame(settings, bg=BG)
         row2.pack(fill="x", padx=12, pady=(8, 12))
         tk.Label(row2, text="Car speed at 100% (cm/s)", bg=BG, fg=MUTED, font=(FONT, 9)).pack(side="left")
         self.speed_var = tk.StringVar(value=f"{app.tracker.cm_per_s_100:.1f}")
@@ -972,17 +997,17 @@ class PathWindow:
         entry.bind("<Return>", lambda e: self.apply_speed())
         entry.bind("<FocusOut>", lambda e: self.apply_speed())
         app._button(row2, f"Test drive {TEST_DRIVE_S:.0f} s (calibrate)", app.path_test_drive).pack(side="left", padx=6)
-        win.protocol("WM_DELETE_WINDOW", self.close)
         self._hook_touch()
 
     # -- the goal area, and in the simulation the balls and the car's dimensions --
-    def _build_goal_controls(self, win):
+    def _build_goal_controls(self, win, drawer=None):
         app = self.app
-        self.ball_button = self.random_button = self.clear_balls_button = self.collect_button = self.stop_button = None
-        self.perfect_button, self.dim_vars, self.lands_var = None, {}, None
+        self.ball_button = self.random_button = self.clear_balls_button = self.perfect_button = self.lands_var = None
+        self.plan_button = None                          # made with the path buttons, under the simulation's map
+        self.dim_vars, self.dim_boxes = {}, []
 
-        def row():
-            frame = tk.Frame(win, bg=BG)
+        def row(parent=win):
+            frame = tk.Frame(parent, bg=BG)
             frame.pack(fill="x", padx=12, pady=(0, 5))
             return frame
 
@@ -995,6 +1020,7 @@ class PathWindow:
             box.pack(side="left", padx=3)
             box.bind("<Return>", lambda e: command())
             box.bind("<FocusOut>", lambda e: command())
+            return box
 
         first = row()
         if self.sim is not None:
@@ -1018,10 +1044,6 @@ class PathWindow:
         self.random_button.pack(side="left")
         self.clear_balls_button = app._button(second, "Clear", self._clear_balls)
         self.clear_balls_button.pack(side="left", padx=6)
-        self.collect_button = app._button(second, "Collect", self._collect)
-        self.collect_button.pack(side="left", padx=(12, 6))
-        self.stop_button = app._button(second, "STOP", self._stop, danger=True)
-        self.stop_button.pack(side="left")
         self.perfect_var = tk.BooleanVar(master=win, value=self.sim.perfect)
         self.perfect_button = tk.Checkbutton(
             second, text="Perfect car and camera", variable=self.perfect_var,
@@ -1029,23 +1051,35 @@ class PathWindow:
             activebackground=BG, activeforeground=TEXT, highlightthickness=0, bd=0, takefocus=0, font=(FONT, 9), cursor="hand2")
         self.perfect_button.pack(side="right")
         for fields in self.DIM_FIELDS:
-            frame = row()
+            frame = row(drawer)
             for name, text in fields:
                 label(frame, text, padx=(0, 0))
                 var = self.dim_vars[name] = tk.StringVar(master=win, value=f"{getattr(app.dims, name):g}")
-                entry(frame, var, self.apply_dims)
+                self.dim_boxes.append(entry(frame, var, self.apply_dims))
         self.lands_var = tk.StringVar(master=win, value=self._lands_text())
-        tk.Label(win, textvariable=self.lands_var, bg=BG, fg=ACCENT, font=(FONT, 9, "bold")).pack(anchor="w", padx=12)
+        tk.Label(drawer, textvariable=self.lands_var, bg=BG, fg=ACCENT, font=(FONT, 9, "bold")).pack(anchor="w", padx=12, pady=(0, 8))
         self._show_mode()
 
+    def _toggle_drawer(self, drawer):
+        if drawer.winfo_manager():
+            drawer.pack_forget()
+        else:
+            drawer.pack(fill="x")
+        on = bool(drawer.winfo_manager())
+        self.settings_button.configure(bg=ACCENT if on else CARD_HI, fg=BG if on else TEXT)
+
     def _show_mode(self):
-        for button, mode in ((self.ball_button, "ball"), (self.goal_button, "goal")):
+        for button, mode in ((self.ball_button, "ball"), (self.plan_button, "path"), (self.goal_button, "goal")):
             if button is not None:
                 on = self.click_mode == mode
                 button.configure(bg=ACCENT if on else CARD_HI, fg=BG if on else TEXT)
 
     def _toggle_ball_mode(self):
         self.click_mode = "path" if self.click_mode == "ball" else "ball"
+        self._show_mode()
+
+    def _toggle_plan_mode(self):
+        self.click_mode = "ball" if self.click_mode == "path" else "path"
         self._show_mode()
 
     def _choose_goal_place(self):
@@ -1076,17 +1110,6 @@ class PathWindow:
     def _clear_balls(self):
         self.sim.balls.clear()
         self.refresh(force=True)
-
-    def _collect(self):
-        self.app.open_collect_window()
-        self.app.collect_window.collect()
-
-    def _stop(self):
-        collect = self.app.collect_window
-        if collect is not None and collect.active:
-            collect.stop()
-        else:
-            self.app.path_abort()
 
     def _lands_text(self):
         inside = drop_inside_cm(self.app.dims)
@@ -1162,6 +1185,11 @@ class PathWindow:
 
     def _run_plan(self):
         self.apply_settings()                                    # a number still being typed counts
+        if self.sim is not None and not self.waypoints and not self.app.runner.active:
+            self.click_mode = "path"                             # nothing to drive yet: start planning, and say how
+            self._show_mode()
+            self.app.runner.status = "Click the map to place the path points, then press Run path"
+            return
         self.app.path_run_plan(self.waypoints)
 
     def _return(self):
@@ -1247,6 +1275,11 @@ class PathWindow:
         except ValueError:
             pass
 
+    def _clear_both(self):
+        """The simulation's one Clear path: the planned points and the driven path (here becomes the start)."""
+        self.clear_plan()
+        self.app.path_clear()
+
     def clear_plan(self):
         self.waypoints = []
         self.refresh(force=True)
@@ -1256,22 +1289,41 @@ class PathWindow:
             self.waypoints.pop()
             self.refresh(force=True)
 
+    def _place_at(self, event):
+        """The map place (cm) under the pointer."""
+        cx, cy, scale, w, h = self.tf
+        return cx + (event.x - w / 2) / scale, cy - (event.y - h / 2) / scale
+
+    def _ball_at(self, place):
+        """The pretend ball at this map place, near enough to be meant; None when there is none."""
+        if self.sim is None:
+            return None
+        near = max(6.0, self.BALL_CLICK_PX / self.tf[2])
+        there = [ball for ball in self.sim.balls if math.dist(ball, place) <= near]
+        return min(there, key=lambda ball: math.dist(ball, place), default=None)
+
+    def _right_click(self, event):
+        """On a ball: remove it. Anywhere else: remove the last planned point."""
+        ball = None if self.tf is None else self._ball_at(self._place_at(event))
+        if ball is None:
+            return self._undo_waypoint()
+        self.sim.balls.remove(ball)
+        self.refresh(force=True)
+
     def _click(self, event):
         if self.tf is None:
             return
-        cx, cy, scale, w, h = self.tf
-        place = (cx + (event.x - w / 2) / scale, cy - (event.y - h / 2) / scale)
+        place = self._place_at(event)
         if self.click_mode == "goal":
             self.app.set_goal(Goal(*place, self.radius()))
             self.click_mode = self._back_mode
             self._show_mode()
         elif self.click_mode == "ball":
-            near = max(6.0, self.BALL_CLICK_PX / scale)
-            there = [ball for ball in self.sim.balls if math.dist(ball, place) <= near]
-            if there:
-                self.sim.balls.remove(min(there, key=lambda ball: math.dist(ball, place)))
-            else:
+            ball = self._ball_at(place)
+            if ball is None:
                 self.sim.balls.append(list(place))
+            else:
+                self.sim.balls.remove(ball)
         else:
             self.waypoints.append(place)
         self.refresh(force=True)
@@ -1325,10 +1377,11 @@ class PathWindow:
         return 2000
 
     def refresh(self, force=False):
-        now = time.monotonic()
-        if not force and now - self._last_draw < 0.1:
+        drawn = time.perf_counter()          # real time: a faster simulation must not redraw more often
+        if not force and drawn - self._last_draw < 0.1:
             return
-        self._last_draw = now
+        self._last_draw = drawn
+        now = time.monotonic()
         tr, c = self.app.tracker, self.canvas
         w, h = max(c.winfo_width(), 50), max(c.winfo_height(), 50)
         pts = tr.points
@@ -1770,6 +1823,68 @@ class LevelPanel(tk.Frame):
             return
         self.words.set("flat")
         self._place(0.0, 0.0, GOOD)
+
+
+class SensorPanel(tk.Frame):
+    """The simulation window's narrow column of live readings: distance, gripper, gyro and wheel encoders, as the dashboard has
+    them from the car."""
+    CARDS = (("distance", "DISTANCE (ULTRASONIC)"), ("gripper", "GRIPPER SENSOR"), ("gyro", "GYRO HEADING"),
+             ("encoders", "WHEEL ENCODERS"))
+
+    def __init__(self, parent, width):
+        super().__init__(parent, bg=BG, width=width)
+        self.pack_propagate(False)                          # its width stays put whatever the readings say
+        self.values, self.details, self.value_labels = {}, {}, {}
+        for name, title in self.CARDS:
+            card = tk.Frame(self, bg=CARD, highlightbackground=LINE, highlightthickness=1)
+            card.pack(fill="x", pady=(12 if name == "distance" else 0, 8))
+            tk.Label(card, text=title, bg=CARD, fg=MUTED, font=(FONT, 8, "bold")).pack(anchor="w", padx=8, pady=(6, 0))
+            self.values[name] = tk.StringVar(master=self, value="--")
+            self.details[name] = tk.StringVar(master=self, value="")
+            label = self.value_labels[name] = tk.Label(card, textvariable=self.values[name], bg=CARD, fg=TEXT,
+                                                       font=(FONT, 15, "bold"), justify="left", anchor="w")
+            label.pack(anchor="w", padx=8)
+            tk.Label(card, textvariable=self.details[name], bg=CARD, fg=MUTED, font=(FONT, 9), justify="left", anchor="w",
+                     wraplength=width - 20).pack(anchor="w", padx=8, pady=(0, 6))
+
+    def _put(self, name, value, detail, colour=TEXT):
+        if self.values[name].get() != value:
+            self.values[name].set(value)
+        if self.details[name].get() != detail:
+            self.details[name].set(detail)
+        if str(self.value_labels[name].cget("fg")) != colour:
+            self.value_labels[name].configure(fg=colour)
+
+    def show(self, app, now):
+        # distance: the ultrasonic's own reading, and below it what counts as the distance ahead
+        cm, front = app.dist_cm, app.front(now)
+        value = "--" if app.dist_stamp is None else "no echo" if cm is None else f"{cm:.1f} cm"
+        if front.source == "gripper":
+            detail = ("holding a ball" if front.holding else "ahead: the gripper sees nothing" if front.cm is None
+                      else f"ahead {front.cm:.1f} cm (gripper)")
+        else:
+            detail = "" if front.cm is None else ("obstacle close" if front.cm < DIST_STOP_CM else
+                                                  "careful" if front.cm < DIST_WARN_CM else "clear")
+        ahead = front.cm
+        colour = TEXT if ahead is None else BAD if ahead < DIST_STOP_CM else WARN if ahead < DIST_WARN_CM else GOOD
+        self._put("distance", value, detail, colour)
+        mm = app.tof_mm
+        if app.tof_stamp is None:
+            self._put("gripper", "--", "no readings")
+        elif mm is None:
+            self._put("gripper", "out of range", "empty")
+        else:
+            held = mm <= TOF_NEAR_MM
+            self._put("gripper", f"{mm} mm", "ball in the jaws" if held else "something ahead", GOOD if held else TEXT)
+        turning = app.gz
+        self._put("gyro", f"{app.heading_deg if abs(app.heading_deg) >= 0.05 else 0.0:+.1f}\u00b0",
+                  "not turning" if abs(turning) < 2 else f"turning {abs(turning):.0f}\u00b0/s {'left' if turning > 0 else 'right'}")
+        if app.wheel_cm is None:
+            return self._put("encoders", "--", "no readings")
+        left, right = app.wheel_cm
+        speed = app.wheel_speed
+        self._put("encoders", f"L {left:.1f}\nR {right:.1f} cm",
+                  "stopped" if abs(speed) < 0.5 else f"{abs(speed):.1f} cm/s {'forward' if speed > 0 else 'back'}")
 
 
 class RunnerCar:
@@ -3251,8 +3366,10 @@ class RangeSlider(tk.Canvas):
 
 
 class Dashboard:
-    def __init__(self, root):
+    def __init__(self, root, clock=None):
+        """clock: the simulation's SimClock, when its time is to run at a chosen speed."""
         self.root = root
+        self.clock = clock
         # --sim: a pretend car and camera stand where Bluetooth and the Wi-Fi camera would (see helpers/sim_world.py)
         self.dims = load_dims(DIMS_FILE)
         self.sim = SimWorld(self.dims) if "--sim" in sys.argv else None
@@ -3264,7 +3381,8 @@ class Dashboard:
         # Fit the screen (leave room for the title bar and taskbar).
         w = min(1320, root.winfo_screenwidth() - 40)
         h = min(900, root.winfo_screenheight() - 85)
-        root.geometry(f"{w}x{h}+20+10")
+        root.geometry(f"{w}x{h}+20+10" if self.sim is None else
+                      self.sim_window(root.winfo_screenwidth(), root.winfo_screenheight()))
         root.minsize(min(1120, w), min(740, h))
         root.configure(bg=BG)
 
@@ -3370,7 +3488,10 @@ class Dashboard:
         self._last_tick = time.monotonic()
         self._pressed_button = False
 
-        self._build_ui()
+        if self.sim is None:
+            self._build_ui()
+        else:      # the real dashboard's cards are built for the code that keeps them up to date, and never shown
+            self._build_ui(tk.Frame(root, bg=BG))
 
         if self.sim is None:
             self.camera = CameraWorker(CAMERA_HOST, CAMERA_PORT)
@@ -3406,12 +3527,75 @@ class Dashboard:
         self._detect_toggled()
         self._send_speed()
         self._send_turn_speed()
-        self.root.after(200, self._open_sim_windows)
+        self._build_sim_screen()
 
-    def _open_sim_windows(self):
-        if not self.closing:
-            self.open_path_window()
-            self.open_collect_window()
+    SIM_VIEW_PX = 270            # the camera picture's height in the simulation's window
+    SIM_SIDE_PX = 450            # the width of its camera-and-Collect column ...
+    SIM_SENSORS_PX = 180         # ... and of the sensor column beside it; the map takes the rest
+
+    @staticmethod
+    def sim_window(screen_w, screen_h):
+        """The simulation window's size and place: wide enough for the sensor column where the screen allows."""
+        w, h = min(1510, screen_w - 16), min(900, screen_h - 85)
+        return f"{w}x{h}+{max(0, min(20, (screen_w - w) // 2))}+10"
+
+    def _build_sim_screen(self):
+        """The simulation's one window: the map on the left; the camera, the balls and goal area, and Collect in the middle; the
+        live sensor readings on the right."""
+        root = self.root
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(0, weight=1)
+        left, right = tk.Frame(root, bg=BG), tk.Frame(root, bg=BG, width=self.SIM_SIDE_PX)
+        right.pack_propagate(False)                         # the map takes whatever width is left
+        left.grid(row=0, column=0, sticky="nsew")
+        right.grid(row=0, column=1, sticky="nsew")
+        self.sensor_panel = SensorPanel(root, self.SIM_SENSORS_PX)
+        self.sensor_panel.grid(row=0, column=2, sticky="nsew", padx=(0, 8))
+        view = tk.Frame(right, bg="#000000", height=self.SIM_VIEW_PX)
+        view.pack(fill="x", padx=12, pady=(12, 8))
+        view.pack_propagate(False)                         # the picture takes this room, it does not ask for its own
+        self.video = tk.Label(view, bg="#000000", fg=MUTED, font=(FONT, 12))
+        self.video.pack(fill="both", expand=True)
+        self.video.bind("<Configure>", lambda e: setattr(self, "last_frame_id", -1))
+        self.last_frame_id = -1
+        controls, below = tk.Frame(right, bg=BG), tk.Frame(right, bg=BG)
+        controls.pack(fill="x")
+        below.pack(fill="both", expand=True)
+        self.path_window = PathWindow(self, host=left, controls=controls)
+        speeds = tk.Frame(controls, bg=BG)
+        speeds.pack(fill="x", padx=12, pady=(0, 5))
+        tk.Label(speeds, text="Speed:", bg=BG, fg=MUTED, font=(FONT, 9)).pack(side="left")
+        self.sim_speed_var = tk.IntVar(master=root, value=1)
+        self.speed_buttons = []
+        for times in self.SIM_SPEEDS:
+            button = tk.Radiobutton(speeds, text=f"{times}x", value=times, variable=self.sim_speed_var, command=self._choose_speed,
+                                    bg=BG, fg=TEXT, selectcolor=CARD_HI, activebackground=BG, activeforeground=TEXT,
+                                    highlightthickness=0, bd=0, takefocus=0, font=(FONT, 9), cursor="hand2")
+            button.pack(side="left", padx=(6, 0))
+            self.speed_buttons.append(button)
+        self.collect_window = CollectWindow(self, host=below)
+
+    SIM_SPEEDS = (1, 2, 4, 8)    # times real time
+
+    def _choose_speed(self):
+        if self.clock is not None:
+            self.clock.speed = self.sim_speed_var.get()
+
+    def _sim_frame(self):
+        """One turn of the screen's loop in the simulation: as many small time steps as the chosen speed asks for (the car, the
+        sensors, the timers and Collect in each), then one redraw."""
+        clock = getattr(self, "clock", None)
+        for _ in (clock.steps() if clock is not None else (None,)):
+            self._sim_tick(time.monotonic())
+            Dashboard._run_posted(self)
+            Dashboard._run_timers(self)
+            if self.collect_window is not None:
+                self.collect_window.tick(time.monotonic())
+        self._refresh_camera()
+        self._refresh_badges()
+        panel = getattr(self, "sensor_panel", None)
+        if panel is not None:
+            panel.show(self, time.monotonic())
 
     def _sim_tick(self, now):
         """Move the pretend car on, and take its readings the way the car's notifications are taken."""
@@ -3471,7 +3655,9 @@ class Dashboard:
         try:
             save_spot(SPOT_FILE, spot)
         except (GrabSpotError, OSError) as e:
-            return self._say(f"No grab spot for these dimensions: {e}")
+            if self.collect_window is not None:
+                self.collect_window._status(f"No grab spot for these dimensions: {e}")
+            return
         self.grab_spot = spot
         if self.collect_window is not None:
             self.collect_window.spot_var.set(self.collect_window._spot_text())
@@ -3538,8 +3724,8 @@ class Dashboard:
         f.hover = HoverText(f, (f, dot, title, text))
         return f
 
-    def _build_ui(self):
-        root = self.root
+    def _build_ui(self, parent=None):
+        root = self.root if parent is None else parent
         root.columnconfigure(0, weight=3, uniform="main")     # uniform: the split stays 3:2 whatever the texts inside ask for
         root.columnconfigure(1, weight=2, minsize=430, uniform="main")
         root.rowconfigure(1, weight=1)
@@ -3886,21 +4072,29 @@ class Dashboard:
             self._close()
             return
         if getattr(self, "sim", None) is not None:
-            self._sim_tick(time.monotonic())
+            self._sim_frame()
+        else:
+            Dashboard._run_posted(self)
+            self._refresh_camera()
+            self._refresh_badges()
+            Dashboard._run_timers(self)
+        if not self.closing:
+            self.root.after(30, self._pump)
+
+    def _run_posted(self):
+        """Run what the worker threads (or the pretend car) posted for the screen's thread."""
         try:
             while True:
                 self.ui_queue.get_nowait()()
         except queue.Empty:
             pass
-        self._refresh_camera()
-        self._refresh_badges()
+
+    def _run_timers(self):
         self._path_tick()
         self._tof_tick(time.monotonic())
         self._warmup_tick(time.monotonic())
         self._mpu_tick(time.monotonic())
         self._record_tick()
-        if not self.closing:
-            self.root.after(30, self._pump)
 
     def _set_dot(self, badge, color):
         badge.dot.itemconfigure(badge.oval, fill=color)
@@ -5241,7 +5435,11 @@ class Dashboard:
 
 def main():
     root = tk.Tk()
-    app = Dashboard(root)
+    clock = None
+    if "--sim" in sys.argv:          # the simulation's time can run faster: whatever asks for the time gets its clock's
+        clock = SimClock(time.monotonic)
+        time.monotonic = clock.monotonic
+    app = Dashboard(root, clock)
     # Ctrl+C would otherwise raise KeyboardInterrupt inside whatever Tk callback is running (a mess in the terminal, and the window
     # stays open). Just note it: _pump closes the dashboard properly within 30 ms.
     signal.signal(signal.SIGINT, lambda *args: setattr(app, "interrupted", True))

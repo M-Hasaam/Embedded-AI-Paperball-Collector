@@ -75,15 +75,9 @@ class SimulationModeTest(DashboardTest):
         self.assertEqual(len(self.app.detector.latest_frame().detections), 1)
         self.assertIsNotNone(self.app.photo)
 
-    def test_the_window_says_it_is_a_simulation_and_offers_only_what_works_there(self):
+    def test_the_window_says_it_is_a_simulation(self):
         self.assertTrue(self.win.title().endswith("(simulation)"))
         self.assertEqual(self.app.car_text.get(), "Simulated car")
-        self.assertEqual(self.header_buttons(), ["Collect", "Path map"])
-
-    def test_the_path_map_and_collect_open_by_themselves(self):
-        self.real_wait(0.6)
-        self.assertIsNotNone(self.app.path_window)
-        self.assertIsNotNone(self.app.collect_window)
 
     def test_a_grab_spot_is_ready(self):
         self.assertEqual(load_spot(dashboard.SPOT_FILE), GrabSpot(0.5, 17.0))
@@ -165,6 +159,81 @@ class SimulationMapTest(DashboardTest):
         self.assertEqual(self.app.sim.balls, [])
         self.assertEqual(self.items("ball"), ())
 
+    def right_click(self, x, y):
+        """A real right-click on the map at the place (x, y) in cm."""
+        cx, cy, scale, w, h = self.map.tf
+        self.map.canvas.event_generate("<Button-3>", x=int(round(w / 2 + (x - cx) * scale)), y=int(round(h / 2 - (y - cy) * scale)))
+        self.draw()
+
+    def test_a_right_click_on_a_ball_removes_it_whatever_a_click_would_do(self):
+        for mode in ("ball", "path", "goal"):
+            self.app.sim.balls = [[30.0, 40.0], [34.0, 40.0], [-30.0, 40.0]]
+            self.map.waypoints = [(10.0, 10.0)]
+            self.map.click_mode = mode
+            self.draw()
+            self.right_click(34.5, 40.0)
+            self.assertEqual(self.app.sim.balls, [[30.0, 40.0], [-30.0, 40.0]], mode)       # the nearest one
+            self.assertEqual((self.map.waypoints, self.app.goal, self.map.click_mode), ([(10.0, 10.0)], None, mode))
+            self.assertEqual(len(self.items("ball")), 2)
+
+    def test_a_right_click_beside_the_balls_removes_the_last_planned_point_as_before(self):
+        self.app.sim.balls = [[30.0, 40.0]]
+        self.map.waypoints = [(10.0, 10.0), (20.0, 10.0)]
+        self.draw()
+        self.right_click(-40.0, 40.0)
+        self.assertEqual((self.map.waypoints, self.app.sim.balls), ([(10.0, 10.0)], [[30.0, 40.0]]))
+
+    def real_click(self, x, y):
+        """A real click on the map at the place (x, y) in cm."""
+        cx, cy, scale, w, h = self.map.tf
+        at = dict(x=int(round(w / 2 + (x - cx) * scale)), y=int(round(h / 2 - (y - cy) * scale)))
+        self.map.canvas.event_generate("<ButtonPress-1>", **at)
+        self.map.canvas.event_generate("<ButtonRelease-1>", **at)
+        self.draw()
+
+    def highlighted(self):
+        return [b.cget("text") for b in (self.map.ball_button, self.map.plan_button, self.map.goal_button)
+                if b.cget("bg") == dashboard.ACCENT]
+
+    def test_plan_path_places_points_to_drive_through(self):
+        self.assertEqual(self.highlighted(), ["Add ball"])
+        self.map.plan_button.invoke()
+        self.assertEqual((self.map.click_mode, self.highlighted()), ("path", ["Plan path"]))
+        self.real_click(0.0, 40.0)
+        self.real_click(-30.0, 40.0)
+        self.assertEqual((len(self.map.waypoints), self.app.sim.balls), (2, []))
+        self.map.run_button.invoke()
+        self.assertTrue(self.step_until(lambda: not self.app.runner.active, 40.0))
+        self.assertAlmostEqual(self.app.sim.x, -30.0, delta=4.0)
+        self.assertAlmostEqual(self.app.sim.y, 40.0, delta=4.0)
+
+    def test_pressing_it_again_goes_back_to_adding_balls(self):
+        self.map.plan_button.invoke()
+        self.map.plan_button.invoke()
+        self.assertEqual((self.map.click_mode, self.highlighted()), ("ball", ["Add ball"]))
+        self.map.plan_button.invoke()
+        self.map.ball_button.invoke()                                      # Add ball takes over from planning
+        self.assertEqual((self.map.click_mode, self.highlighted()), ("ball", ["Add ball"]))
+
+    def test_run_with_no_points_starts_planning_and_says_what_to_do(self):
+        # as seen: Run pressed with Add ball on, and only "Click waypoints on the map first"
+        self.map.run_button.invoke()
+        self.step(0.5)
+        self.draw()
+        self.assertEqual(self.map.click_mode, "path")
+        self.assertFalse(self.app.runner.active)
+        self.assertEqual(self.map.status_var.get(), "Click the map to place the path points, then press Run path")
+
+    def test_the_hint_says_so(self):
+        self.assertIn("right-click a ball", self.map.hint_label.cget("text").lower())
+        self.assertIn("Plan path", self.map.hint_label.cget("text"))
+
+    def test_the_goal_area_is_10_cm_in_radius_unless_changed(self):
+        self.assertEqual(self.map.radius_var.get(), "10")
+        self.map.goal_button.invoke()
+        self.click(-30.0, 50.0)
+        self.assertEqual(self.app.goal.radius, 10.0)
+
     def test_the_goal_area_is_placed_with_the_radius_given(self):
         self.assertEqual(self.items("goal"), ())
         self.map.radius_var.set("25")
@@ -187,7 +256,7 @@ class SimulationMapTest(DashboardTest):
         self.assertEqual(self.items("goal"), ())
 
     def test_a_radius_that_makes_no_sense_is_put_right(self):
-        for typed, kept in (("", 20.0), ("abc", 20.0), ("1", 8.0), ("900", 100.0), ("24,5", 24.5)):
+        for typed, kept in (("", 10.0), ("abc", 10.0), ("1", 8.0), ("900", 100.0), ("24,5", 24.5)):
             self.map.radius_var.set(typed)
             self.assertEqual(self.map.radius(), kept, typed)
 
@@ -258,17 +327,18 @@ class SimulationMapTest(DashboardTest):
         self.map.perfect_button.invoke()
         self.assertTrue(self.app.sim.perfect)
 
-    def test_collect_and_stop_from_the_map(self):
+    def test_collect_and_stop_beside_the_map(self):
         self.app.sim.balls = [[0.0, 80.0]]
         self.app.set_goal(Goal(80.0, 80.0))
-        self.map.collect_button.invoke()
-        self.assertTrue(self.app.collect_window.active, self.app.collect_window.status_var.get())
-        self.map.stop_button.invoke()
-        self.assertFalse(self.app.collect_window.active)
+        collect = self.app.collect_window
+        collect.collect_button.invoke()
+        self.assertTrue(collect.active, collect.status_var.get())
+        collect.stop_button.invoke()
+        self.assertFalse(collect.active)
 
     def test_stop_without_a_collect_run_stops_a_path(self):
         self.app.path_run_plan([(0.0, 80.0)])
-        self.map.stop_button.invoke()
+        self.app.collect_window.stop_button.invoke()
         self.assertFalse(self.app.runner.active)
 
     def test_making_here_the_origin_moves_the_world_with_the_map(self):
@@ -287,6 +357,161 @@ class SimulationMapTest(DashboardTest):
         self.assertIs(sim.goal, self.app.goal)
         self.assertAlmostEqual(self.app.tracker.heading, 0.0, delta=0.2)
         self.assertLess(math.hypot(self.app.tracker.x, self.app.tracker.y), 0.5)
+
+
+class OneWindowTest(DashboardTest):
+    """The simulation is a single window: the map on the left; the camera, the balls and goal area, and Collect on the right."""
+
+    def setUp(self):
+        self.build("--sim")
+        self.map, self.collect = self.app.path_window, self.app.collect_window
+        self.step(0.5)
+
+    def controls(self):
+        return {"map": self.map.canvas, "camera": self.app.video, "add ball": self.map.ball_button, "place goal": self.map.goal_button,
+                "remove goal": self.map.remove_goal_button, "random": self.map.random_button, "clear": self.map.clear_balls_button,
+                "perfect": self.map.perfect_button, "auto": self.collect.auto_button, "number": self.collect.count_box,
+                "come back": self.collect.home_box, "collect": self.collect.collect_button,
+                "stop": self.collect.stop_button, "log": self.collect.log_box, "settings": self.map.settings_button,
+                "plan": self.map.plan_button, "run": self.map.run_button, "clear path": self.map.clear_path_button,
+                **{f"{name} reading": self.app.sensor_panel.value_labels[name] for name in ("distance", "gripper", "gyro", "encoders")}}
+
+    def assert_on_screen(self, widgets, width, height):
+        self.win.geometry(f"{width}x{height}+3000+3000")
+        self.win.update()
+        left, top = self.win.winfo_rootx(), self.win.winfo_rooty()
+        for name, widget in widgets.items():
+            self.assertTrue(widget.winfo_ismapped(), f"{name} is not shown at {width}x{height}")
+            self.assertGreaterEqual(widget.winfo_width(), min(widget.winfo_reqwidth(), 300) - 1, f"{name} squeezed, {width}x{height}")
+            self.assertLessEqual(widget.winfo_rootx() - left + widget.winfo_width(), self.win.winfo_width(), f"{name}, {width}")
+            self.assertLessEqual(widget.winfo_rooty() - top + widget.winfo_height(), self.win.winfo_height(), f"{name}, {height}")
+
+    def test_no_other_window_opens(self):
+        self.real_wait(0.5)
+        self.assertEqual([w for w in self.win.winfo_children() if isinstance(w, dashboard.tk.Toplevel)], [])
+        for part in (self.map.win, self.collect.win):
+            self.assertIs(part.winfo_toplevel(), self.win)
+        self.app.open_path_window()                                   # asking again opens nothing either
+        self.app.open_collect_window()
+        self.assertIs(self.app.path_window, self.map)
+        self.assertIs(self.app.collect_window, self.collect)
+
+    def test_everything_needed_fits_in_it(self):
+        for width, height in ((1510, 875), (1320, 875), (1130, 740)):
+            self.assert_on_screen(self.controls(), width, height)
+            self.assertGreater(self.map.canvas.winfo_height(), 300)
+            hint = self.map.hint_label
+            self.assertGreaterEqual(hint.winfo_width(), hint.winfo_reqwidth(), f"the hint is cut off at {width}x{height}")
+            self.assertGreater(self.map.canvas.winfo_width(), self.app.video.winfo_width())      # the map is the main thing
+
+    def test_what_a_simulation_does_not_need_is_not_shown(self):
+        self.win.update()
+        for name, widget in (("arm slider", self.app.servo_scales[0]), ("distance card", self.app.dist_label),
+                             ("calibration", self.collect.samples_box), ("move choice", self.collect.combo)):
+            self.assertFalse(widget.winfo_ismapped(), name)
+
+    def test_car_settings_open_and_close_in_the_same_window(self):
+        def shown():
+            self.win.update()
+            return [box.winfo_ismapped() for box in self.map.dim_boxes]
+
+        self.assertEqual(len(self.map.dim_boxes), 8)
+        self.assertFalse(any(shown()))
+        self.map.settings_button.invoke()
+        self.assertTrue(all(shown()))
+        self.assert_on_screen({**self.controls(), **{f"dimension {i}": b for i, b in enumerate(self.map.dim_boxes)}}, 1130, 740)
+        self.map.settings_button.invoke()
+        self.assertFalse(any(shown()))
+
+    def test_one_button_clears_the_planned_points_and_the_driven_path(self):
+        def texts(widget):
+            for child in widget.winfo_children():
+                if isinstance(child, dashboard.tk.Button):
+                    yield child.cget("text")
+                yield from texts(child)
+
+        self.win.update()
+        self.assertEqual([t for t in texts(self.map.win) if "Clear p" in t], ["Clear path"])
+        self.app.path_run_plan([(0.0, 40.0)])
+        self.assertTrue(self.step_until(lambda: not self.app.runner.active, 30.0))
+        self.map.waypoints = [(20.0, 20.0)]
+        self.map.clear_path_button.invoke()
+        self.step(0.5)
+        self.assertEqual(self.map.waypoints, [])
+        self.assertEqual(len(self.app.tracker.points), 1)                    # the driven trail is gone
+        self.assertLess(abs(self.app.tracker.y), 0.5)
+        self.assertEqual((self.app.sim.x, self.app.sim.y), (0.0, 0.0))
+
+    def test_the_first_message_says_what_to_do_here(self):
+        self.assertIn("goal area", self.collect.status_var.get())
+        self.assertNotIn("Detect paper balls", self.collect.status_var.get())
+
+    def test_the_camera_picture_is_drawn_in_it(self):
+        self.win.update()
+        self.step(0.5)
+        self.assertEqual(str(self.app.video.cget("image")), str(self.app.photo))
+
+
+class SensorColumnTest(DashboardTest):
+    """The column at the right of the simulation's window: what the pretend car's sensors say right now."""
+
+    def setUp(self):
+        self.build("--sim")
+        self.app.sim.perfect = True
+        self.step(0.5)
+
+    def read(self, name):
+        self.step(0.3)
+        panel = self.app.sensor_panel
+        return panel.values[name].get(), panel.details[name].get()
+
+    def test_it_stands_to_the_right_of_the_camera_and_collect(self):
+        self.win.update()
+        panel, video = self.app.sensor_panel, self.app.video
+        self.assertGreaterEqual(panel.winfo_rootx(), video.winfo_rootx() + video.winfo_width())
+        self.assertLessEqual(panel.winfo_width(), 230)                          # compact
+
+    def test_distance(self):
+        self.assertEqual(self.read("distance")[0], "no echo")
+        self.app.sim.balls = [[0.0, 74.0]]
+        self.assertEqual(self.read("distance")[0], "60.0 cm")
+
+    def test_with_the_arm_down_the_distance_ahead_comes_from_the_gripper(self):
+        self.app.sim.balls = [[0.0, 52.0]]                                      # 30 cm past the gripper sensor
+        self.app.send_servo_command(2, 150, 600)
+        value, detail = self.read("distance")
+        self.assertEqual(value, "2.5 cm")                                       # the ultrasonic sees the arm
+        self.assertEqual(detail, "ahead 38.0 cm (gripper)")
+        self.assertEqual(self.read("gripper")[0], "300 mm")
+
+    def test_gripper(self):
+        self.assertEqual(self.read("gripper"), ("out of range", "empty"))
+        self.app.sim.holding = True
+        self.assertEqual(self.read("gripper"), ("60 mm", "ball in the jaws"))
+
+    def test_gyro(self):
+        self.assertEqual(self.read("gyro"), ("+0.0\u00b0", "not turning"))
+        self.app._send("L")
+        value, detail = self.read("gyro")
+        self.assertTrue(value.startswith("+") and float(value[:-1]) > 5, value)
+        self.assertIn("\u00b0/s left", detail)
+        self.app._send("S")
+        self.app._send("R")
+        self.assertIn("right", self.read("gyro")[1])
+
+    def test_encoders(self):
+        self.assertEqual(self.read("encoders"), ("L 0.0\nR 0.0 cm", "stopped"))
+        self.app._send("M30 50 3")
+        self.step(0.5)
+        value, detail = self.read("encoders")
+        self.assertIn("cm/s", detail)
+        self.step(4.0)
+        self.assertEqual(self.read("encoders"), ("L 30.0\nR 30.0 cm", "stopped"))
+
+    def test_the_window_opens_wide_enough_for_the_column_where_the_screen_allows(self):
+        self.assertEqual(dashboard.Dashboard.sim_window(1536, 960), "1510x875+13+10")
+        self.assertEqual(dashboard.Dashboard.sim_window(1920, 1080), "1510x900+20+10")
+        self.assertEqual(dashboard.Dashboard.sim_window(1366, 768), "1350x683+8+10")
 
 
 class RealMapTest(DashboardTest):
@@ -308,10 +533,16 @@ class RealMapTest(DashboardTest):
         self.win.update()
         self.map.refresh(force=True)
 
+    def test_on_the_real_dashboard_the_map_and_collect_are_still_windows_of_their_own(self):
+        self.app.open_collect_window()
+        for window in (self.map.win, self.app.collect_window.win):
+            self.assertIsInstance(window, dashboard.tk.Toplevel)
+        self.assertEqual(self.header_buttons(), ["Collect", "Moves", "Pulse chart", "Path map", "Run simulation"])
+
     def test_the_real_cars_map_has_the_goal_area_but_no_pretend_balls(self):
         self.assertEqual(self.map.click_mode, "path")
         self.assertIsNotNone(self.map.goal_button)
-        for name in ("ball_button", "random_button", "perfect_button", "collect_button"):
+        for name in ("ball_button", "random_button", "perfect_button", "settings_button", "plan_button"):
             self.assertIsNone(getattr(self.map, name), name)
         self.assertEqual(self.map.dim_vars, {})
         self.map.goal_button.invoke()

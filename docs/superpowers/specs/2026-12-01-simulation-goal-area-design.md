@@ -23,7 +23,6 @@ dashboard, and should then carry over to the real car.
 
 - Firmware changes.
 - Obstacles, walls or an arena boundary in the simulation **(my call)**.
-- Running faster than real time **(my call)**: the dashboard's code works on the real clock.
 - Running the camera model on rendered pictures: the pretend camera reports ball boxes directly **(my call)**.
 
 ## Approaches considered
@@ -58,7 +57,12 @@ dashboard, and should then carry over to the real car.
   Bluetooth or the camera's network connection, and keeps its files in `Dashboard/data/sim/`, so it cannot move the real
   car or overwrite its settings.
 - Click the map to add balls; click again on a ball to remove it. A button scatters five at random.
-- "Place goal area", then click the map. Its radius is a number, 20 cm by default **(my call)**.
+- "Place goal area", then click the map. Its radius is a number, 10 cm by default.
+
+- A **Speed** choice, 1x (default), 2x, 4x or 8x, runs the simulation's time faster. It takes the same small time steps at
+  every speed, so a run goes the same way, only sooner.
+
+- A narrow column at the right shows the live readings: distance, gripper, gyro heading and wheel encoders.
 
 ### The simulated car
 It receives the same text commands the real car receives and reports distance, gyro, encoder and gripper readings in the
@@ -66,7 +70,7 @@ same form. It has the real car's imperfections at modest size: turns stop about 
 off, the camera sometimes misses a ball **(my call: the sizes; a "perfect" tick box removes them)**.
 
 - **Pretend camera:** sees balls within its 55 degree view and about 150 cm **(my call: the range)**, with their place
-  across and down the picture.
+  across and down the picture. Balls farther off still show in the picture as small circles, but are not detected.
 - **Arm:** follows the saved moves. Closing the jaws with a ball at the claw point picks it up; opening them drops it
   where the claw is.
 - **Distance sensors:** the ultrasonic sees a ball or sees the arm when it is reached down; the gripper sensor shows a
@@ -79,9 +83,11 @@ goes for the first ball found. After a full turn without getting to a ball, Coll
 drive somewhere else to look **(my call)**.
 
 ### Several balls
-A tick box, "Keep collecting until no ball is found", repeats search, pick and release. On in the simulation, off by
-default on the real dashboard **(my call)**. It works only when releasing into the goal area: a ball released at the start
-lies in front of the car and would be picked up again.
+A choice repeats search, pick and release: **Auto** (until no ball is found) or a **number of balls**, after which it stops
+(or earlier, when none is left). Auto in the simulation, one ball by default on the real dashboard **(my call)**. A tick box,
+"Come back to the start when done" (on by default), then drives back to where Collect was pressed; not after STOP or a
+failure. All of this works only when releasing into the goal area: a ball released at the start lies in front of the car and
+would be picked up again.
 
 ### Releasing
 Collect gets a choice: **Release at: start / goal area**. "Start" behaves as now.
