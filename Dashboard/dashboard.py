@@ -1927,7 +1927,7 @@ class SensorPanel(tk.Frame):
     """The simulation window's narrow column of live readings: distance, gripper, gyro and wheel encoders, as the dashboard has
     them from the car."""
     CARDS = (("distance", "DISTANCE (ULTRASONIC)"), ("gripper", "GRIPPER SENSOR"), ("gyro", "GYRO HEADING"),
-             ("encoders", "WHEEL ENCODERS"))
+             ("encoders", "WHEEL ENCODERS"), ("speed", "CAR SPEED"))
 
     def __init__(self, parent, width):
         super().__init__(parent, bg=BG, width=width)
@@ -1978,11 +1978,17 @@ class SensorPanel(tk.Frame):
         self._put("gyro", f"{app.heading_deg if abs(app.heading_deg) >= 0.05 else 0.0:+.1f}\u00b0",
                   "not turning" if abs(turning) < 2 else f"turning {abs(turning):.0f}\u00b0/s {'left' if turning > 0 else 'right'}")
         if app.wheel_cm is None:
+            self._put("speed", "--", "no readings")
             return self._put("encoders", "--", "no readings")
         left, right = app.wheel_cm
         speed = app.wheel_speed
         self._put("encoders", f"L {left:.1f}\nR {right:.1f} cm",
                   "stopped" if abs(speed) < 0.5 else f"{abs(speed):.1f} cm/s {'forward' if speed > 0 else 'back'}")
+        full = app.tracker.cm_per_s_100                      # the speed at 100%: the Test drive's, else the assumed one
+        way = "" if abs(speed) < 0.5 else ", forward" if speed > 0 else ", back"
+        self._put("speed", f"{abs(speed):.1f} cm/s",
+                  f"{abs(speed) / full * 100:.0f}% of full speed{way}\n"
+                  f"100% = {full:g} cm/s ({'calibrated' if full != CM_PER_S_AT_100 else 'assumed'})")
 
 
 class RunnerCar:
