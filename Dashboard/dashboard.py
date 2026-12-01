@@ -35,6 +35,7 @@ from PIL import Image, ImageTk
 from helpers.ball_detector import DetectorWorker, draw_detections, summarize
 from helpers.ball_delivery import Delivery
 from helpers.gripper_warmup import GripperWarmup
+from helpers.front_distance import GRIPPER_AHEAD_CM, front_distance
 from helpers.ball_approach import Approach, BallTracker, Reading, Telemetry
 from helpers.ball_distance import (CALIB_FILE, CalibrationError, DistanceModel, draw_guides, draw_spot_marker, load_model,
                                    save_model)
@@ -2744,6 +2745,8 @@ class Dashboard:
         self.cam_text = tk.StringVar(value="Starting...")
         self.dist_var = tk.StringVar(value="--")
         self.dist_note = tk.StringVar(value="waiting for sensor")
+        self.dist_from = tk.StringVar(value="")       # which sensor the big number comes from
+        self.us_var = tk.StringVar(value="")          # the ultrasonic's own reading, small in the Distance card's title row
         self.tof_var = tk.StringVar(value=TOF_WAITING)          # the whole text of the gripper line in the Distance card's title row
         self.tof_mm = None             # latest gripper sensor reading in mm, None = nothing in range or no sensor
         self.wheel_cm = None           # latest (left, right) distance counted by the wheel encoders, in cm
@@ -2801,7 +2804,7 @@ class Dashboard:
         self.hand_stop = ""            # why driving forward by hand was just slowed, stopped or refused
         self.hand_slowed = False       # hand driving is limited to HAND_SLOW_PCT because of an obstacle
         self.guard_bypassed = False    # the drive pad's button: hand driving ignores the front sensor (never saved)
-        self.runner = PathRunner(self.tracker, self._runner_send, lambda: self.dist_cm, RunnerCar(self),
+        self.runner = PathRunner(self.tracker, self._runner_send, lambda: self.front(time.monotonic()).cm, RunnerCar(self),
                                  lambda: self.path_settings, self._runner_finished,
                                  self.pose)
         self.runner_ok = True          # how the last drive/turn run ended (the Moves player reads this)
@@ -2943,14 +2946,18 @@ class Dashboard:
         top.rowconfigure(0, weight=1)
 
         # distance
-        dist_card, d = self._card(top, "Distance (ultrasonic)")
+        dist_card, d = self._card(top, "Distance")
         dist_card.grid(row=0, column=0, sticky="nsew", padx=(0, 5))
         row = tk.Frame(d, bg=CARD)
         row.pack(fill="x")
         self.dist_label = tk.Label(row, textvariable=self.dist_var, bg=CARD, fg=TEXT, font=(FONT, 30, "bold"))
         self.dist_label.pack(side="left")
         tk.Label(row, text=" cm", bg=CARD, fg=MUTED, font=(FONT, 14)).pack(side="left", pady=(14, 0))
-        tk.Label(row, textvariable=self.dist_note, bg=CARD, fg=MUTED, font=(FONT, 10)).pack(side="right")
+        side = tk.Frame(row, bg=CARD)                # beside the big number, so the card gets no taller
+        side.pack(side="right")
+        tk.Label(side, textvariable=self.dist_note, bg=CARD, fg=MUTED, font=(FONT, 9, "bold")).pack(anchor="e")
+        self.dist_detail = tk.Label(side, textvariable=self.dist_from, bg=CARD, fg=MUTED, font=(FONT, 8), justify="right")
+        self.dist_detail.pack(anchor="e")
         self.dist_bar = tk.Canvas(d, height=10, bg=CARD_HI, highlightthickness=0)
         self.dist_bar.pack(fill="x", pady=(6, 0))
 
@@ -2962,6 +2969,11 @@ class Dashboard:
         self.tof_label.place(relx=1.0, x=-14, y=11, anchor="ne")
         self.tof_title = dist_card.winfo_children()[0]
         self._tof_font = tkfont.Font(font=self.tof_label.cget("font"))
+        # the ultrasonic's own reading, the same way, left of the gripper's (the big number may come from either sensor)
+        self.us_shown = tk.StringVar(value="")
+        self.us_label = tk.Label(dist_card, textvariable=self.us_shown, bg=CARD, fg=TEXT, font=(FONT, 9, "bold"))
+        self.us_label.place(relx=1.0, x=-14, y=11, anchor="ne")        # _fit_tof moves it left of the gripper text
+        self.us_var.trace_add("write", lambda *_: self._fit_tof())
         self.tof_var.trace_add("write", lambda *_: self._fit_tof())
         dist_card.bind("<Configure>", lambda e: self._fit_tof())
         self._fit_tof()
@@ -3440,14 +3452,39 @@ class Dashboard:
         self._post(lambda: self._show_distance(cm))
 
     def _show_distance(self, cm):
+        """A new reading of the ultrasonic sensor."""
+        self.dist_cm = None if cm < 0 else cm
+        self.dist_stamp = time.monotonic()
+        Dashboard._show_front(self)
+
+    def front(self, now):
+        """How far away the thing in front is, and which sensor says so (see helpers/front_distance.py). The card shows it, and
+        hand driving and path driving stop for it. Collect aims by the ultrasonic alone."""
+        scales = getattr(self, "servo_scales", None)
+        shoulder = int(scales[2].get()) if scales else 0
+        stamp = getattr(self, "tof_stamp", None)
+        fresh = stamp is not None and now - stamp <= TOF_STALE_S
+        return front_distance(shoulder, self.dist_cm, getattr(self, "tof_mm", None), fresh, TOF_NEAR_MM)
+
+    def _show_front(self):
+        """The Distance card: the distance that counts as the big number, and both sensors' readings beside it."""
+        if self.dist_stamp is None and getattr(self, "tof_stamp", None) is None:
+            return                                          # no word from either sensor yet
+        now = time.monotonic()
+        front = Dashboard.front(self, now)
         bar = self.dist_bar
         bar.delete("all")
         w = max(bar.winfo_width(), 1)
-        self.dist_cm = None if cm < 0 else cm
-        self.dist_stamp = time.monotonic()
-        if cm < 0:
+        detail = getattr(self, "dist_from", None)
+        if detail is not None:
+            detail.set(Dashboard._front_words(self, front))
+        small = getattr(self, "us_var", None)
+        if small is not None and self.dist_stamp is not None:
+            small.set("Ultrasonic --" if self.dist_cm is None else f"Ultrasonic {self.dist_cm:.0f} cm")
+        cm = front.cm
+        if cm is None:
             self.dist_var.set("--")
-            self.dist_note.set("nothing in range")
+            self.dist_note.set("holding" if front.holding else "nothing ahead" if front.source == "gripper" else "nothing in range")
             self.dist_label.configure(fg=MUTED)
             return
         color = BAD if cm < DIST_STOP_CM else WARN if cm < DIST_WARN_CM else GOOD
@@ -3456,6 +3493,17 @@ class Dashboard:
         self.dist_label.configure(fg=color)
         fill = w * (1 - min(cm, 150) / 150)  # fuller bar = closer
         bar.create_rectangle(0, 0, max(fill, 3), 10, fill=color, outline="")
+
+    def _front_words(self, front):
+        """Where the big number comes from; both sensors' own readings are in the card's title row."""
+        if front.source != "gripper":
+            return "\u2713 ultrasonic"
+        mm = self.tof_mm
+        if front.holding:
+            return f"in jaws {mm / 10:.1f} cm"
+        if front.cm is None:
+            return "gripper sees nothing"
+        return f"\u2713 gripper {mm / 10:.1f}+{GRIPPER_AHEAD_CM:g}"
 
     def _on_tof(self, _sender, data):
         text = bytes(data).decode("ascii", errors="ignore").strip()
@@ -3469,23 +3517,31 @@ class Dashboard:
         self._post(lambda: self._show_tof(mm))
 
     def _fit_tof(self):
-        """Show the gripper text in the room left of the card title: the full text, else without '· in jaws', else just the number."""
+        """Show the ultrasonic and gripper readings in the room left of the card title: in full, else shorter, else the numbers."""
         full = self.tof_var.get()
         short = full.split(" · ")[0]
         tiny = short.replace("Gripper:", "").replace("Gripper", "").strip()
         title = self.tof_title
         room = title.master.winfo_width() - 14 - (title.winfo_x() + title.winfo_reqwidth()) - 10
-        text = tiny
-        for candidate in (full, short, tiny):
-            if self._tof_font.measure(candidate) <= room:
-                text = candidate
-                break
+        ultra = self.us_var.get()
+        small = ultra.replace("Ultrasonic", "US")
+        number = ultra.replace("Ultrasonic", "").strip()
+        gap = 10 if ultra else 0
+        measure = self._tof_font.measure
+        pairs = ((ultra, full), (ultra, short), (small, short), (small, tiny), (number, tiny))
+        left, text = next(((u, g) for u, g in pairs if measure(u) + gap + measure(g) + 8 <= room), pairs[-1])
         if self.tof_shown.get() != text:
             self.tof_shown.set(text)
+        if self.us_shown.get() != left:
+            self.us_shown.set(left)
+        self.us_label.place_configure(x=-14 - (measure(text) + 4) - gap)          # (a label is its text and 4 px)
 
     def _show_tof(self, mm):
         self.tof_mm = None if mm < 0 else mm
         self.tof_stamp = time.monotonic()
+        refresh = getattr(self, "_show_front", None)
+        if refresh is not None:
+            refresh()
         if mm < 0:
             self.tof_var.set("Gripper: out of range")
             self.tof_label.configure(fg=MUTED)
@@ -3701,6 +3757,8 @@ class Dashboard:
     def _reset_readouts(self):
         self.dist_var.set("--")
         self.dist_note.set("waiting for sensor")
+        self.dist_from.set("")
+        self.us_var.set("")
         self.dist_label.configure(fg=MUTED)
         self.dist_bar.delete("all")
         self.tof_var.set(TOF_WAITING)
@@ -3844,13 +3902,17 @@ class Dashboard:
         return int(self.car_speed.get())
 
     def _distance_ahead(self, now):
-        """The front sensor's reading if hand driving is guarded and the reading is fresh, else None."""
+        """The distance ahead if hand driving is guarded and the reading it comes from is fresh, else None."""
         s = getattr(self, "path_settings", None)
         if getattr(self, "guard_bypassed", False):
             return None
-        if s is None or s.manual_guard != "on" or self.dist_cm is None or self.dist_stamp is None:
+        if s is None or s.manual_guard != "on":
             return None
-        return self.dist_cm if now - self.dist_stamp <= HAND_FRESH_S else None
+        front = Dashboard.front(self, now)
+        stamp = self.tof_stamp if front.source == "gripper" else self.dist_stamp
+        if front.cm is None or stamp is None or now - stamp > HAND_FRESH_S:
+            return None
+        return front.cm
 
     def _hand_slow(self, d, now):
         """Limit hand driving to HAND_SLOW_PCT because of an obstacle d cm ahead."""
@@ -4254,6 +4316,8 @@ class Dashboard:
         self.servo_values[index].set(f"{int(float(value))}°")
         if index == 2:
             self._draw_elbow_zones()                  # the elbow's limits depend on the shoulder
+            if getattr(self, "dist_from", None) is not None:
+                self._show_front()                    # ... and which sensor says the distance ahead
         if index in self.dragging:
             self._send_servo_throttled(index)
 
