@@ -222,6 +222,45 @@ class SpeedInTheWindowTest(DashboardTest):
         self.assertEqual([in_goal(goal, *b) for b in sim.balls], [True, True])
 
 
+class DelayedDriveCommandTest(DashboardTest):
+    """A drive command takes a little while to reach the car over Bluetooth: it does so in the simulation too, so that what Collect
+    allows for that delay is tested against something."""
+
+    def setUp(self):
+        self.build("--sim")
+        self.app.sim.perfect = True
+        self.step(0.3)
+
+    def test_a_drive_starts_a_tenth_of_a_second_late(self):
+        self.app._send("M40 100 1")
+        self.step(0.05)
+        self.assertEqual(self.app.sim.y, 0.0)
+        self.step(0.3)
+        self.assertGreater(self.app.sim.y, 3.0)
+
+    def test_a_stop_sent_after_it_comes_after_it(self):
+        self.app._send("M40 100 1")
+        self.app._send("S")
+        self.step(2.0)
+        self.assertLess(self.app.sim.y, 0.5)                                 # the drive was started and stopped, in that order
+
+    def test_other_commands_are_not_held_up(self):
+        self.app._send("U")
+        self.step(0.1)
+        self.assertGreater(self.app.sim.y, 1.0)
+        self.app._send("S")
+
+    def test_a_running_drive_goes_on_until_the_new_one_arrives(self):
+        self.app._send("M100 100 1")
+        self.step(1.0)
+        self.app._send("M30 50 1")                                           # sent now, there 0.1 s later: 3 cm further on
+        was = self.app.sim.y
+        self.step(0.07)
+        self.assertGreater(self.app.sim.y - was, 1.0)
+        self.step(3.0)
+        self.assertAlmostEqual(self.app.sim.y - was, 33.0, delta=3.0)
+
+
 class SimulationProgramTest(unittest.TestCase):
     def run_main(self, *flags):
         real = time.monotonic

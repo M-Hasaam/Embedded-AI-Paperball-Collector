@@ -293,6 +293,8 @@ class ApproachTest(unittest.TestCase):
         self.world, self.car, self.player = FakeWorld(), FakeCar(), FakePlayer()
         self.approach = Approach(self.world, self.car, self.player, MOVE, GrabSpot(0.5, 16.0))
         self.now = 0.0
+        self.gone = 0.0                                                      # how far the car has driven, straight ahead
+        self.car.position = lambda: (0.0, self.gone, 0.0)
 
     def see(self, r, x=0.5, camera=None, at=None):
         """Fresh data at time `at` (default now): the ball at x, the sensor at r, the camera model's answer."""
@@ -367,7 +369,7 @@ class ApproachTest(unittest.TestCase):
         self.assertEqual(len(self.drives()), 1)
 
     def test_hops_from_the_sensor(self):
-        for r, cm, speed in ((40, 15.0, 50), (25, 6.3, 50), (19, 3.0, 50), (59, 15.0, 50)):
+        for r, cm, speed in ((59, 39.0, 100), (45, 25.0, 100), (39, 23.0, 50), (25, 9.0, 50), (19, 3.0, 50)):
             self.setUp()
             self.go(r)
             self.assertEqual(self.drives(), [("start_drive", cm, speed, 3)], msg=f"reading {r}")
@@ -379,7 +381,7 @@ class ApproachTest(unittest.TestCase):
             self.assertEqual(self.drives(), [("start_drive", 10.0, 50, 3)], msg=f"reading {r}")
 
     def test_far_with_calibration_hops_by_the_camera(self):
-        for c, cm, speed in ((70, 25.0, 100), (30, 9.0, 50)):
+        for c, cm, speed in ((200, 100.0, 100), (90, 65.0, 100), (70, 45.0, 100), (30, 9.0, 50)):
             self.setUp()
             self.go(None, camera=c)
             self.assertEqual(self.drives(), [("start_drive", cm, speed, 3)], msg=f"camera {c}")
@@ -552,26 +554,31 @@ class ApproachTest(unittest.TestCase):
             self.go(r)
             (_, hop, _, _), = self.drives()
             self.assertLessEqual(hop, max(3.0, r - 16.0), msg=f"reading {r}")
-            self.assertTrue(3.0 <= hop <= 25.0)
+            self.assertTrue(3.0 <= hop <= 40.0)
             r += 0.5
 
     # -- near the ball: slow, and short of the target (seen on the car: a 21 cm hop at 100% ended 3-7 cm from the ball) --
     def test_never_drives_fast_when_the_sensor_sees_something_near(self):
         r = 19.0
-        while r <= 60.0:
+        while r < 40.0:
             self.setUp()
             self.go(r)
             (_, _, speed, _), = self.drives()
             self.assertEqual(speed, 50, msg=f"reading {r}")
             r += 0.5
 
-    def test_a_longer_approach_leaves_room_for_overshooting(self):
-        for r in (30.0, 37.6, 45.0):
+    def test_a_fast_drive_is_slowed_where_the_ball_is_30_cm_away_so_it_is_planned_10_cm_longer(self):
+        for r in (40.0, 47.5, 60.0):
             self.setUp()
             self.go(r)
-            (_, hop, _, _), = self.drives()
-            self.assertLessEqual(hop, 0.75 * (r - 16.0), msg=f"reading {r}")
-            self.assertGreater(hop, 0.5 * (r - 16.0), msg=f"reading {r}")
+            (_, hop, speed, _), = self.drives()
+            self.assertEqual((hop, speed), (round(r - 20.0, 1), 100), msg=f"reading {r}")
+
+    def test_near_the_ball_one_slow_drive_goes_all_the_way(self):
+        for r in (23.0, 30.0, 37.6):
+            self.setUp()
+            self.go(r)
+            self.assertEqual(self.drives(), [("start_drive", round(r - 16.0, 1), 50, 3)], msg=f"reading {r}")
 
     def test_the_last_small_step_goes_all_the_way(self):
         self.go(23.0)                                                 # 7 cm to go: creep the whole of it
@@ -579,7 +586,7 @@ class ApproachTest(unittest.TestCase):
 
     def test_a_far_ball_by_the_camera_is_still_approached_fast(self):
         self.go(None, camera=90)
-        self.assertEqual(self.drives(), [("start_drive", 25.0, 100, 3)])
+        self.assertEqual(self.drives(), [("start_drive", 65.0, 100, 3)])
 
     # -- far hops are long and fast, near hops short and slow (it was the other way round: 10 cm hops far away) --
     def go_seeing(self, r, size):
@@ -592,10 +599,10 @@ class ApproachTest(unittest.TestCase):
         for r in (150, None):
             self.setUp()
             self.go_seeing(r, 35)                                     # 35 px wide: at least 85 cm away
-            self.assertEqual(self.drives(), [("start_drive", 25.0, 100, 3)], msg=f"reading {r}")
+            self.assertEqual(self.drives(), [("start_drive", 65.7, 100, 3)], msg=f"reading {r}")
 
     def test_the_hop_shrinks_and_slows_as_the_ball_looks_nearer(self):
-        for size, cm, speed in ((35, 25.0, 100), (60, 23.8, 50), (80, 15.0, 50), (100, 10.0, 50), (250, 10.0, 50)):
+        for size, cm, speed in ((35, 65.7, 100), (60, 30.0, 100), (80, 21.5, 50), (100, 14.0, 50), (250, 10.0, 50)):
             self.setUp()
             self.go_seeing(150, size)
             self.assertEqual(self.drives(), [("start_drive", cm, speed, 3)], msg=f"{size} px")
@@ -612,6 +619,214 @@ class ApproachTest(unittest.TestCase):
     def test_the_log_says_why_the_far_hop_is_that_long(self):
         self.go_seeing(150, 35)
         self.assertIn("beyond the sensor: the ball is 35 px wide, so at least 86 cm away", self.text())
+
+    # -- a fast drive is watched: near something, the car stops and goes on slowly --
+    def drive_fast(self):
+        self.go(None, camera=90)
+        self.assertEqual(self.drives()[-1][2], 100)
+        self.assertEqual(self.car.kinds().count("stop"), 0)
+
+    def hear(self, cm, seconds=0.1, stamp=None):
+        for _ in range(int(round(seconds * 10))):
+            self.now += 0.1
+            self.world.reading_value = Reading(cm, self.now if stamp is None else stamp)
+            self.world.frame = self.now
+            if self.world.ball_value is not None:
+                self.world.ball_value = replace(self.world.ball_value, stamp=self.now)
+            self.approach.tick(self.now)
+
+    def test_a_fast_drive_is_stopped_when_the_sensor_reads_the_braking_distance(self):
+        self.drive_fast()
+        self.hear(30.0)
+        self.assertEqual(self.car.kinds().count("stop"), 1)
+        self.assertTrue(self.approach.active)
+        self.assertIn("brake", self.text())
+
+    def test_farther_than_that_or_nothing_at_all_lets_it_drive_on(self):
+        self.drive_fast()
+        self.hear(31.0, 0.5)
+        self.hear(None, 0.5)
+        self.assertEqual(self.car.kinds().count("stop"), 0)
+
+    def test_a_reading_from_before_the_drive_does_not_brake_it(self):
+        self.drive_fast()
+        self.hear(20.0, stamp=0.0)
+        self.assertEqual(self.car.kinds().count("stop"), 0)
+
+    def test_a_slow_drive_is_not_stopped_for_what_is_near(self):
+        self.go(39.0)
+        self.hear(20.0, 0.5)
+        self.assertEqual(self.car.kinds().count("stop"), 0)
+
+    def test_after_braking_it_waits_for_the_car_to_stop_rolling(self):
+        self.drive_fast()
+        self.world.ball_value = Ball(0.5, 300.0, self.now)
+        self.world.camera = lambda ball: None
+        self.hear(28.0)
+        self.car.finish_motion()
+        self.advance(0.8)
+        self.assertEqual(len(self.drives()), 1)
+        self.advance(0.5)
+        self.assertEqual(self.drives()[-1], ("start_drive", 12.0, 50, 3))
+
+    def test_something_else_turning_up_during_a_fast_drive_is_not_taken_for_the_ball(self):
+        self.drive_fast()
+        self.world.ball_value = Ball(0.5, 300.0, self.now)                   # the camera still has the ball 90 cm off
+        self.hear(20.0)
+        self.car.finish_motion()
+        self.advance(1.5)
+        self.assertEqual(self.approach.status, "Stopped: something is closer than the ball")
+
+    # -- slowing without stopping: the slow drive is sent while the fast one still runs, where the ball is 30 cm away --
+    def roll(self, gone, cm=None, camera=None):
+        """The car has driven `gone` cm of its drive, the sensor reads `cm`, and the camera now puts the ball `camera` cm away."""
+        self.gone = gone
+        if camera is not None:
+            self.world.camera = lambda ball: camera
+        self.hear(cm)
+
+    def assert_never_stopped(self):
+        self.assertEqual(self.car.kinds().count("stop"), 0)
+
+    def test_where_the_ball_is_30_cm_away_the_rest_is_sent_as_a_slow_drive(self):
+        self.drive_fast()                                                    # camera 90: 65 at 100, slowed after 55
+        self.roll(55.0, camera=35.0)                                         # 30 + the camera's 5 cm margin
+        self.assertEqual(self.drives()[-1], ("start_drive", 11.0, 50, 3))    # 35 - 5 - 16, less 3 for the message's delay
+        self.assert_never_stopped()
+        self.assertIn("slow", self.text())
+
+    def test_not_before_that(self):
+        self.drive_fast()
+        self.roll(50.0, camera=40.0)
+        self.assertEqual(len(self.drives()), 1)
+        self.assert_never_stopped()
+
+    def test_where_the_ball_still_looks_far_it_goes_on_at_100(self):
+        self.drive_fast()
+        self.roll(55.0, camera=90.0)                                         # it was nearer in the estimate than in the picture
+        self.assertEqual(self.drives()[-1], ("start_drive", 62.0, 100, 3))   # 90 - 5 - 30 + 10, less 3
+        self.assert_never_stopped()
+        self.assertIn("fast", self.text())
+        self.roll(110.0, camera=35.0)                                        # and is slowed where it is 30 away after all
+        self.assertEqual(self.drives()[-1][1:3], (11.0, 50))
+        self.assert_never_stopped()
+
+    def test_a_ball_that_looks_a_little_beyond_30_cm_is_still_driven_at_at_100(self):
+        self.drive_fast()
+        self.roll(55.0, camera=39.0)                                         # 34 cm: a leg of 34 - 30 + 10 - 3
+        self.assertEqual(self.drives()[-1], ("start_drive", 11.0, 100, 3))
+        self.roll(61.0, camera=34.0)                                         # 29 cm now: slow
+        self.assertEqual(self.drives()[-1][1:3], (10.0, 50))
+        self.assert_never_stopped()
+
+    def test_a_reading_that_fits_the_camera_is_the_ball_and_says_how_far_it_is(self):
+        self.drive_fast()
+        self.roll(55.0, 35.0, camera=40.0)                                   # the camera says 35 - 5 = 35 ... the sensor 35
+        self.assertEqual(self.drives()[-1], ("start_drive", 12.0, 100, 3))   # 35 - 30 + 10, less 3: it goes on at 100
+        self.assert_never_stopped()
+
+    def test_a_reading_far_beyond_what_the_camera_says_is_not_the_ball(self):
+        self.drive_fast()
+        self.roll(55.0, 45.0, camera=35.0)                                   # a wall behind the ball: the camera is believed
+        self.assertEqual(self.drives()[-1], ("start_drive", 11.0, 50, 3))
+        self.assert_never_stopped()
+
+    def test_a_reading_between_30_and_60_is_the_balls_distance_when_only_its_size_says(self):
+        self.go_seeing(150, 35)
+        self.roll(56.0, 45.0)
+        self.assertEqual(self.drives()[-1], ("start_drive", 22.0, 100, 3))   # 45 - 30 + 10, less 3
+        self.assert_never_stopped()
+
+    def test_a_slow_part_that_was_planned_too_short_is_made_longer_by_the_sensor(self):
+        # seen in a run: the planned slow part ended at a reading of 30 cm, the car stopped, and drove on to 16
+        self.go_seeing(150, 35)                                              # only its size says how far: 65.7 at 100
+        self.world.ball_value = replace(self.world.ball_value, width=100.0, height=85.0)   # 30 cm at least, now
+        self.roll(56.0)
+        self.assertEqual(self.drives()[-1], ("start_drive", 11.0, 50, 3))    # 30 - 16, less 3
+        self.roll(58.0, 40.0)                                                # the sensor: 40 - 16 - 3 = 21 left, 9 are planned
+        self.assertEqual(self.drives()[-1], ("start_drive", 21.0, 50, 3))
+        self.roll(59.0, 39.0)                                                # now it agrees: nothing more
+        self.assertEqual(len(self.drives()), 3)
+        self.assert_never_stopped()
+
+    def test_a_reading_above_30_that_is_much_nearer_than_the_camera_says_waits_to_be_30(self):
+        self.drive_fast()
+        self.roll(10.0, 45.0)                                                # the ball should be 75 cm off: only a stop at 30
+        self.assertEqual(len(self.drives()), 1)
+        self.assert_never_stopped()
+
+    def test_a_picture_from_before_the_drive_does_not_count(self):
+        self.drive_fast()
+        self.gone = 55.0
+        self.world.ball_value = replace(self.world.ball_value, stamp=-1.0)
+        self.world.reading_value = Reading(None, self.now)
+        self.approach.tick(self.now)
+        self.assertEqual(self.drives()[-1], ("start_drive", 11.0, 50, 3))    # by the plan: 85 - 16 - 55, less 3
+
+    def test_a_braking_reading_slows_it_and_sets_how_far_is_left(self):
+        self.drive_fast()
+        self.roll(55.0, 28.0, camera=35.0)
+        self.assertEqual(self.drives()[-1], ("start_drive", 9.0, 50, 3))     # 28 - 16, less 3
+        self.assert_never_stopped()
+
+    def test_with_too_little_left_for_a_slow_drive_it_stops(self):
+        self.drive_fast()
+        self.roll(60.0, 24.0, camera=30.0)
+        self.assertEqual(len(self.drives()), 1)
+        self.assertEqual(self.car.kinds().count("stop"), 1)
+
+    def test_something_much_nearer_than_the_ball_stops_it(self):
+        self.drive_fast()
+        self.roll(10.0, 28.0)                                                # the ball should be 75 cm off
+        self.assertEqual(len(self.drives()), 1)
+        self.assertEqual(self.car.kinds().count("stop"), 1)
+
+    def test_when_only_its_size_says_how_far_the_ball_is_a_near_reading_is_the_ball(self):
+        self.go_seeing(150, 35)                                              # at least 86 cm: 65.7 at 100
+        self.roll(10.0, 28.0)
+        self.assertEqual(self.drives()[-1], ("start_drive", 9.0, 50, 3))
+        self.assert_never_stopped()
+
+    def test_its_size_alone_keeps_it_at_100_while_the_ball_looks_farther_than_30_cm(self):
+        self.go_seeing(150, 35)                                              # 86 cm at least: 65.7 at 100, slowed after 55.7
+        self.world.ball_value = replace(self.world.ball_value, width=60.0, height=51.0)    # now it looks 50 cm at least
+        self.roll(56.0)
+        self.assertEqual(self.drives()[-1][1:3], (27.0, 100))                # 50 - 30 + 10, less 3: at 100 again
+        self.assert_never_stopped()
+
+    def test_a_drive_cut_at_its_longest_goes_on_at_100_when_the_ball_is_still_far(self):
+        self.go(None, camera=200)
+        self.assertEqual(self.drives()[-1], ("start_drive", 100.0, 100, 3))
+        self.roll(91.0, camera=110.0)                                        # 105 cm: 105 - 30 + 10 - 3 = 82 more
+        self.assertEqual(self.drives()[-1], ("start_drive", 82.0, 100, 3))
+        self.assert_never_stopped()
+
+    def test_the_sensor_corrects_the_slow_part_once(self):
+        self.drive_fast()
+        self.roll(55.0, camera=35.0)                                         # 11 more, by the camera
+        self.roll(57.0, 22.0)                                                # the ball is nearer: 22 - 16 - 3 = 3 left
+        self.assertEqual(self.drives()[-1], ("start_drive", 3.0, 50, 3))
+        self.roll(58.0, 21.0)
+        self.assertEqual(len(self.drives()), 3)
+        self.assert_never_stopped()
+
+    def test_a_slow_part_that_agrees_with_the_sensor_is_left_alone(self):
+        self.drive_fast()
+        self.roll(55.0, camera=35.0)
+        self.roll(57.0, 29.0)                                                # 9 left, and the sensor says 10
+        self.assertEqual(len(self.drives()), 2)
+        self.assert_never_stopped()
+
+    def test_the_slow_part_ends_as_any_drive_does(self):
+        self.drive_fast()
+        self.roll(55.0, camera=35.0)
+        self.car.finish_motion()
+        self.world.camera = lambda ball: None
+        self.world.ball_value = Ball(0.5, 300.0, self.now)
+        self.world.reading_value = Reading(16.5, self.now)
+        self.advance(1.0)
+        self.assertEqual(self.player.started, [MOVE])
+        self.assertIn("result : drove (asked +66.0 cm)", self.text())        # the whole of it, fast and slow
 
     # -- too close to be seen: back up and look again instead of giving up --
     def hop_then_lose_the_ball(self, reading):
@@ -949,7 +1164,7 @@ class ApproachTest(unittest.TestCase):
         self.advance(1.0)
         for part in ("step 1", "attempt 1", "52% across", "2% right of the grab line", "box 40x30 px", "62% down", "sure 82%",
                      "2 balls in view", "9 pictures: 51-53%", "front 40.0 cm", "gripper 143 mm", "heading +12.0",
-                     "wheels L 5.0 R 6.0 cm", "decided: drive forward 15.0 cm at 50%"):
+                     "wheels L 5.0 R 6.0 cm", "decided: drive forward 20.0 cm at 100%"):
             self.assertIn(part, self.text())
 
     def test_the_decision_to_turn_explains_the_angle(self):
@@ -977,7 +1192,7 @@ class ApproachTest(unittest.TestCase):
         self.car.finish_motion()
         self.see(22)
         self.advance(1.0)
-        self.assertIn("result : drove (asked +15.0 cm); wheels L +17.2 R +16.4 cm; heading moved left 0.4 deg", self.text())
+        self.assertIn("result : drove (asked +20.0 cm); wheels L +17.2 R +16.4 cm; heading moved left 0.4 deg", self.text())
 
     def test_a_stop_says_where_things_stood(self):
         self.go(40)

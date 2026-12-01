@@ -377,7 +377,7 @@ class OneWindowTest(DashboardTest):
                 "come back": self.collect.home_box, "collect": self.collect.collect_button,
                 "stop": self.collect.stop_button, "log": self.collect.log_box, "settings": self.map.settings_button,
                 "plan": self.map.plan_button, "run": self.map.run_button, "clear path": self.map.clear_path_button,
-                **{f"{name} reading": self.app.sensor_panel.value_labels[name] for name in ("distance", "gripper", "gyro", "encoders")}}
+                **{f"{name} reading": self.app.sensor_panel.value_labels[name] for name in ("distance", "gripper", "gyro", "encoders", "speed")}}
 
     def assert_on_screen(self, widgets, width, height):
         self.win.geometry(f"{width}x{height}+3000+3000")
@@ -491,6 +491,36 @@ class SensorColumnTest(DashboardTest):
         self.assertEqual(self.read("gripper"), ("out of range", "empty"))
         self.app.sim.holding = True
         self.assertEqual(self.read("gripper"), ("60 mm", "ball in the jaws"))
+
+    def test_speed_standing(self):
+        self.assertEqual(self.read("speed"), ("0.0 cm/s", "0% of full speed\n100% = 30 cm/s (assumed)"))
+
+    def test_speed_in_cm_per_second_and_as_a_share_of_full_speed(self):
+        self.app._send("U")
+        value, detail = self.read("speed")
+        self.assertEqual(value, "30.0 cm/s")
+        self.assertEqual(detail.splitlines()[0], "100% of full speed, forward")
+        self.app._send("S")
+        self.app.drive_encoder(100.0, 50, 3)
+        value, detail = self.read("speed")
+        self.assertEqual((value, detail.splitlines()[0]), ("15.0 cm/s", "50% of full speed, forward"))
+
+    def test_driving_back_says_so(self):
+        self.app._send("D")
+        self.assertEqual(self.read("speed")[1].splitlines()[0], "100% of full speed, back")
+
+    def test_the_full_speed_it_goes_by_is_the_calibrated_one(self):
+        self.app.tracker.cm_per_s_100 = 24.0
+        self.app._send("U")
+        value, detail = self.read("speed")
+        self.assertEqual(value, "30.0 cm/s")
+        self.assertEqual(detail, "125% of full speed, forward\n100% = 24 cm/s (calibrated)")
+
+    def test_without_readings_it_says_so(self):
+        self.app.wheel_cm = None
+        self.app.sensor_panel.show(self.app, 0.0)
+        self.assertEqual((self.app.sensor_panel.values["speed"].get(), self.app.sensor_panel.details["speed"].get()),
+                         ("--", "no readings"))
 
     def test_gyro(self):
         self.assertEqual(self.read("gyro"), ("+0.0\u00b0", "not turning"))

@@ -10,6 +10,12 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 SPEEDS = (50, 100)                   # the speeds where the wheel encoders are accurate
+BRAKE_CM = 30.0                      # Collect drives at 100% only while what is ahead reads farther than this. A car at 100%
+#                                      rolls 10-15 cm on after a stop; raise this if it comes too close.
+# The change to 50% is made without stopping, by sending the car what is left as a new drive while the fast one still runs:
+ROLL_AHEAD_CM = 10.0                 # ... this far before the fast drive would end (half of a short one) ...
+ROLL_LAG_CM = 3.0                    # ... asking this much less, which the car covers before the message reaches it ...
+ROLL_MIN_CM = 8.0                    # ... and with less than this left, it stops instead
 TRUSTS = ("lower", "right", "left")  # in the order of the car's numbers 0, 1, 2
 ASSISTS = ("off", "gyro", "encoders", "both")        # in the order of the car's numbers 0..3
 JUMP_CM = 3000.0                     # the counters changed by more than this between two readings: reset or restarted
