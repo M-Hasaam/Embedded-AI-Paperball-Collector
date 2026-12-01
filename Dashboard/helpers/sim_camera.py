@@ -18,11 +18,14 @@ SIDE_PX_CM = 3500.0                          # and its box is this many pixels /
 NEAREST_CM = 6.0
 MISSED = 0.05                                # an imperfect camera misses a ball in one result out of twenty
 FRAME_S, RESULT_S = 0.1, 0.2
+FAR_DOT_PX = 3                               # a ball is never drawn smaller than this in radius
+GOAL_CORNERS = 72                            # the goal circle in the picture is drawn with this many
+GOAL_FILL, GOAL_EDGE, GOAL_STRENGTH = (40, 150, 70), (63, 185, 80), 0.6       # RGB, as on the map; the floor shows through
 
 
-def _places(world):
-    """(ahead cm, x across the picture, bottom down the picture) of every ball in view, farthest first."""
-    fov, reach = world.dims.fov, world.dims.camera_range
+def _places(world, reach):
+    """(ahead cm, x across the picture, bottom down the picture) of every ball in view no farther than `reach`, farthest first."""
+    fov = world.dims.fov
     focal = 0.5 / math.tan(math.radians(fov) / 2.0)
     fx, fy = forward(world.h)
     lx, ly = forward(world.h + 90.0)
@@ -38,10 +41,36 @@ def _places(world):
     return sorted(out, reverse=True)
 
 
+def goal_outline(world, width=WIDTH, height=HEIGHT):
+    """The corners, in picture pixels, of the part of the goal circle's floor that lies ahead of the camera; empty when none of
+    it does (or there is no goal)."""
+    goal = world.goal
+    if goal is None:
+        return []
+    focal = 0.5 / math.tan(math.radians(world.dims.fov) / 2.0)
+    fx, fy = forward(world.h)
+    lx, ly = forward(world.h + 90.0)
+    cx, cy = world.ahead(world.dims.camera)
+    edge = []                                     # (ahead, left) of points round the circle, as the camera is placed
+    for i in range(GOAL_CORNERS):
+        angle = 2.0 * math.pi * i / GOAL_CORNERS
+        dx, dy = goal.x + goal.radius * math.cos(angle) - cx, goal.y + goal.radius * math.sin(angle) - cy
+        edge.append((dx * fx + dy * fy, dx * lx + dy * ly))
+    seen = []                                     # cut off where the floor comes nearer than the camera can show
+    for (a1, l1), (a2, l2) in zip(edge, edge[1:] + edge[:1]):
+        if a1 >= NEAREST_CM:
+            seen.append((a1, l1))
+        if (a1 >= NEAREST_CM) != (a2 >= NEAREST_CM):
+            t = (NEAREST_CM - a1) / (a2 - a1)
+            seen.append((NEAREST_CM, l1 + t * (l2 - l1)))
+    return [(int(round((0.5 - focal * left / ahead) * width)), int(round((HORIZON_FRAC + BELOW_CM / ahead) * height)))
+            for ahead, left in seen]
+
+
 def detections(world, rng, width=WIDTH, height=HEIGHT):
     """[Detection] for the balls in view, best first, as the model would report them."""
     found = []
-    for ahead, across, bottom in _places(world):
+    for ahead, across, bottom in _places(world, world.dims.camera_range):
         if not world.perfect:
             if rng.random() < MISSED:
                 continue
@@ -81,8 +110,16 @@ class SimCamera:
         picture = np.empty((HEIGHT, WIDTH, 3), np.uint8)
         horizon = int(HORIZON_FRAC * HEIGHT)
         picture[:horizon], picture[horizon:] = (52, 60, 72), (112, 98, 84)
-        for ahead, across, bottom in _places(self.world):
-            radius = max(int(SIDE_PX_CM / ahead / 2.0), 2)
+        outline = goal_outline(self.world)
+        if outline:                                              # painted on the floor, under the balls
+            corners = [np.array(outline, np.int32)]
+            painted = picture.copy()
+            cv2.fillPoly(painted, corners, GOAL_FILL, cv2.LINE_AA)
+            picture = cv2.addWeighted(painted, GOAL_STRENGTH, picture, 1.0 - GOAL_STRENGTH, 0)
+            cv2.polylines(picture, corners, True, GOAL_EDGE, 2, cv2.LINE_AA)
+        # every ball in view is in the picture, also those too far off for the detector: it just puts no box round them
+        for ahead, across, bottom in _places(self.world, math.inf):
+            radius = max(int(SIDE_PX_CM / ahead / 2.0), FAR_DOT_PX)
             centre = (int(across * WIDTH), int(bottom * HEIGHT) - radius)
             cv2.circle(picture, centre, radius, (232, 232, 228), -1, cv2.LINE_AA)
             cv2.circle(picture, centre, radius, (170, 170, 166), 1, cv2.LINE_AA)

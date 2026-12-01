@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from helpers.ball_approach import BallTracker  # noqa: E402
 from helpers.ball_distance import ball_position, rough_ahead_cm  # noqa: E402
 from helpers.car_dims import CarDims  # noqa: E402
-from helpers.goal_area import forward  # noqa: E402
+from helpers.goal_area import Goal, forward  # noqa: E402
 from helpers.sim_camera import SimCamera, SimDetector, detections  # noqa: E402
 from helpers.sim_world import SimWorld  # noqa: E402
 
@@ -60,6 +60,19 @@ class PretendCameraTest(unittest.TestCase):
         self.w.balls = [place(self.w, 146)]
         self.assertEqual(len(seen(self.w)), 1)
 
+    def test_a_ball_too_far_to_be_detected_still_shows_in_the_picture(self):
+        for ahead in (250, 600, 2000):
+            self.w.balls = [place(self.w, ahead)]
+            self.assertEqual(seen(self.w), [], ahead)                          # the model does not make it out ...
+            picture = SimCamera(self.w).snapshot()[1]
+            bottom = int((0.25 + 7.7 / ahead) * 480)
+            self.assertGreater(int(picture[bottom - 3, 320].sum()), 600, ahead)      # ... but there it is
+
+    def test_a_far_ball_outside_the_view_is_still_not_in_the_picture(self):
+        plain = SimCamera(self.w).snapshot()[1]
+        self.w.balls = [place(self.w, 250, 250), place(self.w, -250)]
+        self.assertTrue((SimCamera(self.w).snapshot()[1] == plain).all())
+
     def test_a_nearer_ball_stands_lower(self):
         self.w.balls = [place(self.w, 100, 10), place(self.w, 40, -10)]
         far, near = sorted(seen(self.w), key=lambda d: d.y2)
@@ -94,6 +107,73 @@ class PretendCameraTest(unittest.TestCase):
         x, y = ball_position((0, 0, 0), 0.5, 0.9, D, distance_cm=50.0)
         self.assertAlmostEqual(x, 0.0)
         self.assertAlmostEqual(y, 68.0)
+
+
+class GoalInThePictureTest(unittest.TestCase):
+    """The goal area is painted on the pretend floor, in the same perspective the balls stand in."""
+
+    def setUp(self):
+        self.w = SimWorld(perfect=True)
+
+    def picture(self, goal=None):
+        self.w.goal = goal
+        return SimCamera(self.w).snapshot()[1]
+
+    def goal(self, ahead, left=0.0, radius=20.0):
+        x, y = place(self.w, ahead, left)
+        return Goal(x, y, radius)
+
+    @staticmethod
+    def row(ahead):
+        return int((0.25 + 7.7 / ahead) * 480)
+
+    @staticmethod
+    def green(pixel):
+        r, g, b = (int(v) for v in pixel)
+        return g > r + 25 and g > b + 25
+
+    def test_it_lies_on_the_floor_between_its_near_and_far_edge(self):
+        picture = self.picture(self.goal(60))
+        self.assertTrue(self.green(picture[self.row(60), 320]))
+        self.assertTrue(self.green(picture[self.row(44), 320]))
+        self.assertTrue(self.green(picture[self.row(76), 320]))
+        self.assertFalse(self.green(picture[self.row(36), 320]))               # nearer than its near edge
+        self.assertFalse(self.green(picture[self.row(90), 320]))               # beyond its far edge
+
+    def test_it_is_as_wide_as_its_radius_at_that_distance(self):
+        picture = self.picture(self.goal(60))
+        focal = 0.5 / math.tan(math.radians(D.fov) / 2)
+        edge = 320 + focal * 20 / 60 * 640
+        row = self.row(60)
+        self.assertTrue(self.green(picture[row, int(edge) - 8]))
+        self.assertFalse(self.green(picture[row, int(edge) + 8]))
+        self.assertFalse(self.green(picture[row, 640 - int(edge) - 8]))
+
+    def test_it_turns_with_the_car(self):
+        self.w.h, self.w.x, self.w.y = 135.0, 12.0, -7.0
+        picture = self.picture(self.goal(60, 20, 10))                          # to the left
+        self.assertTrue(self.green(picture[self.row(60), int(320 - 0.5 / math.tan(math.radians(27.5)) * 20 / 60 * 640)]))
+        self.assertFalse(self.green(picture[self.row(60), 320]))
+
+    def test_without_a_goal_or_with_it_behind_the_floor_is_plain(self):
+        plain = self.picture()
+        for goal in (self.goal(-80), self.goal(40, 200)):
+            self.assertTrue((self.picture(goal) == plain).all())
+
+    def test_one_that_reaches_under_the_camera_fills_the_bottom_of_the_picture(self):
+        picture = self.picture(self.goal(15))                                  # from 5 cm behind the camera to 35 ahead
+        self.assertTrue(self.green(picture[470, 320]))
+        self.assertTrue(self.green(picture[self.row(30), 320]))
+        self.assertFalse(self.green(picture[self.row(50), 320]))
+
+    def test_nothing_is_painted_in_the_sky(self):
+        picture = self.picture(self.goal(300, 0, 100))
+        self.assertTrue((picture[:int(0.25 * 480), :400] == self.picture()[:int(0.25 * 480), :400]).all())
+
+    def test_a_ball_lies_on_top_of_it(self):
+        self.w.balls = [place(self.w, 60)]
+        picture = self.picture(self.goal(60))
+        self.assertGreater(int(picture[self.row(60) - 10, 320].sum()), 600)
 
 
 class SimWorkersTest(unittest.TestCase):
