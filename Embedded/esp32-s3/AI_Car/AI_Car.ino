@@ -79,7 +79,13 @@ void statusLed(uint8_t r, uint8_t g, uint8_t b) {
 #define BOOT_MAGIC 0xB007CAFEu
 RTC_NOINIT_ATTR uint32_t bootMagic;
 RTC_NOINIT_ATTR uint8_t bootStage;
-void markStage(uint8_t step) { bootMagic = BOOT_MAGIC; bootStage = step; }
+void markStage(uint8_t step) {
+  bootMagic = BOOT_MAGIC;
+  bootStage = step;
+  Serial.printf("Start-up step %d done\n", step);   // on the serial port too: the last one printed before a restart is where it died
+}
+const unsigned long RADIO_SETTLE_MS = 500;       // the 3V3 rail rests this long before the Bluetooth radio starts: a brownout restart
+//                                                  (red light, 4 yellow flashes) happened right there, on the radio's current burst
 
 BLEServer* pServer = nullptr;
 BLECharacteristic* pCharacteristic = nullptr;
@@ -1800,12 +1806,14 @@ void setup() {
   lastMpuMicros = micros();
   Serial.println(mpuOk ? "MPU-6050 ready (keep the car still while it calibrates)" : "ERROR: MPU-6050 not found (check SDA/SCL/power)");
 
-  tofOk = tofInit(true);
-  lastTofRetry = millis();
-  Serial.println(tofOk ? "VL53L0X ready" : "VL53L0X not found (it is looked for again while the car stands still)");
+  // (The gripper's VL53L0X is started at the end of setup(), after the radio: one load at a time on the 3V3 rail.)
 
   // Servo signals are not started here: each servo starts when it is first commanded (see attachServo).
 
+  Serial.println("Letting the supply settle before the Bluetooth radio starts");
+  delay(RADIO_SETTLE_MS);
+  const uint32_t fullMhz = getCpuFrequencyMhz();
+  setCpuFrequencyMhz(80);                         // the slowest the radio allows: less current while it starts (see RADIO_SETTLE_MS)
   BLEDevice::init("AI_Car");
   markStage(5);
   // Default BLE transmit power on purpose: a stronger radio draws bigger current bursts, and this board's 3V3 rail
@@ -1874,6 +1882,11 @@ void setup() {
   pAdvertising->addServiceUUID("12345678-1234-1234-1234-1234567890AB");
   pAdvertising->start();
   markStage(7);
+  setCpuFrequencyMhz(fullMhz);                    // the radio is up: back to full speed
+
+  tofOk = tofInit(true);
+  lastTofRetry = millis();
+  Serial.println(tofOk ? "VL53L0X ready" : "VL53L0X not found (it is looked for again while the car stands still)");
 
   Serial.println("AI_Car BLE Ready");
   Serial.println("Motor commands: U, D, L, R, S");
