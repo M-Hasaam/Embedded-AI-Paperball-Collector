@@ -34,6 +34,7 @@ from PIL import Image, ImageTk
 
 from helpers.ball_detector import DetectorWorker, draw_detections, summarize
 from helpers.ball_delivery import Delivery
+from helpers.gripper_warmup import GripperWarmup
 from helpers.ball_approach import Approach, BallTracker, Reading, Telemetry
 from helpers.ball_distance import (CALIB_FILE, CalibrationError, DistanceModel, draw_guides, draw_spot_marker, load_model,
                                    save_model)
@@ -103,6 +104,9 @@ SERVO_RANGE_DEFAULT = [(0, 180), (80, 180), (40, 170), (0, 180)]   # each servo 
 SERVO_RANGE_GAP = 5                       # the two ends of the range slider stay at least this far apart
 SERVO_DEFAULT_ANGLES = [90, 120, 90, 90]   # keep in sync with SERVO_DEFAULTS in AI_Car.ino (elbow at 90 hits the ultrasonic sensor)
 SERVO_CLOSED_ANGLES = [180, 135, 40, 90]    # the "All closed" button: gripper shut, shoulder at 40, elbow as low as it may there
+SERVO_OPEN_ANGLES = [0, 100, 150, 90]       # the "All open" button: gripper open, the arm reached down to pick something up
+WARMUP_MAX_WAIT_S = 60            # the gripper warm-up: the longest pause between two moves ...
+WARMUP_MAX_TIMES = 100            # ... and the most rounds (0 = until it is stopped)
 SERVO_SPEED = 60                  # default deg/s
 SERVO_MEMORY_FILE = data_file("servo_last_angles.json")   # where each servo was left (so a restart starts from there)
 CAR_SPEED_DEFAULT = 100           # wheel speed in percent for driving straight (forward / backward)
@@ -1644,6 +1648,28 @@ class DashboardCar:
         return self.app.drive_fail_reason if self._driving else self.app.runner.status
 
 
+class DashboardGripper:
+    """The gripper warm-up's view of the dashboard: the gripper's sliders, and moves sent the way the sliders send them."""
+
+    def __init__(self, app):
+        self.app = app
+        self.sent_angle = None       # where the warm-up last sent the jaws: any other angle means someone else moved them
+
+    def angle(self):
+        return int(self.app.servo_scales[0].get())
+
+    def speed(self):
+        return int(self.app.speed_scales[0].get())
+
+    def move(self, angle):
+        scale = self.app.servo_scales[0]
+        self.sent_angle = int(min(max(angle, float(scale.cget("from"))), float(scale.cget("to"))))     # within the range slider
+        self.app.send_servo_command(0, self.sent_angle, self.speed())
+
+    def connected(self):
+        return self.app.connected.is_set()
+
+
 class PulseWindow:
     """Both wheels' encoder pulses against time, drawn like the path map so a screenshot of it can be shared.
     Runs are kept in memory only (nothing is saved to disk); the arrows step through them."""
@@ -3056,6 +3082,11 @@ class Dashboard:
             val = tk.StringVar(value=f"{SERVO_DEFAULT_ANGLES[i]}°")
             self.servo_values.append(val)
             tk.Label(top, textvariable=val, bg=CARD, fg=ACCENT, font=(FONT, 10, "bold")).pack(side="right")
+            if i == 0:                                   # the gripper: shortcuts to the two ends of its slider
+                for label, command in (("Open", lambda: self._gripper_to_end("from")), ("Close", lambda: self._gripper_to_end("to"))):
+                    button = self._button(top, label, command)
+                    button.configure(font=(FONT, 8), padx=6, pady=0)          # no taller than the title: the sliders stay in line
+                    button.pack(side="left", padx=(8 if label == "Open" else 4, 0))
             scale = self._scale(col, SERVO_RANGE_DEFAULT[i][0], SERVO_RANGE_DEFAULT[i][1], SERVO_DEFAULT_ANGLES[i], lambda v, idx=i: self._slider_changed(idx, v))
             scale.pack(fill="x")
             scale.bind("<ButtonPress-1>", lambda e, idx=i: self.dragging.add(idx))
@@ -3083,6 +3114,8 @@ class Dashboard:
         presets.grid(row=1, column=0, columnspan=len(SERVO_NAMES), sticky="w", pady=(6, 0))
         self._button(presets, "All default", self._set_default_servos).pack(side="left")
         self._button(presets, "All closed", self._set_closed_servos).pack(side="left", padx=(8, 0))
+        self._button(presets, "All open", self._set_open_servos).pack(side="left", padx=(8, 0))
+        self._build_warmup(presets)
         self.idle_note = tk.Label(presets, text="Servos stay idle after power-up until you first move a slider or press All default.",
                                   bg=CARD, fg=MUTED, font=(FONT, 9))
         self.idle_note.pack(side="left", padx=14)
@@ -3135,6 +3168,9 @@ class Dashboard:
         except tk.TclError:
             pass
         style.configure("TCombobox", fieldbackground=CARD_HI, background=CARD_HI, foreground=TEXT, arrowcolor=TEXT)
+        # a read-only box keeps its own pale colours unless the style says otherwise: its text could not be read
+        style.map("TCombobox", fieldbackground=[("readonly", CARD_HI)], foreground=[("readonly", TEXT)],
+                  selectbackground=[("readonly", CARD_HI)], selectforeground=[("readonly", TEXT)])
 
     def _button(self, parent, text, command, big=False, danger=False):
         bg = BAD if danger else CARD_HI
@@ -3171,6 +3207,7 @@ class Dashboard:
         self._refresh_badges()
         self._path_tick()
         self._tof_tick(time.monotonic())
+        self._warmup_tick(time.monotonic())
         self._mpu_tick(time.monotonic())
         self._record_tick()
         if not self.closing:
@@ -4266,6 +4303,10 @@ class Dashboard:
     def send_servo_command(self, index, angle, speed):
         """Move servo `index` to `angle` at `speed` deg/s the way the sliders do (the Moves player uses this too). The sliders
         follow, so what you see, and what 'Add arm pose' captures, is where the arm was sent."""
+        warmup = getattr(self, "warmup", None)
+        if index == 0 and warmup is not None and warmup.active and angle != warmup.gripper.sent_angle:
+            warmup.stop("stopped: the gripper was moved")          # by the slider, a move or Collect
+            Dashboard._show_warmup(self)
         self._applying_servo = True
         try:
             self.servo_scales[index].set(angle)
@@ -4302,14 +4343,84 @@ class Dashboard:
         except Exception:
             pass
 
+    # ---- gripper warm-up ---------------------------------------------
+    def _build_warmup(self, parent):
+        """The warm-up button, the pause between two of its moves in seconds, and how many rounds (0 = until pressed again),
+        kept small: "Warm-up [1] s \u00d7 [0] 0=\u221e"."""
+        self.warmup = GripperWarmup(DashboardGripper(self), SERVO_CLOSED_ANGLES[0], SERVO_OPEN_ANGLES[0])
+        self.warmup_wait_var = tk.StringVar(value="1")
+        self.warmup_times_var = tk.StringVar(value="0")
+        self.warmup_button = self._button(parent, "Warm-up", self._toggle_warmup)
+        self.warmup_button.pack(side="left", padx=(16, 0))
+        for variable, high, step, after in ((self.warmup_wait_var, WARMUP_MAX_WAIT_S, 0.5, "s \u00d7"),
+                                            (self.warmup_times_var, WARMUP_MAX_TIMES, 1, "0=\u221e")):
+            start = variable.get()
+            tk.Spinbox(parent, from_=0, to=high, increment=step, textvariable=variable, width=3, bg=CARD_HI, fg=TEXT,
+                       insertbackground=TEXT, buttonbackground=CARD_HI, relief="flat", font=(FONT, 9)).pack(side="left", padx=(4, 0))
+            variable.set(start)                                     # the Spinbox puts its own lowest value in
+            tk.Label(parent, text=after, bg=CARD, fg=MUTED, font=(FONT, 9)).pack(side="left", padx=(2, 0))
+
+    def _gripper_in_use(self):
+        """Collect or a move is playing: the gripper is theirs."""
+        collect, moves = self.collect_window, self.moves_window
+        return bool((collect is not None and collect.active) or (moves is not None and moves.player.active))
+
+    def _toggle_warmup(self):
+        """The warm-up button: start it, or stop the one that is running."""
+        if self.warmup.active:
+            self.warmup.stop("stopped by you")
+        else:
+            try:
+                wait = float(self.warmup_wait_var.get().strip().replace(",", "."))
+            except ValueError:
+                wait = -1.0
+            times = self.warmup_times_var.get().strip()
+            if not (0 <= wait <= WARMUP_MAX_WAIT_S and times.isdigit() and int(times) <= WARMUP_MAX_TIMES):
+                self.warmup_wait_var.set("1")                       # back to something that works
+                self.warmup_times_var.set("0")
+            elif not Dashboard._gripper_in_use(self):
+                self.warmup.start(time.monotonic(), wait, int(times))
+        Dashboard._show_warmup(self)
+
+    def _show_warmup(self):
+        text = f"Stop \u00b7 {self.warmup.rounds}" if self.warmup.active else "Warm-up"
+        if self.warmup_button.cget("text") != text:
+            self.warmup_button.configure(text=text)
+
+    def _warmup_tick(self, now):
+        if not self.warmup.active:
+            return
+        if Dashboard._gripper_in_use(self):
+            self.warmup.stop("stopped: Collect or a move took over")
+        self.warmup.tick(now)
+        Dashboard._show_warmup(self)
+
+    def _gripper_to_end(self, end):
+        """The gripper's Open / Close buttons: to the lowest ("from" = open) or highest ("to" = closed) value its slider
+        allows, at the speed its speed slider shows."""
+        warmup = getattr(self, "warmup", None)
+        if warmup is not None and warmup.active:
+            warmup.stop("stopped: a gripper button was pressed")
+            Dashboard._show_warmup(self)
+        scale = self.servo_scales[0]
+        scale.set(int(float(scale.cget(end))))
+        self._send_servo(0)
+
     def _set_default_servos(self):
         self._set_pose(SERVO_DEFAULT_ANGLES)
 
     def _set_closed_servos(self):
         self._set_pose(SERVO_CLOSED_ANGLES)
 
+    def _set_open_servos(self):
+        self._set_pose(SERVO_OPEN_ANGLES)
+
     def _set_pose(self, angles):
         """Move the sliders, and with them the servos, to these angles at the speeds the speed sliders show."""
+        warmup = getattr(self, "warmup", None)
+        if warmup is not None and warmup.active:
+            warmup.stop("stopped: a pose button was pressed")
+            Dashboard._show_warmup(self)
         for index, scale in enumerate(self.servo_scales):
             scale.set(angles[index])
             self._send_servo(index)

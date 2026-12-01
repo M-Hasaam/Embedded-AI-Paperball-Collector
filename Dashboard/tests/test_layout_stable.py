@@ -120,6 +120,70 @@ class LayoutStableTest(unittest.TestCase):
             last = buttons["Path map"]
             self.assertLessEqual(last.winfo_x() + last.winfo_width(), app.cam_badge.winfo_x(), f"overlap at {width} px")
 
+    def test_the_pose_buttons_and_the_warm_up_stand_in_a_row(self):
+        self.win.update()
+        row = self.app.idle_note.master
+        buttons = [w for w in row.winfo_children() if isinstance(w, tk.Button)]
+        self.assertEqual([w.cget("text") for w in buttons], ["All default", "All closed", "All open", "Warm-up"])
+        for w in buttons:
+            self.assertEqual(w.winfo_width(), w.winfo_reqwidth(), w.cget("text"))          # none is squeezed
+
+    def test_the_warm_up_controls_are_compact(self):
+        self.win.update()
+        row = self.app.idle_note.master
+        parts = [w for w in row.pack_slaves() if w is not self.app.idle_note]
+        start = parts.index(self.app.warmup_button)
+        width = parts[-1].winfo_x() + parts[-1].winfo_width() - self.app.warmup_button.winfo_x()
+        self.assertLessEqual(width, 215, [w.winfo_width() for w in parts[start:]])      # it was about 400 px
+
+    def gripper_buttons(self):
+        row = self.app.servo_scales[0].master.winfo_children()[0]           # the gripper's title row
+        return row, {w.cget("text"): w for w in row.winfo_children() if isinstance(w, tk.Button)}
+
+    def test_open_and_close_buttons_stand_by_the_gripper_title(self):
+        _, buttons = self.gripper_buttons()
+        self.assertEqual(sorted(buttons), ["Close", "Open"])
+
+    def test_open_goes_to_the_gripper_sliders_lowest_value_and_close_to_its_highest(self):
+        sent = []
+        self.app.send_servo_command = lambda index, angle, speed: sent.append((index, angle))
+        _, buttons = self.gripper_buttons()
+        for lo, hi in ((0, 180), (20, 150)):                                 # the range slider decides the ends
+            self.app.servo_scales[0].configure(from_=lo, to=hi)
+            sent.clear()
+            buttons["Open"].invoke()
+            self.assertEqual(int(self.app.servo_scales[0].get()), lo)
+            buttons["Close"].invoke()
+            self.assertEqual(int(self.app.servo_scales[0].get()), hi)
+            self.assertEqual(sent, [(0, lo), (0, hi)])
+
+    def test_they_stop_a_running_warm_up(self):
+        self.app.send_servo_command = lambda index, angle, speed: None
+        self.app.warmup.active = True
+        _, buttons = self.gripper_buttons()
+        buttons["Close"].invoke()
+        self.assertFalse(self.app.warmup.active)
+
+    def test_the_gripper_title_row_fits_and_costs_no_height(self):
+        for width in (1400, 1100):
+            self.win.geometry(f"{width}x900+3000+3000")
+            self.win.update()
+            row, buttons = self.gripper_buttons()
+            for w in row.winfo_children():
+                self.assertEqual(w.winfo_width(), w.winfo_reqwidth(), f"squeezed at {width} px: {w.cget('text')}")
+            elbow = self.app.servo_scales[1].master.winfo_children()[0]
+            self.assertEqual(row.winfo_height(), elbow.winfo_height(), width)       # the four sliders stay in line
+            self.assertLessEqual(self.win.winfo_reqheight(), 880)
+
+    def test_the_drop_down_boxes_can_be_read(self):
+        # a read-only box kept its pale colours: pale text on a pale box in the Collect window
+        style = dashboard.ttk.Style(self.win)
+        for state in (["readonly"], ["readonly", "focus"]):
+            self.assertEqual(str(style.lookup("TCombobox", "fieldbackground", state)), dashboard.CARD_HI, state)
+            self.assertEqual(str(style.lookup("TCombobox", "foreground", state)), dashboard.TEXT, state)
+        self.assertEqual(str(style.lookup("TCombobox", "selectbackground", ["readonly", "focus"])), dashboard.CARD_HI)
+        self.assertEqual(str(style.lookup("TCombobox", "selectforeground", ["readonly", "focus"])), dashboard.TEXT)
+
     def test_the_gripper_reading_does_not_make_the_window_taller(self):
         # a block of its own for the gripper sensor made the window 91 px taller (957 instead of 866) and cut off the Drive card
         self.win.update_idletasks()
