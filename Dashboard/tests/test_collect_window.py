@@ -49,13 +49,29 @@ def make_app():
     return app
 
 
+class HomingCar(FakeCar):
+    """The fake car, which also knows where it is and can be told to drive back to a place."""
+
+    def __init__(self):
+        super().__init__()
+        self.place = (5.0, 7.0, 30.0)
+
+    def position(self):
+        return self.place
+
+    def start_return(self, x, y, heading):
+        self.calls.append(("start_return", x, y, heading))
+        self.busy = True
+        return True
+
+
 class CollectWindowTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
         self.app = make_app()
-        self.car = FakeCar()
+        self.car = HomingCar()
         self.log_path = self.dir / "collect_log.txt"
         self.window = dashboard.CollectWindow(self.app, self.car, moves_dir=self.dir, log_path=self.log_path)
         self.addCleanup(self.window.close)
@@ -84,7 +100,126 @@ class CollectWindowTest(unittest.TestCase):
     def ready_to_collect(self):
         self.app.grab_spot = GrabSpot(0.5, 16.0)
         self.write_move()
+        self.write_move("release")
         self.window.select_move("pick")
+        self.window.release_var.set("release")
+
+    def run_until_picked(self):
+        """Collect with a ball right in the pick range, until the approach is over."""
+        self.assertTrue(self.window.collect(self.now))
+        self.car.place = (-20.0, 60.0, 75.0)                          # the car ends somewhere else
+        for _ in range(100):
+            self.now += 0.1
+            self.reading(16.0)
+            judging = self.window.approach._state in ("picking", "verifying")
+            self.feed(boxes=() if judging else (BOX,))
+            if not self.window.approach.active:
+                break
+        self.assertIs(self.window.approach.ok, True)
+
+    def run_for(self, seconds):
+        for _ in range(int(seconds * 10)):
+            self.now += 0.1
+            self.feed(boxes=())
+
+    def returns(self):
+        return [c for c in self.car.calls if c[0] == "start_return"]
+
+    # ---- the moves chosen from the start ----
+    def reopened(self, *moves):
+        """The window opened again with these move files already there."""
+        for name in moves:
+            self.write_move(name)
+        self.window.close()
+        self.window = dashboard.CollectWindow(self.app, self.car, moves_dir=self.dir, log_path=self.log_path)
+        self.addCleanup(self.window.close)
+        return self.window
+
+    def test_the_pick_up_and_release_moves_are_chosen_from_the_start(self):
+        window = self.reopened("gripper_warmup", "pick", "release")
+        self.assertEqual((window.move_var.get(), window.release_var.get()), ("pick", "release"))
+        self.assertEqual(window.move["name"], "pick")
+        self.assertIn("Detect paper balls", window.status_var.get())         # the first hint is still what it says
+
+    def test_the_moves_it_chooses_are_there_in_the_project(self):
+        moves = Path(__file__).resolve().parents[1] / "moves"
+        for name in (dashboard.PICK_MOVE, dashboard.RELEASE_MOVE):
+            self.assertTrue((moves / f"{name}.json").exists(), name)  # renaming a move must not leave Collect pointing nowhere
+
+    def test_without_those_files_nothing_is_chosen(self):
+        window = self.reopened("other")
+        self.assertEqual((window.move_var.get(), window.release_var.get(), window.move), ("", "", None))
+
+    def test_collect_works_straight_away(self):
+        window = self.reopened("pick", "release")
+        self.app.grab_spot = GrabSpot(0.5, 16.0)
+        self.assertTrue(window.collect(self.now))
+
+    def test_the_release_move_that_is_chosen_is_the_one_it_plays(self):
+        self.ready_to_collect()
+        self.write_move("drop", steps=[wait_step(0.3)])
+        self.window.release_var.set("drop")
+        self.run_until_picked()
+        self.run_for(0.2)
+        self.assertEqual(self.window.delivery.release_move["name"], "drop")
+
+    def test_ticked_with_no_release_move_chosen_it_says_so(self):
+        self.ready_to_collect()
+        self.window.release_var.set("")
+        self.assertFalse(self.window.collect(self.now))
+        self.assertIn("release move", self.window.status_var.get())
+        self.assertEqual(self.car.calls, [])
+
+    # ---- bringing the ball back ----
+    def test_bringing_the_ball_back_is_ticked_by_default(self):
+        self.assertTrue(self.window.bring_var.get())
+
+    def test_after_the_pick_it_drives_back_to_where_collect_was_pressed(self):
+        self.ready_to_collect()
+        self.run_until_picked()
+        self.run_for(0.2)
+        self.assertEqual(self.returns(), [("start_return", 5.0, 7.0, 30.0)])
+        self.assertTrue(self.window.active)
+        self.assertFalse(self.window.collect(self.now))               # still busy
+        self.car.busy = False                                         # arrived
+        self.run_for(4.0)
+        self.assertFalse(self.window.active)
+        self.assertIn("released", self.window.status_var.get())
+        text = self.log_path.read_text(encoding="utf-8")
+        for part in ("driving back", "releasing", "released"):
+            self.assertIn(part, text)
+
+    def test_unticked_it_stops_after_the_pick(self):
+        self.ready_to_collect()
+        (self.dir / "release.json").unlink()                          # not needed then
+        self.window.bring_var.set(False)
+        self.run_until_picked()
+        self.run_for(1.0)
+        self.assertEqual(self.returns(), [])
+        self.assertFalse(self.window.active)
+
+    def test_ticked_it_needs_a_release_move_that_plays(self):
+        self.ready_to_collect()
+        (self.dir / "release.json").unlink()
+        self.assertFalse(self.window.collect(self.now))
+        self.assertIn("release", self.window.status_var.get())
+        self.assertEqual(self.car.calls, [])
+
+    def test_stop_ends_the_way_back(self):
+        self.ready_to_collect()
+        self.run_until_picked()
+        self.run_for(0.2)
+        self.window.stop()
+        self.assertFalse(self.window.active)
+        self.assertIn(("stop",), self.car.calls)
+        self.assertIn("stopped by you", self.window.status_var.get())
+
+    def test_a_pick_that_fails_does_not_drive_back(self):
+        self.ready_to_collect()
+        self.assertTrue(self.window.collect(self.now))
+        self.window.stop()
+        self.run_for(1.0)
+        self.assertEqual(self.returns(), [])
 
     # ---- calibration ----
     def test_record_needs_a_steady_ball(self):
@@ -165,7 +300,9 @@ class CollectWindowTest(unittest.TestCase):
         self.window.select_move("bad")
         refused("a move with errors")
         self.write_move()
+        self.write_move("release")
         self.window.select_move("pick")
+        self.window.release_var.set("release")
         self.car.connected_flag = False
         refused("not connected")
         self.car.connected_flag = True
@@ -174,8 +311,15 @@ class CollectWindowTest(unittest.TestCase):
         self.assertFalse(self.window.collect(self.now))                            # already running
         self.assertEqual(self.car.calls, [])
 
+    def test_collect_tells_the_tracker_where_the_grab_line_is(self):
+        self.ready_to_collect()
+        self.app.grab_spot = GrabSpot(0.62, 16.0)
+        self.assertTrue(self.window.collect(self.now))
+        self.assertEqual(self.window.tracker.aim, 0.62)
+
     def test_collect_runs_to_the_move(self):
         self.ready_to_collect()
+        self.window.bring_var.set(False)                              # the pick alone (bringing back has its own tests)
         self.assertTrue(self.window.collect(self.now))
         self.assertTrue(self.app.detector.enabled)
         self.assertTrue(self.app.detect_var.get())
@@ -238,6 +382,15 @@ class CollectWindowTest(unittest.TestCase):
         self.assertEqual(self.window.world.telemetry().gripper, "out of range")
         self.app.tof_mm = 38
         self.assertEqual(self.window.world.telemetry().gripper, "38 mm")
+
+    def test_what_the_gripper_holds_is_told_from_a_fresh_reading(self):
+        world, since = self.window.world, self.now
+        self.assertIsNone(world.gripper_holds(since))                 # no reading at all
+        for mm, holds in ((43, True), (80, True), (81, False), (914, False), (None, False)):       # None = out of range
+            self.app.tof_mm, self.app.tof_stamp = mm, since + 0.1
+            self.assertIs(world.gripper_holds(since), holds, mm)
+        self.app.tof_mm, self.app.tof_stamp = 43, since - 0.1         # a reading from before: says nothing about now
+        self.assertIsNone(world.gripper_holds(since))
 
     def test_move_steps_are_logged_with_the_front_and_gripper_readings(self):
         self.car.sensors = "front 16.0 cm, gripper 38 mm"

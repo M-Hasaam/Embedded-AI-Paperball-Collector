@@ -22,6 +22,59 @@ def result(frame_id, boxes, stamp=None):
 BOX = (300, 300, 340, 340)                 # centre x 320 = 0.5 of 640, bottom edge 340
 
 
+def ball_at(across, bottom, width=60):
+    """A box whose middle is `across` (0..1) of the picture and whose bottom edge is `bottom` (0..1) of it down."""
+    x, y = across * 640, bottom * 480
+    return (x - width / 2, y - 50, x + width / 2, y)
+
+
+class TwoBallsTest(unittest.TestCase):
+    """Two balls about equally far: the car must stay with one. Seen on the car (recording 2026-12-01 03:34): the bottom edges
+    differed by under 1 % of the picture, whichever ball was off to the side looked the lower one, and the car turned from one to
+    the other 25 times until it gave up."""
+
+    def seen(self, tracker, balls, first=1):
+        for i in range(first, first + 3):
+            tracker.update(result(i, balls))
+        return tracker.ball()
+
+    def test_of_balls_about_equally_far_it_takes_the_one_nearest_the_grab_line(self):
+        # as recorded: facing the middle ball, the one at the side was 0.4 % lower
+        ball = self.seen(BallTracker(), [ball_at(0.45, 0.371), ball_at(0.80, 0.375)])
+        self.assertAlmostEqual(ball.x_ratio, 0.45)
+
+    def test_it_stays_with_the_ball_it_turned_to(self):
+        tracker = BallTracker()
+        one = self.seen(tracker, [ball_at(0.18, 0.381), ball_at(0.54, 0.373), ball_at(0.81, 0.354)])    # before the turn
+        self.assertAlmostEqual(one.x_ratio, 0.54)
+        two = self.seen(tracker, [ball_at(0.45, 0.371), ball_at(0.80, 0.375)], first=10)               # after a turn to it
+        self.assertAlmostEqual(two.x_ratio, 0.45)
+
+    def test_close_up_a_ball_at_the_side_that_looks_lower_is_still_no_nearer(self):
+        # two balls about 21 cm away: the one at the side is less far *ahead*, so its bottom edge is 4.6 % lower
+        ball = self.seen(BallTracker(), [ball_at(0.57, 0.594), ball_at(0.92, 0.640)])
+        self.assertAlmostEqual(ball.x_ratio, 0.57)
+
+    def test_far_off_a_ball_a_third_farther_does_not_count_as_equally_near(self):
+        # bottom edges only 3 % apart, but near the horizon that is a quarter of the distance
+        ball = self.seen(BallTracker(), [ball_at(0.48, 0.340), ball_at(0.75, 0.370)])
+        self.assertAlmostEqual(ball.x_ratio, 0.75)
+
+    def test_a_clearly_nearer_ball_wins_wherever_it_is(self):
+        ball = self.seen(BallTracker(), [ball_at(0.47, 0.37), ball_at(0.90, 0.45)])
+        self.assertAlmostEqual(ball.x_ratio, 0.90)
+
+    def test_the_grab_line_it_was_given_decides(self):
+        tracker = BallTracker()
+        tracker.aim = 0.80
+        self.assertAlmostEqual(self.seen(tracker, [ball_at(0.45, 0.375), ball_at(0.78, 0.371)]).x_ratio, 0.78)
+        tracker.reset()
+        self.assertEqual(tracker.aim, 0.80)                                    # a reset forgets the balls, not where it aims
+
+    def test_it_still_says_how_many_balls_there_were(self):
+        self.assertEqual(self.seen(BallTracker(), [ball_at(0.45, 0.371), ball_at(0.80, 0.375)]).in_view, 2)
+
+
 class TrackerTest(unittest.TestCase):
     def test_steady_after_three_frames(self):
         tracker = BallTracker()
@@ -204,6 +257,10 @@ class FakeWorld:
     def telemetry(self):
         return getattr(self, "sensors", Telemetry())
 
+    def gripper_holds(self, since):
+        self.gripper_asked = since
+        return getattr(self, "holds", None)                          # True, False, or None = no reading since then
+
 
 class FakePlayer:
     def __init__(self):
@@ -365,6 +422,65 @@ class ApproachTest(unittest.TestCase):
         self.assertIs(self.approach.ok, False)
         self.assertIn("5", self.approach.status)
         self.assertEqual(len(self.player.started), 5)
+
+    def picked_up(self, holds, ball_on_floor):
+        """The pick-up move has just ended; the gripper sensor says `holds`."""
+        self.go(16.2)
+        self.player.finish(True)
+        self.world.holds = holds
+        if not ball_on_floor:
+            self.world.ball_value = None
+
+    def test_a_ball_in_the_gripper_is_a_pick_whatever_else_is_on_the_floor(self):
+        self.picked_up(holds=True, ball_on_floor=True)                # another ball is in view
+        self.advance(2.0)
+        self.assertIs(self.approach.ok, True)
+        self.assertIn("picked", self.approach.status)
+        self.assertEqual(self.drives(), [])                           # it does not back up and try again
+        self.assertEqual(self.player.started, [MOVE])
+
+    def test_an_empty_gripper_is_a_miss_even_with_no_ball_in_view(self):
+        self.picked_up(holds=False, ball_on_floor=False)
+        self.advance(1.2)
+        self.assertTrue(self.approach.active)
+        self.assertEqual(self.drives(), [("start_drive", -10.0, 50, 3)])
+        self.assertIn("2", self.approach.status)                      # attempt 2
+
+    def test_gives_up_after_five_empty_picks(self):
+        self.go(16.2)
+        self.world.holds = False
+        for _ in range(10):
+            if not self.approach.active:
+                break
+            self.player.finish(True)
+            self.advance(2.0)
+            self.car.finish_motion()
+            self.advance(2.0)
+        self.assertIs(self.approach.ok, False)
+        self.assertIn("5", self.approach.status)
+        self.assertEqual(len(self.player.started), 5)
+
+    def test_the_gripper_is_read_only_after_the_arm_has_stopped(self):
+        self.picked_up(holds=True, ball_on_floor=False)
+        ended = self.now
+        self.advance(0.5)
+        self.assertTrue(self.approach.active)                         # not at once
+        self.advance(0.8)
+        self.assertIs(self.approach.ok, True)
+        self.assertGreaterEqual(self.world.gripper_asked, ended + 0.3 - 1e-9)       # only a reading taken after the move counts
+
+    def test_the_gripper_decides_without_waiting_for_the_camera(self):
+        self.picked_up(holds=True, ball_on_floor=False)
+        self.world.frame = -10.0                                      # the camera has stopped
+        for _ in range(12):
+            self.now += 0.1
+            self.approach.tick(self.now)
+        self.assertIs(self.approach.ok, True)
+
+    def test_the_log_says_what_the_gripper_showed(self):
+        self.picked_up(holds=True, ball_on_floor=True)
+        self.advance(2.0)
+        self.assertTrue(any("the gripper holds a ball" in line for line in self.approach.log))
 
     def test_waits_before_judging_the_pick(self):
         self.go(16.2)

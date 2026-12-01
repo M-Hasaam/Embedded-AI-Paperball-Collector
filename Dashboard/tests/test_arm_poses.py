@@ -25,6 +25,19 @@ class ArmPoseButtonsTest(unittest.TestCase):
         self.assertEqual(app.set_to, {0: 180, 1: 135, 2: 40, 3: 90})          # gripper (empty jaws touch at 180), elbow, shoulder, servo 4
         self.assertEqual(self.sent, [0, 1, 2, 3])
 
+    def test_all_open_moves_every_servo_to_the_open_pose(self):
+        app = self.app()
+        dashboard.Dashboard._set_open_servos(app)
+        self.assertEqual(app.set_to, {0: 0, 1: 100, 2: 150, 3: 90})           # jaws open, arm reached down to the floor
+        self.assertEqual(self.sent, [0, 1, 2, 3])
+
+    def test_the_open_pose_is_one_the_car_allows(self):
+        angles = dashboard.SERVO_OPEN_ANGLES
+        for i, angle in enumerate(angles):
+            self.assertTrue(dashboard.SERVO_RANGE_DEFAULT[i][0] <= angle <= dashboard.SERVO_RANGE_DEFAULT[i][1], i)
+        low, high = elbow_window(angles[2])
+        self.assertTrue(low <= angles[1] <= high)                             # the car would otherwise move the elbow elsewhere
+
     def test_all_default_still_does_what_it_did(self):
         app = self.app()
         dashboard.Dashboard._set_default_servos(app)

@@ -33,6 +33,9 @@ from bleak import BleakClient, BleakScanner
 from PIL import Image, ImageTk
 
 from helpers.ball_detector import DetectorWorker, draw_detections, summarize
+from helpers.ball_delivery import Delivery
+from helpers.gripper_warmup import GripperWarmup
+from helpers.front_distance import GRIPPER_AHEAD_CM, front_distance
 from helpers.ball_approach import Approach, BallTracker, Reading, Telemetry
 from helpers.ball_distance import (CALIB_FILE, CalibrationError, DistanceModel, draw_guides, draw_spot_marker, load_model,
                                    save_model)
@@ -87,6 +90,8 @@ async def subscribe_all(client, pairs):
         except Exception as e:
             failed[uuid] = str(e) or type(e).__name__
     return failed
+PICK_MOVE = "pick"                # Collect's moves as chosen when its window opens (Dashboard/moves): the pick-up move ...
+RELEASE_MOVE = "release"          # ... and the one it plays to put the ball down after bringing it back
 TOF_STALE_S = 1.5                 # no gripper reading for this long = show "no new readings" (the car sends about ten a second)
 TOF_NEAR_MM = 80                 # this close or closer = something is in the jaws (picked), as fits the gripper with the 2.5:1 gears. The VL53L0X reads about 30-50 mm for anything closer than its 30 mm blind zone (a 1 cm object read 40)
 # The S3's ADC reads a few percent high, so the displayed servo-supply voltage is multiplied by these (arm, gripper).
@@ -100,6 +105,9 @@ SERVO_RANGE_DEFAULT = [(0, 180), (80, 180), (40, 170), (0, 180)]   # each servo 
 SERVO_RANGE_GAP = 5                       # the two ends of the range slider stay at least this far apart
 SERVO_DEFAULT_ANGLES = [90, 120, 90, 90]   # keep in sync with SERVO_DEFAULTS in AI_Car.ino (elbow at 90 hits the ultrasonic sensor)
 SERVO_CLOSED_ANGLES = [180, 135, 40, 90]    # the "All closed" button: gripper shut, shoulder at 40, elbow as low as it may there
+SERVO_OPEN_ANGLES = [0, 100, 150, 90]       # the "All open" button: gripper open, the arm reached down to pick something up
+WARMUP_MAX_WAIT_S = 60            # the gripper warm-up: the longest pause between two moves ...
+WARMUP_MAX_TIMES = 100            # ... and the most rounds (0 = until it is stopped)
 SERVO_SPEED = 60                  # default deg/s
 SERVO_MEMORY_FILE = data_file("servo_last_angles.json")   # where each servo was left (so a restart starts from there)
 CAR_SPEED_DEFAULT = 100           # wheel speed in percent for driving straight (forward / backward)
@@ -1606,6 +1614,15 @@ class DashboardCar:
         self._driving = False
         return self._as_runner(self.app.turn_by, deg)
 
+    def position(self):
+        """(x, y, heading) on the path map: where the car is, by the gyro and the wheel encoders."""
+        t = self.app.tracker
+        return t.x, t.y, t.heading
+
+    def start_return(self, x, y, heading):
+        self._driving = False                     # the way back is the path runner's motion, like a turn
+        return self.app.return_to(x, y, heading)
+
     def motion_active(self):
         return self.app.drive_busy() if self._driving else self.app.runner.active
 
@@ -1630,6 +1647,28 @@ class DashboardCar:
 
     def failure(self):
         return self.app.drive_fail_reason if self._driving else self.app.runner.status
+
+
+class DashboardGripper:
+    """The gripper warm-up's view of the dashboard: the gripper's sliders, and moves sent the way the sliders send them."""
+
+    def __init__(self, app):
+        self.app = app
+        self.sent_angle = None       # where the warm-up last sent the jaws: any other angle means someone else moved them
+
+    def angle(self):
+        return int(self.app.servo_scales[0].get())
+
+    def speed(self):
+        return int(self.app.speed_scales[0].get())
+
+    def move(self, angle):
+        scale = self.app.servo_scales[0]
+        self.sent_angle = int(min(max(angle, float(scale.cget("from"))), float(scale.cget("to"))))     # within the range slider
+        self.app.send_servo_command(0, self.sent_angle, self.speed())
+
+    def connected(self):
+        return self.app.connected.is_set()
 
 
 class PulseWindow:
@@ -2278,6 +2317,14 @@ class DashboardWorld:
         left, right = app.wheel_cm or (None, None)
         return Telemetry(app.tracker.heading, left, right, gripper_text(app))
 
+    def gripper_holds(self, since):
+        """True when a reading of the gripper sensor taken since then shows a ball in the jaws, False when it shows none, None when
+        there is no such reading (no sensor, or it has gone quiet)."""
+        app = self.app
+        if app.tof_stamp is None or app.tof_stamp < since:
+            return None
+        return app.tof_mm is not None and app.tof_mm <= TOF_NEAR_MM
+
 
 class CollectWindow:
     """Teach the camera its distances and the grab spot, then Collect: the car turns to the paper ball, hops toward it, and plays a
@@ -2294,18 +2341,21 @@ class CollectWindow:
         self.tracker = BallTracker()
         self.world = DashboardWorld(app, self.tracker)
         self.approach = None
+        self.delivery = None          # after a pick: bringing the ball back and releasing it
+        self._home = self._release = None            # where Collect was pressed, and the release move, when it is to bring back
         self.samples = []             # (distance cm, bottom row) pairs for the camera calibration
         self.move = None              # the selected pick-up move, validated
         win = self.win = tk.Toplevel(app.root)
         win.title("Collect - drive to a paper ball and pick it up")
         win.configure(bg=BG)
-        win.geometry("720x680+160+20")
+        win.geometry("720x710+160+20")
         win.minsize(560, 520)
         win.protocol("WM_DELETE_WINDOW", self.close)
         self.status_var = tk.StringVar(master=win, value="Tick 'Detect paper balls' and put a ball in front of the camera.")
         self.distance_var = tk.StringVar(master=win, value="")
         self.spot_var = tk.StringVar(master=win, value=self._spot_text())
         self.move_var = tk.StringVar(master=win)
+        self.release_var = tk.StringVar(master=win)
 
         def label(text, **kw):
             return tk.Label(win, text=text, bg=BG, fg=kw.pop("fg", MUTED), font=(FONT, kw.pop("size", 9)), justify="left",
@@ -2338,12 +2388,32 @@ class CollectWindow:
         self.combo.bind("<<ComboboxSelected>>", lambda e: self.select_move(self.move_var.get()))
         app._button(run, "Collect", self._collect_dialog).pack(side="left", padx=8)
         app._button(run, "STOP", self.stop, danger=True).pack(side="left")
+        back = tk.Frame(win, bg=BG)
+        back.pack(fill="x", padx=12, pady=(4, 0))
+        self.bring_var = tk.BooleanVar(master=win, value=True)
+        tk.Checkbutton(
+            back, text="Bring the ball back to the start and release it with", variable=self.bring_var,
+            bg=BG, fg=TEXT, selectcolor=CARD_HI, activebackground=BG, activeforeground=TEXT, highlightthickness=0, bd=0,
+            takefocus=0, anchor="w", font=(FONT, 9), cursor="hand2",
+        ).pack(side="left")
+        self.release_combo = ttk.Combobox(back, textvariable=self.release_var, values=self.move_names(), width=18, state="readonly",
+                                          postcommand=lambda: self.release_combo.configure(values=self.move_names()))
+        self.release_combo.pack(side="left", padx=8)
         tk.Label(win, textvariable=self.status_var, bg=BG, fg=TEXT, font=(FONT, 10, "bold"), wraplength=600, justify="left",
                  anchor="w").pack(fill="x", padx=12, pady=(10, 4))
         self.log_box = tk.Listbox(win, bg=CARD, fg=TEXT, highlightthickness=1, highlightbackground=LINE, relief="flat",
                                   font=(FONT, 9), height=12, activestyle="none", exportselection=False)
         self.log_box.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        self._choose_the_usual_moves()
         win.after(50, self._loop)
+
+    def _choose_the_usual_moves(self):
+        """The usual pick-up and release moves are chosen already, where their files exist."""
+        names, hint = self.move_names(), self.status_var.get()
+        if PICK_MOVE in names and self.select_move(PICK_MOVE):
+            self._status(hint)                              # the first hint says what to do; "Move: ..." would hide it
+        if RELEASE_MOVE in names:
+            self.release_var.set(RELEASE_MOVE)
 
     # ---- helpers ------------------------------------------------------
     def _status(self, text):
@@ -2366,6 +2436,17 @@ class CollectWindow:
         if not approach.active and not self._end_logged:
             self._end_logged = True
             self._log(approach.status)
+        delivery = self.delivery
+        if delivery is None:
+            return
+        for line in delivery.log[self._back_logged:]:
+            self._log(line)
+        self._back_logged = len(delivery.log)
+        for line in self._back_tail.new(delivery.player.log):
+            self._log(f"  move: {line}")
+        if not delivery.active and not self._back_end_logged:
+            self._back_end_logged = True
+            self._log(delivery.status)
 
     def _spot_text(self):
         spot = self.app.grab_spot
@@ -2442,25 +2523,36 @@ class CollectWindow:
     def move_names(self):
         return sorted(p.stem for p in self.moves_dir.glob("*.json")) if self.moves_dir.exists() else []
 
-    def select_move(self, name):
+    def _read_move(self, name):
+        """The move in the file, ready to play; None (and why in the status) when it cannot be."""
         try:
             move = load_move(self.moves_dir / f"{name}.json")
         except MoveFileError as e:
-            self.move = None
             self._status(str(e))
-            return False
+            return None
         problems = validate_move(move, list(zip(SERVO_MIN_ANGLES, SERVO_MAX_ANGLES)))
         if problems:
-            self.move = None
             self._status(f"{name} will not play: {problems[0]}")
+            return None
+        return move
+
+    def select_move(self, name):
+        move = self._read_move(name)
+        if move is None:
+            self.move = None
             return False
         self.move = move
         self.move_var.set(name)
         self._status(f"Move: {name}")
         return True
 
+    @property
+    def active(self):
+        """The car is being driven by Collect: on the way to a ball, picking it up, or bringing it back."""
+        return any(part is not None and part.active for part in (self.approach, self.delivery))
+
     def collect(self, now=None):
-        if self.approach is not None and self.approach.active:
+        if self.active:
             self._status("Already collecting")
             return False
         if self.app.grab_spot is None:
@@ -2474,24 +2566,43 @@ class CollectWindow:
             return False
         if not self.select_move(self.move_var.get()):    # read the file again: it may have been edited and saved since it was chosen
             return False
+        release = home = None
+        if self.bring_var.get():
+            if not self.release_var.get():
+                self._status("Choose a release move first (or untick bringing the ball back).")
+                return False
+            release = self._read_move(self.release_var.get())      # found out now, not with a ball in the jaws
+            if release is None:
+                return False
+            home = self.car.position()
         self.app.detect_var.set(True)                    # the camera needs the model running
         self.app.detector.error = ""
         self.app.detector.enabled = True
         self.tracker.reset()
+        self.tracker.aim = self.app.grab_spot.x_ratio     # of balls equally near, the one in line for the grab
         self.approach = Approach(self.world, self.car, MovePlayer(self.car, SERVO_NAMES), self.move, self.app.grab_spot)
         if not self.approach.start(time.monotonic() if now is None else now):
             self._status("Could not start.")
             return False
         self._logged, self._end_logged, self._move_tail = 0, False, LogTail()
+        self.delivery, self._home, self._release = None, home, release
         self._log(f"Collect started: move '{self.move_var.get()}' ({len(self.move['steps'])} steps, smooth={self.move.get('smooth')}), "
                   f"grab spot {self.app.grab_spot.x_ratio:.3f} across / sensor {self.app.grab_spot.ultrasonic_cm:.1f} cm")
         self._status(self.approach.status)
         return True
 
+    def _abort(self, reason):
+        """Stop whichever part is driving; returns it (None when nothing was)."""
+        for part in (self.approach, self.delivery):
+            if part is not None and part.active:
+                part.abort(reason)
+                return part
+        return None
+
     def stop(self):
-        if self.approach is not None and self.approach.active:
-            self.approach.abort("stopped by you")
-            self._status(self.approach.status)
+        part = self._abort("stopped by you")
+        if part is not None:
+            self._status(part.status)
             self._log_progress()
         else:
             self.car.stop()
@@ -2501,12 +2612,21 @@ class CollectWindow:
         self._feed()
         if self.approach is None:
             return
-        was_active = self.approach.active
+        was_active = self.active
+        picking = self.approach.active
         self.approach.tick(now)
-        if was_active or self.approach.active:
-            self._status(self.approach.status)
+        if picking and not self.approach.active and self.approach.ok and self._home is not None:
+            self._log_progress()                          # the pick's last lines come before the way back's
+            self.delivery = Delivery(self.world, self.car, MovePlayer(self.car, SERVO_NAMES), self._release, self._home)
+            self._back_logged, self._back_end_logged, self._back_tail = 0, False, LogTail()
+            self.delivery.start(now)
+        elif self.delivery is not None:
+            self.delivery.tick(now)
+        if was_active or self.active:
+            part = self.approach if self.delivery is None else self.delivery
+            self._status(part.status)
             self.log_box.delete(0, "end")
-            for line in self.approach.log[-12:]:
+            for line in (self.approach.log + (self.delivery.log if self.delivery is not None else []))[-12:]:
                 for part in textwrap.wrap(line, 100, subsequent_indent=" " * 13):    # the box does not wrap by itself
                     self.log_box.insert("end", part)
             self.log_box.see("end")
@@ -2521,8 +2641,7 @@ class CollectWindow:
     def close(self):
         if self.win is None:
             return
-        if self.approach is not None and self.approach.active:
-            self.approach.abort("window closed")
+        if self._abort("window closed") is not None:
             self._log_progress()
         self.app.collect_window = None
         win, self.win = self.win, None
@@ -2541,7 +2660,9 @@ class CollectWindow:
         self.record_sample(cm)
 
     def _collect_dialog(self):
-        if messagebox.askokcancel("Collect", "The car will drive by itself and the arm will move. Is the area clear?", parent=self.win):
+        back = " It then drives back here and releases the ball." if self.bring_var.get() else ""
+        if messagebox.askokcancel("Collect", f"The car will drive by itself and the arm will move.{back} Is the area clear?",
+                                  parent=self.win):
             self.collect()
 
 
@@ -2624,6 +2745,8 @@ class Dashboard:
         self.cam_text = tk.StringVar(value="Starting...")
         self.dist_var = tk.StringVar(value="--")
         self.dist_note = tk.StringVar(value="waiting for sensor")
+        self.dist_from = tk.StringVar(value="")       # which sensor the big number comes from
+        self.us_var = tk.StringVar(value="")          # the ultrasonic's own reading, small in the Distance card's title row
         self.tof_var = tk.StringVar(value=TOF_WAITING)          # the whole text of the gripper line in the Distance card's title row
         self.tof_mm = None             # latest gripper sensor reading in mm, None = nothing in range or no sensor
         self.wheel_cm = None           # latest (left, right) distance counted by the wheel encoders, in cm
@@ -2681,7 +2804,7 @@ class Dashboard:
         self.hand_stop = ""            # why driving forward by hand was just slowed, stopped or refused
         self.hand_slowed = False       # hand driving is limited to HAND_SLOW_PCT because of an obstacle
         self.guard_bypassed = False    # the drive pad's button: hand driving ignores the front sensor (never saved)
-        self.runner = PathRunner(self.tracker, self._runner_send, lambda: self.dist_cm, RunnerCar(self),
+        self.runner = PathRunner(self.tracker, self._runner_send, lambda: self.front(time.monotonic()).cm, RunnerCar(self),
                                  lambda: self.path_settings, self._runner_finished,
                                  self.pose)
         self.runner_ok = True          # how the last drive/turn run ended (the Moves player reads this)
@@ -2823,14 +2946,18 @@ class Dashboard:
         top.rowconfigure(0, weight=1)
 
         # distance
-        dist_card, d = self._card(top, "Distance (ultrasonic)")
+        dist_card, d = self._card(top, "Distance")
         dist_card.grid(row=0, column=0, sticky="nsew", padx=(0, 5))
         row = tk.Frame(d, bg=CARD)
         row.pack(fill="x")
         self.dist_label = tk.Label(row, textvariable=self.dist_var, bg=CARD, fg=TEXT, font=(FONT, 30, "bold"))
         self.dist_label.pack(side="left")
         tk.Label(row, text=" cm", bg=CARD, fg=MUTED, font=(FONT, 14)).pack(side="left", pady=(14, 0))
-        tk.Label(row, textvariable=self.dist_note, bg=CARD, fg=MUTED, font=(FONT, 10)).pack(side="right")
+        side = tk.Frame(row, bg=CARD)                # beside the big number, so the card gets no taller
+        side.pack(side="right")
+        tk.Label(side, textvariable=self.dist_note, bg=CARD, fg=MUTED, font=(FONT, 9, "bold")).pack(anchor="e")
+        self.dist_detail = tk.Label(side, textvariable=self.dist_from, bg=CARD, fg=MUTED, font=(FONT, 8), justify="right")
+        self.dist_detail.pack(anchor="e")
         self.dist_bar = tk.Canvas(d, height=10, bg=CARD_HI, highlightthickness=0)
         self.dist_bar.pack(fill="x", pady=(6, 0))
 
@@ -2842,6 +2969,11 @@ class Dashboard:
         self.tof_label.place(relx=1.0, x=-14, y=11, anchor="ne")
         self.tof_title = dist_card.winfo_children()[0]
         self._tof_font = tkfont.Font(font=self.tof_label.cget("font"))
+        # the ultrasonic's own reading, the same way, left of the gripper's (the big number may come from either sensor)
+        self.us_shown = tk.StringVar(value="")
+        self.us_label = tk.Label(dist_card, textvariable=self.us_shown, bg=CARD, fg=TEXT, font=(FONT, 9, "bold"))
+        self.us_label.place(relx=1.0, x=-14, y=11, anchor="ne")        # _fit_tof moves it left of the gripper text
+        self.us_var.trace_add("write", lambda *_: self._fit_tof())
         self.tof_var.trace_add("write", lambda *_: self._fit_tof())
         dist_card.bind("<Configure>", lambda e: self._fit_tof())
         self._fit_tof()
@@ -2962,6 +3094,11 @@ class Dashboard:
             val = tk.StringVar(value=f"{SERVO_DEFAULT_ANGLES[i]}°")
             self.servo_values.append(val)
             tk.Label(top, textvariable=val, bg=CARD, fg=ACCENT, font=(FONT, 10, "bold")).pack(side="right")
+            if i == 0:                                   # the gripper: shortcuts to the two ends of its slider
+                for label, command in (("Open", lambda: self._gripper_to_end("from")), ("Close", lambda: self._gripper_to_end("to"))):
+                    button = self._button(top, label, command)
+                    button.configure(font=(FONT, 8), padx=6, pady=0)          # no taller than the title: the sliders stay in line
+                    button.pack(side="left", padx=(8 if label == "Open" else 4, 0))
             scale = self._scale(col, SERVO_RANGE_DEFAULT[i][0], SERVO_RANGE_DEFAULT[i][1], SERVO_DEFAULT_ANGLES[i], lambda v, idx=i: self._slider_changed(idx, v))
             scale.pack(fill="x")
             scale.bind("<ButtonPress-1>", lambda e, idx=i: self.dragging.add(idx))
@@ -2989,6 +3126,8 @@ class Dashboard:
         presets.grid(row=1, column=0, columnspan=len(SERVO_NAMES), sticky="w", pady=(6, 0))
         self._button(presets, "All default", self._set_default_servos).pack(side="left")
         self._button(presets, "All closed", self._set_closed_servos).pack(side="left", padx=(8, 0))
+        self._button(presets, "All open", self._set_open_servos).pack(side="left", padx=(8, 0))
+        self._build_warmup(presets)
         self.idle_note = tk.Label(presets, text="Servos stay idle after power-up until you first move a slider or press All default.",
                                   bg=CARD, fg=MUTED, font=(FONT, 9))
         self.idle_note.pack(side="left", padx=14)
@@ -3041,6 +3180,9 @@ class Dashboard:
         except tk.TclError:
             pass
         style.configure("TCombobox", fieldbackground=CARD_HI, background=CARD_HI, foreground=TEXT, arrowcolor=TEXT)
+        # a read-only box keeps its own pale colours unless the style says otherwise: its text could not be read
+        style.map("TCombobox", fieldbackground=[("readonly", CARD_HI)], foreground=[("readonly", TEXT)],
+                  selectbackground=[("readonly", CARD_HI)], selectforeground=[("readonly", TEXT)])
 
     def _button(self, parent, text, command, big=False, danger=False):
         bg = BAD if danger else CARD_HI
@@ -3077,6 +3219,7 @@ class Dashboard:
         self._refresh_badges()
         self._path_tick()
         self._tof_tick(time.monotonic())
+        self._warmup_tick(time.monotonic())
         self._mpu_tick(time.monotonic())
         self._record_tick()
         if not self.closing:
@@ -3309,14 +3452,39 @@ class Dashboard:
         self._post(lambda: self._show_distance(cm))
 
     def _show_distance(self, cm):
+        """A new reading of the ultrasonic sensor."""
+        self.dist_cm = None if cm < 0 else cm
+        self.dist_stamp = time.monotonic()
+        Dashboard._show_front(self)
+
+    def front(self, now):
+        """How far away the thing in front is, and which sensor says so (see helpers/front_distance.py). The card shows it, and
+        hand driving and path driving stop for it. Collect aims by the ultrasonic alone."""
+        scales = getattr(self, "servo_scales", None)
+        shoulder = int(scales[2].get()) if scales else 0
+        stamp = getattr(self, "tof_stamp", None)
+        fresh = stamp is not None and now - stamp <= TOF_STALE_S
+        return front_distance(shoulder, self.dist_cm, getattr(self, "tof_mm", None), fresh, TOF_NEAR_MM)
+
+    def _show_front(self):
+        """The Distance card: the distance that counts as the big number, and both sensors' readings beside it."""
+        if self.dist_stamp is None and getattr(self, "tof_stamp", None) is None:
+            return                                          # no word from either sensor yet
+        now = time.monotonic()
+        front = Dashboard.front(self, now)
         bar = self.dist_bar
         bar.delete("all")
         w = max(bar.winfo_width(), 1)
-        self.dist_cm = None if cm < 0 else cm
-        self.dist_stamp = time.monotonic()
-        if cm < 0:
+        detail = getattr(self, "dist_from", None)
+        if detail is not None:
+            detail.set(Dashboard._front_words(self, front))
+        small = getattr(self, "us_var", None)
+        if small is not None and self.dist_stamp is not None:
+            small.set("Ultrasonic --" if self.dist_cm is None else f"Ultrasonic {self.dist_cm:.0f} cm")
+        cm = front.cm
+        if cm is None:
             self.dist_var.set("--")
-            self.dist_note.set("nothing in range")
+            self.dist_note.set("holding" if front.holding else "nothing ahead" if front.source == "gripper" else "nothing in range")
             self.dist_label.configure(fg=MUTED)
             return
         color = BAD if cm < DIST_STOP_CM else WARN if cm < DIST_WARN_CM else GOOD
@@ -3325,6 +3493,17 @@ class Dashboard:
         self.dist_label.configure(fg=color)
         fill = w * (1 - min(cm, 150) / 150)  # fuller bar = closer
         bar.create_rectangle(0, 0, max(fill, 3), 10, fill=color, outline="")
+
+    def _front_words(self, front):
+        """Where the big number comes from; both sensors' own readings are in the card's title row."""
+        if front.source != "gripper":
+            return "\u2713 ultrasonic"
+        mm = self.tof_mm
+        if front.holding:
+            return f"in jaws {mm / 10:.1f} cm"
+        if front.cm is None:
+            return "gripper sees nothing"
+        return f"\u2713 gripper {mm / 10:.1f}+{GRIPPER_AHEAD_CM:g}"
 
     def _on_tof(self, _sender, data):
         text = bytes(data).decode("ascii", errors="ignore").strip()
@@ -3338,23 +3517,31 @@ class Dashboard:
         self._post(lambda: self._show_tof(mm))
 
     def _fit_tof(self):
-        """Show the gripper text in the room left of the card title: the full text, else without '· in jaws', else just the number."""
+        """Show the ultrasonic and gripper readings in the room left of the card title: in full, else shorter, else the numbers."""
         full = self.tof_var.get()
         short = full.split(" · ")[0]
         tiny = short.replace("Gripper:", "").replace("Gripper", "").strip()
         title = self.tof_title
         room = title.master.winfo_width() - 14 - (title.winfo_x() + title.winfo_reqwidth()) - 10
-        text = tiny
-        for candidate in (full, short, tiny):
-            if self._tof_font.measure(candidate) <= room:
-                text = candidate
-                break
+        ultra = self.us_var.get()
+        small = ultra.replace("Ultrasonic", "US")
+        number = ultra.replace("Ultrasonic", "").strip()
+        gap = 10 if ultra else 0
+        measure = self._tof_font.measure
+        pairs = ((ultra, full), (ultra, short), (small, short), (small, tiny), (number, tiny))
+        left, text = next(((u, g) for u, g in pairs if measure(u) + gap + measure(g) + 8 <= room), pairs[-1])
         if self.tof_shown.get() != text:
             self.tof_shown.set(text)
+        if self.us_shown.get() != left:
+            self.us_shown.set(left)
+        self.us_label.place_configure(x=-14 - (measure(text) + 4) - gap)          # (a label is its text and 4 px)
 
     def _show_tof(self, mm):
         self.tof_mm = None if mm < 0 else mm
         self.tof_stamp = time.monotonic()
+        refresh = getattr(self, "_show_front", None)
+        if refresh is not None:
+            refresh()
         if mm < 0:
             self.tof_var.set("Gripper: out of range")
             self.tof_label.configure(fg=MUTED)
@@ -3380,7 +3567,7 @@ class Dashboard:
         self.tof_label.configure(fg=WARN)
 
     def _show_tof_missing(self):
-        self.tof_mm = None
+        self.tof_mm = self.tof_stamp = None
         self.tof_var.set("Gripper: not found")
         self.tof_label.configure(fg=MUTED)
 
@@ -3570,6 +3757,8 @@ class Dashboard:
     def _reset_readouts(self):
         self.dist_var.set("--")
         self.dist_note.set("waiting for sensor")
+        self.dist_from.set("")
+        self.us_var.set("")
         self.dist_label.configure(fg=MUTED)
         self.dist_bar.delete("all")
         self.tof_var.set(TOF_WAITING)
@@ -3713,13 +3902,17 @@ class Dashboard:
         return int(self.car_speed.get())
 
     def _distance_ahead(self, now):
-        """The front sensor's reading if hand driving is guarded and the reading is fresh, else None."""
+        """The distance ahead if hand driving is guarded and the reading it comes from is fresh, else None."""
         s = getattr(self, "path_settings", None)
         if getattr(self, "guard_bypassed", False):
             return None
-        if s is None or s.manual_guard != "on" or self.dist_cm is None or self.dist_stamp is None:
+        if s is None or s.manual_guard != "on":
             return None
-        return self.dist_cm if now - self.dist_stamp <= HAND_FRESH_S else None
+        front = Dashboard.front(self, now)
+        stamp = self.tof_stamp if front.source == "gripper" else self.dist_stamp
+        if front.cm is None or stamp is None or now - stamp > HAND_FRESH_S:
+            return None
+        return front.cm
 
     def _hand_slow(self, d, now):
         """Limit hand driving to HAND_SLOW_PCT because of an obstacle d cm ahead."""
@@ -3797,7 +3990,7 @@ class Dashboard:
             if self.moves_window is not None and self.moves_window.player.active and not self._runner_sending:
                 self.moves_window.player.abort("manual control")
             collect = self.collect_window
-            if collect is not None and collect.approach is not None and collect.approach.active and not self._runner_sending:
+            if collect is not None and collect.active and not self._runner_sending:
                 collect.stop()                             # collecting drives the car by itself: any manual command ends it
             self.tracker.set_command(message)
         elif message in ("Z", "C"):
@@ -3885,6 +4078,19 @@ class Dashboard:
         self.tracker.recording, self.tracker.phase = False, "back"
         self.runner.start(steps, "Return", time.monotonic(), path=True)
 
+    def return_to(self, x, y, heading):
+        """Drive straight to the place (x, y) on the path map, then turn to `heading`: Collect bringing a ball back."""
+        if not self._path_ready() or self.runner.active:
+            return False
+        self._runner_sending = True                     # this stop is ours: it must not count as "you touched the controls"
+        try:
+            self._send("S")
+        finally:
+            self._runner_sending = False
+        self.tracker.settle_corner()
+        self.tracker.recording, self.tracker.phase = False, "back"
+        return self.runner.start([["goto", x, y], ["turn_to", heading]], "Bring back", time.monotonic(), path=True)
+
     def turn_by(self, delta):
         """Turn in place by `delta` degrees (+ = left) using the gyro, then report how close it got."""
         if not self._path_ready() or self.runner.active:
@@ -3957,6 +4163,8 @@ class Dashboard:
         self._send("S")
 
     def path_clear(self):
+        if self.collect_window is not None and self.collect_window.active:
+            self.collect_window.stop()                  # the place it would drive back to is about to be forgotten
         self.runner.abort("path cleared")
         self.tracker.recording = True
         self.tracker.reset()
@@ -4108,6 +4316,8 @@ class Dashboard:
         self.servo_values[index].set(f"{int(float(value))}°")
         if index == 2:
             self._draw_elbow_zones()                  # the elbow's limits depend on the shoulder
+            if getattr(self, "dist_from", None) is not None:
+                self._show_front()                    # ... and which sensor says the distance ahead
         if index in self.dragging:
             self._send_servo_throttled(index)
 
@@ -4157,6 +4367,10 @@ class Dashboard:
     def send_servo_command(self, index, angle, speed):
         """Move servo `index` to `angle` at `speed` deg/s the way the sliders do (the Moves player uses this too). The sliders
         follow, so what you see, and what 'Add arm pose' captures, is where the arm was sent."""
+        warmup = getattr(self, "warmup", None)
+        if index == 0 and warmup is not None and warmup.active and angle != warmup.gripper.sent_angle:
+            warmup.stop("stopped: the gripper was moved")          # by the slider, a move or Collect
+            Dashboard._show_warmup(self)
         self._applying_servo = True
         try:
             self.servo_scales[index].set(angle)
@@ -4193,14 +4407,84 @@ class Dashboard:
         except Exception:
             pass
 
+    # ---- gripper warm-up ---------------------------------------------
+    def _build_warmup(self, parent):
+        """The warm-up button, the pause between two of its moves in seconds, and how many rounds (0 = until pressed again),
+        kept small: "Warm-up [1] s \u00d7 [0] 0=\u221e"."""
+        self.warmup = GripperWarmup(DashboardGripper(self), SERVO_CLOSED_ANGLES[0], SERVO_OPEN_ANGLES[0])
+        self.warmup_wait_var = tk.StringVar(value="1")
+        self.warmup_times_var = tk.StringVar(value="0")
+        self.warmup_button = self._button(parent, "Warm-up", self._toggle_warmup)
+        self.warmup_button.pack(side="left", padx=(16, 0))
+        for variable, high, step, after in ((self.warmup_wait_var, WARMUP_MAX_WAIT_S, 0.5, "s \u00d7"),
+                                            (self.warmup_times_var, WARMUP_MAX_TIMES, 1, "0=\u221e")):
+            start = variable.get()
+            tk.Spinbox(parent, from_=0, to=high, increment=step, textvariable=variable, width=3, bg=CARD_HI, fg=TEXT,
+                       insertbackground=TEXT, buttonbackground=CARD_HI, relief="flat", font=(FONT, 9)).pack(side="left", padx=(4, 0))
+            variable.set(start)                                     # the Spinbox puts its own lowest value in
+            tk.Label(parent, text=after, bg=CARD, fg=MUTED, font=(FONT, 9)).pack(side="left", padx=(2, 0))
+
+    def _gripper_in_use(self):
+        """Collect or a move is playing: the gripper is theirs."""
+        collect, moves = self.collect_window, self.moves_window
+        return bool((collect is not None and collect.active) or (moves is not None and moves.player.active))
+
+    def _toggle_warmup(self):
+        """The warm-up button: start it, or stop the one that is running."""
+        if self.warmup.active:
+            self.warmup.stop("stopped by you")
+        else:
+            try:
+                wait = float(self.warmup_wait_var.get().strip().replace(",", "."))
+            except ValueError:
+                wait = -1.0
+            times = self.warmup_times_var.get().strip()
+            if not (0 <= wait <= WARMUP_MAX_WAIT_S and times.isdigit() and int(times) <= WARMUP_MAX_TIMES):
+                self.warmup_wait_var.set("1")                       # back to something that works
+                self.warmup_times_var.set("0")
+            elif not Dashboard._gripper_in_use(self):
+                self.warmup.start(time.monotonic(), wait, int(times))
+        Dashboard._show_warmup(self)
+
+    def _show_warmup(self):
+        text = f"Stop \u00b7 {self.warmup.rounds}" if self.warmup.active else "Warm-up"
+        if self.warmup_button.cget("text") != text:
+            self.warmup_button.configure(text=text)
+
+    def _warmup_tick(self, now):
+        if not self.warmup.active:
+            return
+        if Dashboard._gripper_in_use(self):
+            self.warmup.stop("stopped: Collect or a move took over")
+        self.warmup.tick(now)
+        Dashboard._show_warmup(self)
+
+    def _gripper_to_end(self, end):
+        """The gripper's Open / Close buttons: to the lowest ("from" = open) or highest ("to" = closed) value its slider
+        allows, at the speed its speed slider shows."""
+        warmup = getattr(self, "warmup", None)
+        if warmup is not None and warmup.active:
+            warmup.stop("stopped: a gripper button was pressed")
+            Dashboard._show_warmup(self)
+        scale = self.servo_scales[0]
+        scale.set(int(float(scale.cget(end))))
+        self._send_servo(0)
+
     def _set_default_servos(self):
         self._set_pose(SERVO_DEFAULT_ANGLES)
 
     def _set_closed_servos(self):
         self._set_pose(SERVO_CLOSED_ANGLES)
 
+    def _set_open_servos(self):
+        self._set_pose(SERVO_OPEN_ANGLES)
+
     def _set_pose(self, angles):
         """Move the sliders, and with them the servos, to these angles at the speeds the speed sliders show."""
+        warmup = getattr(self, "warmup", None)
+        if warmup is not None and warmup.active:
+            warmup.stop("stopped: a pose button was pressed")
+            Dashboard._show_warmup(self)
         for index, scale in enumerate(self.servo_scales):
             scale.set(angles[index])
             self._send_servo(index)

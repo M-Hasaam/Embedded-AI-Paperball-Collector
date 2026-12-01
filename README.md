@@ -94,7 +94,8 @@ Dashboard/             the PC program (python Dashboard/dashboard.py)
   dashboard.py         PC dashboard: camera (ESP32 Wi-Fi bridge) + car (ESP32-S3 over Bluetooth LE)
   helpers/             the modules dashboard.py imports: moves.py (record and replay arm and car steps), ball_detector.py
                        (the trained paper-ball model on the camera picture), paths.py (where everything lives); Collect (drive
-                       to a ball and pick it up): ball_distance.py, grab_spot.py, ball_approach.py
+                       to a ball, pick it up, bring it back to the start and release it): ball_distance.py, grab_spot.py,
+                       ball_approach.py, ball_delivery.py
   data/                what the dashboard writes (the car's address, the servo memory, the runner log, the camera distance
                        calibration, the grab spot, data/recordings/ = the Record button's camera frames); not kept in git
   moves/               recorded arm and car moves (JSON), made in the dashboard's Moves window
