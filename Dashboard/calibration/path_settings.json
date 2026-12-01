@@ -1,0 +1,15 @@
+{
+  "slow_within_cm": 20.0,
+  "fast_pct": 100,
+  "slow_pct": 50,
+  "arrive_cm": 3.0,
+  "turn_within_deg": 2.0,
+  "turn_extra_deg": 1.0,
+  "trust": "right",
+  "differ_cm": 4.0,
+  "differ_pct": 15.0,
+  "assist": "gyro",
+  "stop_closed_cm": 5.0,
+  "stop_default_cm": 10.0,
+  "stop_other_cm": 20.0
+}

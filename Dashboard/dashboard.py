@@ -57,7 +57,8 @@ from helpers.grab_spot import SPOT_FILE, GrabSpot, GrabSpotError, load_spot, sav
 from helpers.mpu_log import MpuLog
 from helpers.path_settings import (ASSISTS, BRAKE_CM, ROLL_AHEAD_CM, ROLL_LAG_CM, ROLL_MIN_CM, SPEEDS, SWITCH, TRUSTS,
                                    Odometer, PathSettings, load_settings, save_settings, wheels_disagree)
-from helpers.paths import DATA_DIR, data_file
+from helpers.calibration import load_rails, load_speed, save_speed
+from helpers.paths import DATA_DIR, calibration_file, data_file
 from helpers.recorder import DEFAULT_RATE, RATES, FrameRecorder
 from helpers.sensor_watch import SensorWatch
 from helpers import touchpad
@@ -3823,7 +3824,7 @@ class Dashboard:
         self.spin_var = tk.StringVar(value="Turning speed: --")
         self.tilt_var = tk.StringVar(value="Tilt: --")
         self.accel_var = tk.StringVar(value="Accel: --")
-        self.floor_file = data_file("floor_level.json")                # "Set as flat" is remembered here
+        self.floor_file = calibration_file("floor_level.json")                # "Set as flat" is remembered here
         self.floor = Floor(load_zero(self.floor_file))
         self.wheel_speed = 0.0         # cm/s by the wheel encoders, for "is the car standing still?"
         self.mpu_watch = SensorWatch()                  # notices a motion sensor that stopped giving new readings
@@ -3863,8 +3864,9 @@ class Dashboard:
         self.saved = 0
 
         # Path map: dead reckoning from the gyro heading + wheel-encoder distance
-        self.tracker = PathTracker()
-        self.path_settings_file = data_file("path_settings.json")
+        self.speed_file = calibration_file("car_speed.json")           # the car's speed at 100%, from the Test drive
+        self.tracker = PathTracker(load_speed(self.speed_file, CM_PER_S_AT_100))
+        self.path_settings_file = calibration_file("path_settings.json")
         self.path_settings = load_settings(self.path_settings_file)
         self.odometer = Odometer()     # the distance along the way from the two wheel counters
         self.hand_stop = ""            # why driving forward by hand was just slowed, stopped or refused

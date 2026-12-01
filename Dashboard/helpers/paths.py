@@ -2,13 +2,15 @@
 
     dashboard.py      the program you run
     helpers/          the modules dashboard.py imports
-    data/             everything the program writes: the car's address, the servo memory, the runner log, the distance
-                      calibration, the taught grab spot (not kept in git)
+    data/             everything the program writes: the car's address, the servo memory, the logs (not kept in git)
+    calibration/      every calibration, as JSON: the camera distances, the grab spot, the floor level, the path settings, the car's
+                      size, its speed, ... (kept in git; see its README)
     moves/            the recorded moves (JSON), made in the Moves window
     tests/            the automatic tests
 
-The simulation (`dashboard.py --sim`) keeps its files in data/sim/, so that nothing it does touches the real car's settings. That
-is decided here, when the program starts, because other modules fix their file names as they are imported.
+The simulation (`dashboard.py --sim`) keeps its files in data/sim/, so that nothing it does touches the real car's settings: also
+the calibration files it writes. That is decided here, when the program starts, because other modules fix their file names as they
+are imported.
 """
 import sys
 from pathlib import Path
@@ -18,6 +20,7 @@ REPO_DIR = DASHBOARD_DIR.parent
 SIMULATION = "--sim" in sys.argv
 DATA_DIR = DASHBOARD_DIR / "data" / "sim" if SIMULATION else DASHBOARD_DIR / "data"
 MOVES_DIR = DASHBOARD_DIR / "moves"
+CALIBRATION_DIR = DASHBOARD_DIR / "calibration"
 MODEL_PATH = REPO_DIR / "Training" / "paper_ball_detector" / "roboflow-paperball.onnx"
 
 
@@ -25,3 +28,17 @@ def data_file(name):
     """A path inside data/, making the folder first if it is not there yet."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     return DATA_DIR / name
+
+
+def calibration_file(name):
+    """A calibration file the program writes: in calibration/, or in the simulation's own data/sim/ so that it never changes the
+    real car's."""
+    if SIMULATION:
+        return data_file(name)
+    CALIBRATION_DIR.mkdir(parents=True, exist_ok=True)
+    return CALIBRATION_DIR / name
+
+
+def constants_file(name):
+    """A calibrated number the program only reads: always in calibration/, also in the simulation."""
+    return CALIBRATION_DIR / name

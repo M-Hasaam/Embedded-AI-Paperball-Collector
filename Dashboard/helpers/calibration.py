@@ -1,0 +1,55 @@
+"""The calibrated numbers that live in JSON files in Dashboard/calibration/ (see its README). Each loader gives the old default for a
+file that is missing, unreadable or odd, so a missing file changes nothing."""
+import json
+import math
+from pathlib import Path
+
+from helpers.paths import constants_file
+
+SPEED_AT_100_CM_S = 30.0                  # the car's speed at 100% until the Test drive says otherwise
+RAILS = (1.0, 0.951)                      # the servo supply display scale: arm, gripper (meter voltage / voltage shown)
+APPROACH = {"size_cm_px": 3000.0, "turn_short_deg": 1.0, "camera_margin_cm": 5.0}
+VIEW = (55.0, 18.0)                       # the camera's view angle (degrees) and how far ahead of the turning point it sits (cm)
+
+
+def _read(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _number(data, name, default, low, high):
+    """data[name] as a number when it is one between low and high (not including them), else the default."""
+    try:
+        value = float(data[name])
+    except (KeyError, TypeError, ValueError):
+        return default
+    return value if math.isfinite(value) and low < value < high else default
+
+
+def load_speed(path, default=SPEED_AT_100_CM_S):
+    return _number(_read(path), "cm_per_s_100", default, 0.0, 1000.0)
+
+
+def save_speed(path, cm_per_s):
+    Path(path).write_text(json.dumps({"cm_per_s_100": round(float(cm_per_s), 2)}, indent=2) + "\n", encoding="utf-8")
+
+
+def load_rails(path=None):
+    data = _read(constants_file("servo_rails.json") if path is None else path)
+    return tuple(_number(data, name, default, 0.5, 2.0) for name, default in zip(("arm", "gripper"), RAILS))
+
+
+def load_approach(path=None):
+    data = _read(constants_file("approach.json") if path is None else path)
+    return {"size_cm_px": _number(data, "size_cm_px", APPROACH["size_cm_px"], 100.0, 100000.0),
+            "turn_short_deg": _number(data, "turn_short_deg", APPROACH["turn_short_deg"], 0.0, 10.0),
+            "camera_margin_cm": _number(data, "camera_margin_cm", APPROACH["camera_margin_cm"], 0.0, 50.0)}
+
+
+def load_view(path=None):
+    """(view angle, camera ahead) from car_dims.json: the picture's angles and where the camera is."""
+    data = _read(constants_file("car_dims.json") if path is None else path)
+    return (_number(data, "fov", VIEW[0], 10.0, 170.0), _number(data, "camera", VIEW[1], 0.0, 200.0))

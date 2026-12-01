@@ -13,13 +13,14 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from helpers.paths import data_file
+from helpers.calibration import load_view
+from helpers.paths import calibration_file
 
-FOV_DEG = 55.0                         # the picture's horizontal field of view (the data sheet figure; 44 turns logged on the car agree)
-CAMERA_AHEAD_CM = 18.0                 # how far the camera sits ahead of the point the car turns about. It makes a close ball move
+FOV_DEG = load_view()[0]  # the picture's horizontal field of view (the data sheet figure; 44 turns logged on the car agree)
+CAMERA_AHEAD_CM = load_view()[1]  # how far the camera sits ahead of the point the car turns about. It makes a close ball move
 #                                        further across the picture than the car turned: the same 44 turns give 18 cm
 GUIDE_DISTANCES_CM = (20, 30, 40, 60, 80)
-CALIB_FILE = data_file("ball_calibration.json")
+CALIB_FILE = calibration_file("ball_calibration.json")
 RED, YELLOW, GREEN = (255, 0, 0), (255, 255, 0), (0, 255, 0)      # RGB, like the dashboard's camera frames
 
 
