@@ -102,6 +102,24 @@ def ball_angle_deg(x_ratio, fov_deg=FOV_DEG):
     return math.degrees(math.atan((0.5 - x_ratio) / focal))
 
 
+def rough_ahead_cm(bottom_ratio):
+    """Roughly how far ahead of the camera a ball is whose box ends this far down the picture, for a camera that has not been
+    calibrated: the floor's far edge is a quarter down."""
+    return 7.7 / max(bottom_ratio - 0.25, 0.01)
+
+
+def ball_position(pose, x_ratio, bottom_ratio, dims, distance_cm=None):
+    """Where on the path map a ball seen at this place in the picture is. pose: (x, y, heading) of the car; distance_cm: from the
+    camera by the calibrated model, when there is one."""
+    x, y, heading = pose
+    angle = math.radians(ball_angle_deg(x_ratio, dims.fov))
+    ahead = rough_ahead_cm(bottom_ratio) if distance_cm is None else distance_cm * math.cos(angle)
+    left = ahead * math.tan(angle)
+    h = math.radians(heading)
+    forward_cm = dims.camera + ahead
+    return x - math.sin(h) * forward_cm - math.cos(h) * left, y + math.cos(h) * forward_cm - math.sin(h) * left
+
+
 def turn_to_ball(x_ratio, distance_cm, spot_x_ratio, spot_cm):
     """How far the car must turn in place (+ = left, degrees) so that driving straight brings the ball to the grab spot.
     `distance_cm` is from the camera to the ball; the grab spot is a place across the picture at a distance. The car turns about a

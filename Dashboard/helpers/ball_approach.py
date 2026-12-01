@@ -166,6 +166,10 @@ class Approach:
     MISS_FRAMES = 2                 # this many results showing a floor ball (after the move) means the pick missed
     GRIP_LOOK_S = 0.8               # the gripper sensor judges the pick this long after the move (the camera only without it)
     MAX_ATTEMPTS = 5
+    SEARCH_STEP_DEG = 30.0          # no ball in view: turn this far and look again. The camera sees 55 degrees, but sits ahead of
+    #                                 the point the car turns about: with wider steps a ball nearer than ~65 cm can fall between two
+    IN_THE_WAY_CM = 20.0            # after backing up to look: this much beyond the pick range and still no ball = an obstacle
+    SEARCH_TURNS = 12               # ... this many times, once all the way round, then there is none
     RETRY_BACK_CM = 10.0            # after a miss: back up this far, then turn to the ball's new place and approach again
 
     def __init__(self, world, car, player, move, spot):
@@ -179,6 +183,7 @@ class Approach:
         self._last_ball_seen = 0.0
         self._decisions = 0
         self._recoveries = 0                        # back-ups to find the ball again, in this attempt
+        self._searched = 0                          # turns made looking for a ball since the car last drove at one
         self._drove_forward = False                 # a forward hop was made in this attempt: the ball may now be too close to see
         self._now, self._pressed = 0.0, 0.0         # the latest tick, and when Collect was pressed (for the log)
         self._motion = None                         # (kind, value, telemetry before) of a motion whose result is not logged yet
@@ -194,7 +199,7 @@ class Approach:
         self.active, self.ok, self.status, self.log = True, None, "Looking for the ball", []
         self._state, self._started, self._ready_since = "deciding", now, float("-inf")
         self._last_ball_seen, self._decisions, self.attempts = now, 0, 1
-        self._recoveries, self._drove_forward = 0, False
+        self._recoveries, self._drove_forward, self._searched = 0, False, 0
         self._now, self._pressed, self._motion, self._last_ball = now, now, None, None
         self._paused_since, self._eyes_since, self._look_from = None, float("-inf"), None
         return True
@@ -329,9 +334,12 @@ class Approach:
         elif self._too_close(now, reading):
             return self._back_up_to_look(now, reading.cm)
         elif now - max(self._last_ball_seen, self._ready_since, self._eyes_since) > self.NO_BALL_S:   # while standing, and seeing
+            if self._recoveries and reading is not None and reading.cm is not None \
+                    and reading.cm < self.spot.pick_max + self.IN_THE_WAY_CM:
+                return self.abort("something is closer than the ball")     # backed off, no ball, and still something there
             if self._drove_forward and self._recoveries < self.MAX_RECOVERS:
                 return self._back_up_to_look(now, None)       # we drove at it and now cannot see it: probably right under the nose
-            return self.abort("lost the ball")
+            return self._search(now)
         if ball is None or reading is None or ball.stamp < self._ready_since + self.FRAME_AFTER_S \
                 or reading.stamp < self._ready_since + self.READING_AFTER_S:
             return                                  # wait for a picture and a reading taken while the car stood still
@@ -367,6 +375,25 @@ class Approach:
             return self.abort("could not start the drive")
         self._last_ball_seen = now
         self._state, self.status = "moving", f"Cannot see the ball: backing up {back:g} cm"
+
+    # -- no ball anywhere in view --
+    def _search(self, now):
+        """Turn a step to the left and look again; after once round there is no ball to be had. The car does not drive off to
+        look elsewhere."""
+        if self._searched >= self.SEARCH_TURNS:
+            return self.abort("no more balls")
+        self._searched += 1
+        self._log_result()
+        self._log_scene(now, None, self.world.reading())
+        self.log.append(f"no ball in view: looking for a ball, turning left {self.SEARCH_STEP_DEG:g} deg "
+                        f"(turn {self._searched} of {self.SEARCH_TURNS})")
+        before = self.world.telemetry()
+        if not self.car.start_turn(self.SEARCH_STEP_DEG):
+            return self.abort("could not start the turn", show=False)
+        self._motion = ("turn", self.SEARCH_STEP_DEG, before)
+        self._started = self._last_ball_seen = now          # the time limit is for getting to a ball, not for looking
+        self._drove_forward, self._last_ball = False, None
+        self._state, self.status = "moving", f"Looking for a ball: turn {self._searched} of {self.SEARCH_TURNS}"
 
     # -- the decision table: returns (action, value, speed, why) --
     def _decide(self, ball, r):
@@ -435,10 +462,11 @@ class Approach:
             if not self._start_drive(value, speed):
                 return self.abort("could not start the drive", show=False)
             if value > 0:
-                self._drove_forward = True
+                self._drove_forward, self._searched = True, 0      # getting to a ball: a later search starts from the beginning
             self._state, self.status = "moving", f"Driving {value:+.0f} cm"
         else:
             self.log.append(f"  decided: pick up ({why})")
+            self._searched = 0
             self.player.start(self.move, now)
             self._state, self.status = "picking", "Picking up"
 
