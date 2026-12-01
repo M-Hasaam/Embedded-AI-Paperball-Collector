@@ -660,8 +660,17 @@ class ApproachTest(unittest.TestCase):
         self.assertTrue(self.approach.active, self.approach.status)
         self.assertEqual(len(self.drives()), 1)
 
+    def test_something_still_close_after_backing_up_ends_it_as_something_in_the_way(self):
+        self.hop_then_lose_the_ball(25.0)
+        self.advance(4.5)                                             # it backs up to look
+        self.car.finish_motion()
+        self.world.reading_value = Reading(25.0, self.now)
+        self.advance(4.5)
+        self.assertEqual(self.approach.status, "Stopped: something is closer than the ball")
+        self.assertEqual(self.searches(), [])
+
     def test_it_gives_up_after_backing_up_three_times(self):
-        self.hop_then_lose_the_ball(30.0)
+        self.hop_then_lose_the_ball(45.0)
         self.look_until_it_ends()
         self.assertIn("no more balls", self.approach.status)
         self.assertEqual(sum(1 for d in self.drives() if d[1] < 0), 3)

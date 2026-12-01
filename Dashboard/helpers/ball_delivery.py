@@ -28,7 +28,7 @@ class Delivery:
     MAX_BACK_OUTS = 2            # tries at getting clear of the goal area on arrival
 
     def __init__(self, world, car, player, release_move, home, goal=False, near_cm=None, back_off_cm=0.0, back_first_cm=0.0,
-                 stage_cm=0.0, way_out=None):
+                 stage_cm=0.0, way_out=None, max_time_s=None):
         """near_cm: an obstacle this near the place counts as arrived (0 = never). back_off_cm: drive back this far after the
         release. back_first_cm: drive this far (signed) before setting off. stage_cm: end the way there with a straight stretch of
         this length, so that a long drive's overshoot cannot carry the car past the place. way_out(): asked on arrival, the
@@ -37,6 +37,7 @@ class Delivery:
         self.goal, self.near_cm = goal, self.NEAR_START_CM if near_cm is None else near_cm
         self.back_off_cm, self.back_first_cm, self.stage_cm = back_off_cm, back_first_cm, stage_cm
         self.way_out, self._back_outs = way_out, 0
+        self.max_time_s = self.MAX_TIME_S if max_time_s is None else max_time_s
         self.active, self.ok, self.status, self.log = False, None, "Not started", []
         self._state = "returning"
         self._started = self._arrived = 0.0
@@ -80,6 +81,8 @@ class Delivery:
         """At the place, facing the way wanted there. The runner counts a place as reached a few cm either side of it, so a car
         that came too close to the goal area backs out first."""
         short = 0.0 if self.way_out is None else self.way_out()
+        if short is None:
+            return self.abort("too close to the goal area with no way to back out, the ball was not released")
         if short:
             if self._back_outs >= self.MAX_BACK_OUTS:
                 return self.abort("still too close to the goal area, the ball was not released")
@@ -98,7 +101,7 @@ class Delivery:
             return
         if not self.car.connected():
             return self.abort("the car disconnected")
-        if now - self._started > self.MAX_TIME_S:
+        if now - self._started > self.max_time_s:
             return self.abort("bringing the ball back took too long")
         if self._state == "backing":
             if self.car.motion_active():

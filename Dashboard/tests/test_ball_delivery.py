@@ -294,6 +294,13 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(self.player.started, [])
         self.assertEqual([c for c in self.car.calls if c[0] == "drive"], [("drive", -3.0, 50), ("drive", -2.0, 50)])
 
+    def test_too_close_and_no_way_to_back_out_keeps_the_ball(self):
+        self.to_goal(way_out=lambda: None)
+        self.arrive()
+        self.assertIs(self.delivery.ok, False)
+        self.assertIn("not released", self.delivery.status)
+        self.assertEqual(self.player.started, [])
+
     def test_the_log_tells_what_happened(self):
         self.arrive()
         self.player.finish(True)
