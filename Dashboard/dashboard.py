@@ -1384,6 +1384,12 @@ class PathWindow:
             value = float(self.speed_var.get())
             if value > 0:
                 self.app.tracker.cm_per_s_100 = value
+                speed_file = getattr(self.app, "speed_file", None)
+                if speed_file is not None:
+                    try:
+                        save_speed(speed_file, value)
+                    except OSError:
+                        pass
         except ValueError:
             pass
 
@@ -5584,6 +5590,10 @@ class Dashboard:
                                          minvalue=1, maxvalue=2000)
         if measured:
             self.tracker.cm_per_s_100 = measured / TEST_DRIVE_S / (speed / 100.0)
+            try:
+                save_speed(self.speed_file, self.tracker.cm_per_s_100)           # kept: it is the same after a restart
+            except OSError:
+                pass
             if self.path_window:
                 self.path_window.speed_var.set(f"{self.tracker.cm_per_s_100:.1f}")
             self.runner.status = f"Calibrated: {self.tracker.cm_per_s_100:.1f} cm/s at 100%"
