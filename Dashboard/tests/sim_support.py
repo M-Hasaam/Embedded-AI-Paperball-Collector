@@ -38,8 +38,9 @@ def tearDownModule():
 class DashboardTest(unittest.TestCase):
     """build() makes self.app; self.now is the dashboard's clock."""
 
-    def build(self, *flags, prepare=None, **patched):
-        """prepare(files): called before the dashboard starts, to put something in its folder."""
+    def build(self, *flags, prepare=None, default_area=False, **patched):
+        """prepare(files): called before the dashboard starts, to put something in its folder. The work area is switched off,
+        for tests that put balls wherever they like, unless `default_area` leaves it as a new dashboard has it."""
         root = tk_root()
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -55,6 +56,8 @@ class DashboardTest(unittest.TestCase):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
+        if not default_area:
+            (self.folder / "work_area.json").write_text('{"on": false, "length": 600, "width": 400}', encoding="utf-8")
         if prepare is not None:
             prepare(files)
         self.win = tk.Toplevel(root)

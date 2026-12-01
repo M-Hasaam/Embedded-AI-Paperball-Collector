@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dashboard  # noqa: E402
 from helpers.ball_approach import Reading  # noqa: E402
 from helpers.car_dims import CarDims  # noqa: E402
+from helpers.fence import Fence  # noqa: E402
 from helpers.goal_area import Goal, crosses, keepout  # noqa: E402
 from helpers.goal_guard import GoalGuardCar, GoalGuardPlayer  # noqa: E402
 from helpers.moves import arm_step, drive_step, forward_cm, new_move  # noqa: E402
@@ -40,7 +41,7 @@ class ForwardTest(unittest.TestCase):
 
 class Guards(unittest.TestCase):
     def setUp(self):
-        self.pose, self.area, self.blocks = (0.0, 0.0, 0.0), (G, D), []
+        self.pose, self.area, self.blocks = (0.0, 0.0, 0.0), Fence(D, goal=G), []
         self.car = FakeCar()
         self.car.position = lambda: self.pose
         self.player = FakePlayer()

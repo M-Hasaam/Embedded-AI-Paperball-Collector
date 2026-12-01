@@ -13,6 +13,7 @@ import dashboard  # noqa: E402
 from helpers.car_dims import load_dims  # noqa: E402
 from helpers.goal_area import Goal  # noqa: E402
 from helpers.grab_spot import GrabSpot, load_spot, save_spot  # noqa: E402
+from helpers.work_area import WorkArea  # noqa: E402
 from helpers.sim_camera import SimCamera, SimDetector  # noqa: E402
 from sim_support import DashboardTest, tearDownModule  # noqa: E402,F401
 
@@ -225,7 +226,7 @@ class SimulationMapTest(DashboardTest):
         self.assertEqual(self.map.status_var.get(), "Click the map to place the path points, then press Run path")
 
     def test_the_hint_says_so(self):
-        self.assertIn("right-click a ball", self.map.hint_label.cget("text").lower())
+        self.assertIn("right-click removes a ball or obstacle", self.map.hint_label.cget("text").lower())
         self.assertIn("Plan path", self.map.hint_label.cget("text"))
 
     def test_the_goal_area_is_10_cm_in_radius_unless_changed(self):
@@ -371,6 +372,8 @@ class OneWindowTest(DashboardTest):
         return {"map": self.map.canvas, "camera": self.app.video, "add ball": self.map.ball_button, "place goal": self.map.goal_button,
                 "remove goal": self.map.remove_goal_button, "random": self.map.random_button, "clear": self.map.clear_balls_button,
                 "perfect": self.map.perfect_button, "auto": self.collect.auto_button, "number": self.collect.count_box,
+                "work area": self.map.area_box, "area width": self.map.area_boxes[1],
+                "add obstacle": self.map.obstacle_button, "random obstacles": self.map.random_blocks_button,
                 "come back": self.collect.home_box, "collect": self.collect.collect_button,
                 "stop": self.collect.stop_button, "log": self.collect.log_box, "settings": self.map.settings_button,
                 "plan": self.map.plan_button, "run": self.map.run_button, "clear path": self.map.clear_path_button,
@@ -514,6 +517,154 @@ class SensorColumnTest(DashboardTest):
         self.assertEqual(dashboard.Dashboard.sim_window(1366, 768), "1350x683+8+10")
 
 
+class WorkAreaOnTheMapTest(DashboardTest):
+    def setUp(self):
+        self.build("--sim", default_area=True)
+        self.map = self.app.path_window
+        self.step(0.3)
+        self.draw()
+
+    def draw(self):
+        self.win.update()
+        self.map.refresh(force=True)
+
+    def drawn_cm(self):
+        """The drawn area's size on the map: (across, along) in cm."""
+        xs = self.map.canvas.coords(self.map.canvas.find_withtag("area")[0])
+        scale = self.map.tf[2]
+        return (max(xs[0::2]) - min(xs[0::2])) / scale, (max(xs[1::2]) - min(xs[1::2])) / scale
+
+    def type_size(self, length, width):
+        self.map.area_length_var.set(length)
+        self.map.area_width_var.set(width)
+        self.map.apply_area()
+        self.draw()
+
+    def test_the_simulation_starts_with_six_by_four_metres(self):
+        self.assertEqual(self.app.work_area, WorkArea())
+        self.assertTrue(self.map.area_var.get())
+        self.assertEqual((self.map.area_length_var.get(), self.map.area_width_var.get()), ("600", "400"))
+        across, along = self.drawn_cm()
+        self.assertAlmostEqual(across, 400, delta=2)
+        self.assertAlmostEqual(along, 600, delta=2)
+
+    def test_unticking_it_takes_the_limit_away_and_ticking_brings_it_back(self):
+        self.map.area_box.invoke()
+        self.draw()
+        self.assertIsNone(self.app.work_area)
+        self.assertEqual(self.map.canvas.find_withtag("area"), ())
+        self.map.area_box.invoke()
+        self.draw()
+        self.assertEqual(self.app.work_area, WorkArea())
+
+    def test_ticking_it_places_it_where_the_car_is(self):
+        self.map.area_box.invoke()
+        self.app._send("M50 100 3")
+        self.step(3.0)
+        self.map.area_box.invoke()
+        self.assertAlmostEqual(self.app.work_area.y, self.app.tracker.y)
+        self.assertGreater(self.app.work_area.y, 40)
+
+    def test_a_trail_that_changes_colour_after_a_single_point_is_still_drawn(self):
+        # seen in a run: the way out turned into a way back after one point, drawing failed, and the screen stopped updating
+        self.app.tracker.points = [(0.0, 0.0, "out"), (0.0, 5.0, "back"), (0.0, 10.0, "out"), (0.0, 15.0, "out")]
+        self.draw()
+        lines = [item for item in self.map.canvas.find_all() if self.map.canvas.type(item) == "line"
+                 and self.map.canvas.itemcget(item, "fill") in (dashboard.ACCENT, dashboard.GOOD)
+                 and self.map.canvas.itemcget(item, "width") == "3.0"]
+        self.assertTrue(lines)
+
+    def test_the_size_can_be_typed(self):
+        self.type_size("300", "200")
+        self.assertEqual(self.app.work_area, WorkArea(length=300.0, width=200.0))
+        across, along = self.drawn_cm()
+        self.assertAlmostEqual(across, 200, delta=2)
+        self.assertAlmostEqual(along, 300, delta=2)
+
+    def test_a_size_that_makes_no_sense_is_put_back(self):
+        for length, width in (("", "400"), ("far", "400"), ("50", "400"), ("600", "9999"), ("-3", "x")):
+            self.type_size(length, width)
+            self.assertEqual((self.app.work_area, self.map.area_length_var.get(), self.map.area_width_var.get()),
+                             (WorkArea(), "600", "400"), (length, width))
+
+    def test_random_balls_land_inside_it(self):
+        self.type_size("250", "200")
+        for _ in range(4):
+            self.map.clear_balls_button.invoke()
+            self.map.random_button.invoke()
+            self.assertEqual(len(self.app.sim.balls), 5)
+            self.assertTrue(all(self.app.work_area.contains(b) for b in self.app.sim.balls), self.app.sim.balls)
+
+    def test_perfect_stands_beside_the_speed_choices(self):
+        self.assertEqual(str(self.map.perfect_button.master), str(self.app.speed_buttons[0].master))
+        self.map.perfect_button.invoke()
+        self.assertTrue(self.app.sim.perfect)
+
+
+class ObstaclesOnTheMapTest(DashboardTest):
+    def setUp(self):
+        self.build("--sim")
+        self.map, self.sim = self.app.path_window, self.app.sim
+        self.step(0.3)
+        self.draw()
+
+    def draw(self):
+        self.win.update()
+        self.map.refresh(force=True)
+
+    def at(self, x, y):
+        cx, cy, scale, w, h = self.map.tf
+        return dict(x=int(round(w / 2 + (x - cx) * scale)), y=int(round(h / 2 - (y - cy) * scale)))
+
+    def drag(self, a, b):
+        c = self.map.canvas
+        c.event_generate("<ButtonPress-1>", **self.at(*a))
+        c.event_generate("<B1-Motion>", state=256, **self.at(*b))
+        c.event_generate("<ButtonRelease-1>", **self.at(*b))
+        self.draw()
+
+    def blocks(self):
+        return self.map.canvas.find_withtag("block")
+
+    def test_a_drag_draws_a_rectangle_and_the_view_stays(self):
+        self.map.obstacle_button.invoke()
+        view = self.map.tf
+        self.drag((-30.0, 40.0), (10.0, 60.0))
+        ((a, _b, c, _d),) = self.sim.obstacles
+        for got, want in ((a, (-30.0, 40.0)), (c, (10.0, 60.0))):
+            self.assertAlmostEqual(got[0], want[0], delta=1.0)
+            self.assertAlmostEqual(got[1], want[1], delta=1.0)
+        self.assertEqual(len(self.blocks()), 1)
+        self.assertEqual(self.map.view, None)
+        self.assertEqual(self.sim.balls, [])
+
+    def test_a_tiny_drag_makes_none(self):
+        self.map.obstacle_button.invoke()
+        self.drag((0.0, 40.0), (2.0, 41.0))
+        self.assertEqual(self.sim.obstacles, [])
+
+    def test_right_click_removes_it_and_clear_empties(self):
+        self.sim.add_obstacle((-20.0, 40.0), (20.0, 60.0))
+        self.sim.add_obstacle((40.0, 40.0), (60.0, 60.0))
+        self.draw()
+        self.map.canvas.event_generate("<Button-3>", **self.at(0.0, 50.0))
+        self.assertEqual(len(self.sim.obstacles), 1)
+        self.map.clear_balls_button.invoke()
+        self.assertEqual(self.sim.obstacles, [])
+
+    def test_random_obstacles(self):
+        self.map.random_blocks_button.invoke()
+        self.draw()
+        self.assertEqual((len(self.sim.obstacles), len(self.blocks())), (3, 3))
+
+    def test_running_into_one_is_said(self):
+        self.sim.add_obstacle((-20.0, 25.0), (20.0, 45.0))
+        self.app._send("M30 100 3")
+        self.step(2.0)
+        self.draw()
+        self.assertIn("TOUCHED an obstacle", self.map.status_var.get())
+
+
 class RealMapTest(DashboardTest):
     def setUp(self):
         class NoCamera:
@@ -527,11 +678,17 @@ class RealMapTest(DashboardTest):
             def latest_frame(self):
                 return None
 
-        self.build("--no-ble", CameraWorker=NoCamera, DetectorWorker=NoDetector)
+        self.build("--no-ble", default_area=True, CameraWorker=NoCamera, DetectorWorker=NoDetector)
         self.app.open_path_window()
         self.map = self.app.path_window
         self.win.update()
         self.map.refresh(force=True)
+
+    def test_the_real_cars_map_has_the_work_area_unticked(self):
+        self.assertFalse(self.map.area_var.get())
+        self.assertIsNone(self.app.work_area)
+        self.map.area_box.invoke()
+        self.assertIsNotNone(self.app.work_area)
 
     def test_on_the_real_dashboard_the_map_and_collect_are_still_windows_of_their_own(self):
         self.app.open_collect_window()
@@ -542,7 +699,7 @@ class RealMapTest(DashboardTest):
     def test_the_real_cars_map_has_the_goal_area_but_no_pretend_balls(self):
         self.assertEqual(self.map.click_mode, "path")
         self.assertIsNotNone(self.map.goal_button)
-        for name in ("ball_button", "random_button", "perfect_button", "settings_button", "plan_button"):
+        for name in ("ball_button", "random_button", "perfect_button", "settings_button", "plan_button", "obstacle_button"):
             self.assertIsNone(getattr(self.map, name), name)
         self.assertEqual(self.map.dim_vars, {})
         self.map.goal_button.invoke()

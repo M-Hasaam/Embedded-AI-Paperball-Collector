@@ -50,6 +50,35 @@ class WholeRunTest(DashboardTest):
         self.assertEqual(inside, [True, True], story)
         self.assertEqual(status, "Done: 2 balls delivered", story)
 
+    def test_a_ball_far_beyond_the_cameras_reach_is_found_by_searching_the_area(self):
+        self.build("--sim", default_area=True)
+        app, sim = self.app, self.app.sim
+        sim.perfect = True
+        goal = Goal(-120.0, 150.0, 10.0)
+        app.set_goal(goal)
+        sim.balls = [[60.0, 450.0]]
+        self.step(0.5)
+        window = app.collect_window
+        window.mode_var.set("count")
+        window.count_var.set("1")
+        window.home_var.set(False)
+        self.assertTrue(window.collect(), window.status_var.get())
+        faults = []
+
+        def watch():
+            pose = (sim.x, sim.y, sim.h)
+            if not app.work_area.body_inside(pose, app.dims):
+                faults.append(("out of the area", pose))
+            if body_inside(pose, goal, app.dims):
+                faults.append(("in the goal area", pose))
+
+        finished = self.step_until(lambda: not window.active, 900.0, watch=watch)
+        story = chr(10).join((self.folder / "collect_log.txt").read_text(encoding="utf-8").splitlines()[-40:])
+        self.assertTrue(finished, f"still going: {window.status_var.get()}{chr(10)}{story}")
+        self.assertEqual(faults[:3], [], story)
+        self.assertEqual([in_goal(goal, *b) for b in sim.balls], [True], story)
+        self.assertIn("search spot", (self.folder / "collect_log.txt").read_text(encoding="utf-8"))
+
     def test_two_of_three_balls_and_then_home(self):
         status, inside, story = self.run_collect(Goal(-90.0, 60.0), [(10.0, 90.0), (50.0, 40.0), (-20.0, 150.0)], 400.0,
                                                  perfect=False, count=2, home=True)
