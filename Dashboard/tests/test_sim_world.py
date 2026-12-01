@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from helpers.goal_area import Goal  # noqa: E402
 from helpers.sim_world import SimWorld  # noqa: E402
+from helpers.work_area import WorkArea  # noqa: E402
 
 
 def run(world, seconds, watch=None):
@@ -172,6 +173,18 @@ class SensorTest(unittest.TestCase):
         self.assertEqual(self.w.tof_text(), "-1")                                # arm up
         self.w.command("H2 150")
         self.assertEqual(self.w.tof_text(), "200")
+
+
+class ScatterInAnAreaTest(unittest.TestCase):
+    def test_random_balls_land_inside_the_work_area(self):
+        for seed in range(20):
+            w = SimWorld(seed=seed)
+            w.area = WorkArea(length=300.0, width=200.0)
+            w.place_random(5)
+            self.assertEqual(len(w.balls), 5, seed)
+            for ball in w.balls:
+                self.assertTrue(w.area.contains(ball, 10.0), ball)
+                self.assertGreaterEqual(math.hypot(*ball), 35.0)
 
 
 class ScatterTest(unittest.TestCase):

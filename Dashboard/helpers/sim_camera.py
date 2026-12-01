@@ -19,6 +19,8 @@ NEAREST_CM = 6.0
 MISSED = 0.05                                # an imperfect camera misses a ball in one result out of twenty
 FRAME_S, RESULT_S = 0.1, 0.2
 FAR_DOT_PX = 3                               # a ball is never drawn smaller than this in radius
+BLOCK_PX_CM = 5000.0                         # an obstacle's side is drawn this many pixels / ahead high
+BLOCK_SIDE, BLOCK_EDGE = (150, 78, 52), (210, 130, 90)
 GOAL_CORNERS = 72                            # the goal circle in the picture is drawn with this many
 GOAL_FILL, GOAL_EDGE, GOAL_STRENGTH = (40, 150, 70), (63, 185, 80), 0.6       # RGB, as on the map; the floor shows through
 
@@ -36,7 +38,7 @@ def _places(world, reach):
         if ahead < NEAREST_CM or math.hypot(bx - cx, by - cy) > reach:
             continue
         across = 0.5 - focal * ((bx - cx) * lx + (by - cy) * ly) / ahead
-        if 0.0 <= across <= 1.0:
+        if 0.0 <= across <= 1.0 and not world.hidden((cx, cy), (bx, by)):
             out.append((ahead, across, HORIZON_FRAC + BELOW_CM / ahead))
     return sorted(out, reverse=True)
 
@@ -65,6 +67,29 @@ def goal_outline(world, width=WIDTH, height=HEIGHT):
             seen.append((NEAREST_CM, l1 + t * (l2 - l1)))
     return [(int(round((0.5 - focal * left / ahead) * width)), int(round((HORIZON_FRAC + BELOW_CM / ahead) * height)))
             for ahead, left in seen]
+
+
+def block_faces(world, width=WIDTH, height=HEIGHT):
+    """[(how far ahead, corners in picture pixels)] of the upright sides of every obstacle in front of the camera, farthest first."""
+    focal = 0.5 / math.tan(math.radians(world.dims.fov) / 2.0)
+    fx, fy = forward(world.h)
+    lx, ly = forward(world.h + 90.0)
+    cx, cy = world.ahead(world.dims.camera)
+    faces = []
+    for corners in list(world.obstacles):
+        seen = [((x - cx) * fx + (y - cy) * fy, (x - cx) * lx + (y - cy) * ly) for x, y in corners]
+        for (a1, l1), (a2, l2) in zip(seen, seen[1:] + seen[:1]):
+            if a1 < NEAREST_CM and a2 < NEAREST_CM:
+                continue
+            if a1 < NEAREST_CM or a2 < NEAREST_CM:                      # cut off what is too near to be shown
+                t = (NEAREST_CM - a1) / (a2 - a1)
+                cut = (NEAREST_CM, l1 + t * (l2 - l1))
+                (a1, l1), (a2, l2) = (cut, (a2, l2)) if a1 < NEAREST_CM else ((a1, l1), cut)
+            floor = [(int((0.5 - focal * left / ahead) * width), int((HORIZON_FRAC + BELOW_CM / ahead) * height), ahead)
+                     for ahead, left in ((a1, l1), (a2, l2))]
+            (x1, y1, d1), (x2, y2, d2) = floor
+            faces.append(((a1 + a2) / 2.0, [(x1, y1), (x2, y2), (x2, y2 - int(BLOCK_PX_CM / d2)), (x1, y1 - int(BLOCK_PX_CM / d1))]))
+    return sorted(faces, key=lambda face: -face[0])
 
 
 def detections(world, rng, width=WIDTH, height=HEIGHT):
@@ -117,6 +142,10 @@ class SimCamera:
             cv2.fillPoly(painted, corners, GOAL_FILL, cv2.LINE_AA)
             picture = cv2.addWeighted(painted, GOAL_STRENGTH, picture, 1.0 - GOAL_STRENGTH, 0)
             cv2.polylines(picture, corners, True, GOAL_EDGE, 2, cv2.LINE_AA)
+        for _ahead, face in block_faces(self.world):
+            corners = [np.array(face, np.int32)]
+            cv2.fillPoly(picture, corners, BLOCK_SIDE, cv2.LINE_AA)
+            cv2.polylines(picture, corners, True, BLOCK_EDGE, 1, cv2.LINE_AA)
         # every ball in view is in the picture, also those too far off for the detector: it just puts no box round them
         for ahead, across, bottom in _places(self.world, math.inf):
             radius = max(int(SIDE_PX_CM / ahead / 2.0), FAR_DOT_PX)
