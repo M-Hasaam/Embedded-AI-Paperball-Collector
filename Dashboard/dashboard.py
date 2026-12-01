@@ -59,6 +59,7 @@ from helpers.path_settings import (ASSISTS, BRAKE_CM, ROLL_AHEAD_CM, ROLL_LAG_CM
                                    Odometer, PathSettings, load_settings, save_settings, wheels_disagree)
 from helpers.calibration import load_rails, load_speed, save_speed
 from helpers.paths import DATA_DIR, calibration_file, data_file
+from helpers.search_memory import SearchMemory
 from helpers.recorder import DEFAULT_RATE, RATES, FrameRecorder
 from helpers.sensor_watch import SensorWatch
 from helpers import touchpad
@@ -2794,6 +2795,28 @@ class DashboardWorld:
         distance = None if model is None else model.distance_cm(bottom_y)
         return ball_position((t.x, t.y, t.heading), x_ratio, bottom_ratio, self.app.dims, distance)
 
+    def picture(self):
+        """(number, time) of the newest camera result; None when there is none."""
+        result = self._seen
+        return None if result is None else (result.frame_id, result.stamp)
+
+    def places(self):
+        """[(x, y, ahead cm, sure)] of every ball on the floor in the newest picture that is not to be left alone: its place on the
+        path map, how far it is from the camera, and whether that comes from the calibrated camera."""
+        result = self._seen
+        if result is None:
+            return []
+        t, dims, model = self.app.tracker, self.app.dims, self.app.distance_model
+        fx, fy = forward(t.heading)
+        camera = (t.x + fx * dims.camera, t.y + fy * dims.camera)
+        out = []
+        for d in self._wanted(result).detections:
+            if d.y2 < BallTracker.HELD_ABOVE_FRAC * result.height:          # the ball in the gripper
+                continue
+            place = self.place_of((d.x1 + d.x2) / 2.0 / result.width, d.y2, d.y2 / result.height)
+            out.append((place[0], place[1], math.dist(camera, place), model is not None))
+        return out
+
     def _wanted(self, result):
         """The camera result without the balls that are to be left alone."""
         fence = fence_of(self.app)
@@ -2915,6 +2938,9 @@ class CollectWindow:
         self.samples = []             # (distance cm, bottom row) pairs for the camera calibration
         self.calibration = None       # the camera calibration by the car driving back, once pressed (see helpers/camera_calibration.py)
         self._calibration_over = True
+        self.memory = None            # what a run has searched and seen, from Collect being pressed (see helpers/search_memory.py)
+        self._target = None           # the remembered ball it is on its way to, or looking for
+        self._still_since, self._still_pose, self._remembered_frame = 0.0, None, None
         self.move = None              # the selected pick-up move, validated
         if embedded:
             win = self.win = tk.Frame(host, bg=BG)
@@ -3021,6 +3047,12 @@ class CollectWindow:
         self.home_box = tk.Checkbutton(done, text="Come back to the start when done", variable=self.home_var,
                                        disabledforeground=MUTED, **look)
         self.home_box.pack(side="left")
+        memory_row = tk.Frame(win, bg=BG)
+        memory_row.pack(fill="x", padx=12, pady=(2, 0))
+        self.memory_var = tk.BooleanVar(master=win, value=True)
+        tk.Checkbutton(memory_row, text="Remember searched area and balls", variable=self.memory_var, **look).pack(side="left")
+        self.forget_button = app._button(memory_row, "Forget search", self.forget_search)
+        self.forget_button.pack(side="left", padx=8)
         self.warn_var = tk.StringVar(master=win, value="")
         if embedded:
             go = tk.Frame(win, bg=BG)
@@ -3298,6 +3330,9 @@ class CollectWindow:
             sim.touched = sim.left_area = False
         self.delivered, self._final, self._detour, self._blocks, self._tried = 0, "", False, 0, []
         self.world.skipped = []
+        self.memory = SearchMemory() if self.memory_var.get() else None
+        self._target, self._still_pose, self._remembered_frame = None, None, None
+        self._still_since = (time.monotonic() if now is None else now) - 1.0       # the car stands still as Collect is pressed
         if not self._new_approach(time.monotonic() if now is None else now):
             self._status("Could not start.")
             return False
@@ -3391,18 +3426,23 @@ class CollectWindow:
         self._blocked_ball = None if ball is None or ball.bottom_ratio is None else \
             self.world.place_of(ball.x_ratio, ball.bottom_y, ball.bottom_ratio)
 
-    def _new_approach(self, now):
+    def _new_approach(self, now, turns=None):
+        """A new look for a ball from here. turns: it turns this many times at most (a remembered ball is expected near)."""
+        if turns is None:
+            self._target = None
         self.tracker.reset()
         self.tracker.aim = self.app.grab_spot.x_ratio     # of balls equally near, the one in line for the grab
         car = GoalGuardCar(self.car, self._fence, self._note_block)
         player = GoalGuardPlayer(MovePlayer(self.car, SERVO_NAMES), self.car, self._fence, self._note_block)
         self.approach = Approach(self.world, car, player, self.move, self.app.grab_spot)
+        self.approach.search_turns = turns or Approach.SEARCH_TURNS
         self.delivery, self._blocked = None, False
         self._logged, self._end_logged, self._move_tail = 0, False, LogTail()
         return self.approach.start(now)
 
     def _after_approach(self, now):
         if self.approach.ok:
+            self._forget_picked()
             if self._bring:
                 self._log_progress()                      # the pick's last lines come before the way back's
                 self._deliver(now)
@@ -3414,7 +3454,7 @@ class CollectWindow:
         if "closer than the ball" in self.approach.status:
             self._log_progress()
             return self._obstacle_ahead(now)
-        if "no more balls" not in self.approach.status or self._next_spot():
+        if "no more balls" not in self.approach.status or self._search_on(now):
             return
         self._no_more_balls()
 
@@ -3498,6 +3538,99 @@ class CollectWindow:
         outward = ((x - goal.x) * fx + (y - goal.y) * fy) / away        # + = driving forward leads out
         return 0.0 if abs(outward) < 0.3 else round(max(-40.0, min(40.0, short / outward)), 1)
 
+    # ---- the memory: where to go next -------------------------------------
+    STILL_S = 0.5                    # the car must have stood still this long, and the picture be taken after, to count as a look
+
+    def _remember(self, now):
+        """While the car stands still looking, every new picture marks the floor it shows and the balls in it."""
+        memory, approach = self.memory, self.approach
+        if memory is None or approach is None:
+            return
+        pose = self.car.position()
+        still = self._still_pose
+        if still is None:
+            self._still_pose = pose                           # as Collect is pressed the car stands still
+        elif (self.car.motion_active() or math.hypot(pose[0] - still[0], pose[1] - still[1]) > 0.8
+                or abs(wrap180(pose[2] - still[2])) > 0.8):
+            self._still_pose, self._still_since = pose, now
+            return
+        picture = self.world.picture()
+        if (not approach.looking() or picture is None or picture[0] == self._remembered_frame or now - self._still_since < self.STILL_S
+                or picture[1] < self._still_since + 0.3):
+            return
+        self._remembered_frame = picture[0]
+        fence = self._fence()
+        t = self.app.tracker
+        hides = None if fence is None else (lambda place: fence.hides(place, (t.x, t.y, t.heading)))
+        memory.look(pose, self.app.dims, self.world.places(), hides)
+
+    def _memory_text(self):
+        area = getattr(self.app, "work_area", None)
+        return f"{self.memory.coverage(area):.0%} searched, {len(self.memory.balls)} ball{'' if len(self.memory.balls) == 1 else 's'} remembered"
+
+    def _forget_picked(self):
+        """A ball was picked up: it is no longer where it was seen, and what was near it is to be searched again."""
+        self._target = None
+        if self.memory is None:
+            return
+        x, y, heading = self.car.position()
+        fx, fy = forward(heading)
+        gone = self.memory.picked((x + fx * self.app.dims.claw, y + fy * self.app.dims.claw))
+        self._log("  memory : the picked ball is forgotten" if gone is not None else "  memory : a ball was picked that was not remembered")
+
+    def forget_search(self):
+        """The button: what was searched and seen is forgotten."""
+        if self.memory is None:
+            self._status("Nothing is remembered: it starts when Collect is pressed.")
+            return
+        self.memory.forget()
+        self._target = None
+        self._status("Forgot what was searched and where balls were seen.")
+        self._log("  memory : forgotten by you")
+
+    def _search_on(self, now):
+        """The approach found no more balls here: drive on to where to look next. True when the car is on its way."""
+        if self.memory is None:
+            return self._next_spot()
+        if self._target is not None:
+            self.memory.drop(self._target)
+            self._log(f"  memory : no ball at the remembered place x {self._target.x:.0f}, y {self._target.y:.0f} cm: forgotten")
+            self._target = None
+        return self._next_target()
+
+    def _next_target(self):
+        """By the memory: to the nearest remembered ball, else to where most floor is not yet searched. True when the car is on its
+        way; False when there is nowhere left (or no way to it)."""
+        memory, fence = self.memory, self._fence()
+        stand = (lambda place: tuple(place)) if fence is None else fence.clamp
+        x, y = self.car.position()[:2]
+        for _ in range(len(memory.balls) + 1):
+            ball = memory.nearest_ball((x, y))
+            if ball is None:
+                break
+            sx, sy, heading = memory.view_spot(ball, (x, y))
+            place = stand((sx, sy))
+            if place is not None and self.travel.start_return(place[0], place[1], heading):
+                self._target, self._to_spot = ball, True
+                self._log_progress()
+                self._log(f"  memory : driving to a remembered ball at x {ball.x:.0f}, y {ball.y:.0f} cm ({self._memory_text()})")
+                return True
+            memory.drop(ball)
+            self._log(f"  memory : no way to the remembered ball at x {ball.x:.0f}, y {ball.y:.0f} cm: forgotten")
+        area = getattr(self.app, "work_area", None)
+        for _ in range(8):
+            spot = memory.next_spot(area, self.app.dims, (x, y), valid=stand)
+            if spot is None:
+                return False
+            if self.travel.start_return(*spot):
+                self._target, self._to_spot = None, True
+                self._log_progress()
+                self._log(f"  memory : driving to a place not searched yet at x {spot[0]:.0f}, y {spot[1]:.0f} cm ({self._memory_text()})")
+                return True
+            memory.mark_disc(spot[0], spot[1], 60.0)              # no way there: not tried again
+            self._log(f"  memory : no way to the place at x {spot[0]:.0f}, y {spot[1]:.0f} cm")
+        return False
+
     # ---- the work area is searched from spot to spot -----------------------
     def _next_spot(self):
         """With a work area: drive to the nearest search spot not looked round from yet. False when there is none to go to."""
@@ -3525,7 +3658,7 @@ class CollectWindow:
         self._to_spot = False
         if self.car.connected() and not self.travel.motion_ok():        # look round from where it stopped
             self._log(f"  search : the spot was not reached ({self.travel.failure()})")
-        if not self._new_approach(now):
+        if not self._new_approach(now, 3 if self._target is not None else None):
             self._final = "Stopped: could not go on, is the car connected?"
 
     def _release_from_another_side(self, now):
@@ -3557,6 +3690,11 @@ class CollectWindow:
         self._blocks, self._tried, self._visited, self._in_the_way = 0, [], set(), 0
         self._log_progress()
         if self._limit is None or self.delivered < self._limit:
+            if self.memory is not None:
+                if self._next_target():
+                    return
+                if getattr(self.app, "work_area", None) is not None:
+                    return self._no_more_balls()                  # nothing remembered and all of the area searched
             if not self._new_approach(now):
                 self._final = f"Stopped: could not go on after {self.delivered} delivered"
             return
@@ -3616,6 +3754,8 @@ class CollectWindow:
                 self._detour = True
                 return self._log(f"  round  : driving to the other side of the ball at x {ball[0]:.0f}, y {ball[1]:.0f} cm")
         self.world.skipped.append(ball)
+        if self.memory is not None:
+            self.memory.forget_near(ball, 30.0)                   # not a ball to go back to
         self._log(f"  round  : the ball at x {ball[0]:.0f}, y {ball[1]:.0f} cm is left where it is: it cannot be reached")
         self._new_approach(now)
 
@@ -3630,6 +3770,8 @@ class CollectWindow:
         if self._returning:
             return "Coming back to the start"
         if self._to_spot:
+            if self.memory is not None:
+                return "Driving to a remembered ball" if self._target is not None else "Driving to a place not searched yet"
             return f"Driving to search spot {len(self._visited)} of {self._spots}"
         if self._final:
             return self._final
@@ -3643,6 +3785,7 @@ class CollectWindow:
         self._feed()
         if self.calibration is not None:
             self._tick_calibration(now)
+        self._remember(now)
         if self.approach is None:
             return
         was_active = self.active

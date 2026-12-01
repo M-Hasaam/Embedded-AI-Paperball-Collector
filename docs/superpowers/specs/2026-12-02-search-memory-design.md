@@ -17,9 +17,9 @@ a place twice without a reason, ends when the whole area is green, and the map s
 - **Balls seen (blue).** Every ball in every picture taken while the car stands still gets an estimated place; one near an old
   estimate (within 15 cm, or as far as the two estimates are unsure together) is the same ball and sharpens it. Its circle shows how unsure it is: 10% of its
   distance with calibrated camera distances, 20% without. A remembered ball is forgotten when it is picked up, when it is left beside
-  the goal area or out of reach, or when the car looks at its place from within 80 cm, three pictures in a row, and sees nothing. A pick also lets the floor within 70 cm of the claw count as not searched again, as two balls near each other can have been one estimate.
+  the goal area or out of reach, or when the car looks at its place from within 80 cm, three pictures in a row, and sees nothing. A pick also lets the floor within 35 cm of the claw count as not searched again, as two balls near each other can have been one estimate.
 - **Using it.** After a pick is delivered, or when an approach ends with no more balls: the nearest remembered ball first: the car
-  drives to a place 70 cm from it, facing it a little to one side, and makes the normal approach, with three search turns only;
+  drives to a place 70 cm from it, facing it 20 degrees to one side, and makes the normal approach, with three search turns only;
   finding nothing there forgets the ball. With none remembered, the nearest place from which most unsearched cells (at least 6) are
   within the camera's reach. Nothing left to search: the run ends as "no more balls". Without a work area only remembered balls are
   used.

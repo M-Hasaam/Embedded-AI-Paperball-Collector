@@ -131,8 +131,8 @@ class BallsTest(unittest.TestCase):
             self.memory.look((0.0, 0.0, float(heading)), D, [])
         self.assertTrue(cell_at(self.memory, 50.0, 0.0))
         self.memory.picked((40.0, 0.0))
-        self.assertFalse(cell_at(self.memory, 50.0, 0.0))                  # within 70 cm of the claw
-        self.assertFalse(cell_at(self.memory, 80.0, 0.0))
+        self.assertFalse(cell_at(self.memory, 50.0, 0.0))                  # within 35 cm of the claw
+        self.assertTrue(cell_at(self.memory, 100.0, 0.0))                  # farther than 35 cm from the claw: still searched
         self.assertTrue(cell_at(self.memory, -100.0, 0.0))                 # elsewhere it stays
 
     def test_two_balls_near_each_other_are_not_taken_for_one_when_the_camera_is_calibrated(self):
@@ -177,14 +177,14 @@ class WhereNextTest(unittest.TestCase):
         self.assertAlmostEqual(math.dist((x, y), (ball.x, ball.y)), 70.0, delta=0.5)
         self.assertAlmostEqual(x, 0.0, delta=0.5)
         self.assertAlmostEqual(y, 130.0, delta=0.5)
-        self.assertAlmostEqual(heading, -45.0)                              # straight at it is heading 0: 45 degrees to the right
+        self.assertAlmostEqual(heading, -20.0)                              # straight at it is heading 0: 20 degrees to the right
 
     def test_a_car_already_near_stays_and_turns_toward_it(self):
         self.memory.look((0.0, 0.0, 0.0), D, [(0.0, 60.0, 42.0, True)])
         ball = self.memory.balls[0]
         x, y, heading = self.memory.view_spot(ball, (0.0, 20.0))
         self.assertEqual((x, y), (0.0, 20.0))
-        self.assertAlmostEqual(heading, -45.0)
+        self.assertAlmostEqual(heading, -20.0)
 
     def test_an_empty_area_has_a_place_to_search_from(self):
         spot = self.memory.next_spot(self.area, D, (0.0, 0.0))

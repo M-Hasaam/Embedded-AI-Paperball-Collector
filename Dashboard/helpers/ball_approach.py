@@ -198,6 +198,7 @@ class Approach:
         self._started = 0.0                         # when this attempt began (the time limit is per attempt)
         self._verify_since = 0.0
         self.attempts = 0
+        self.search_turns = self.SEARCH_TURNS       # a look for a ball turns this many times at most (fewer where a ball is expected)
         self._ready_since = float("-inf")           # when the last motion ended and the car stood still
         self._last_ball_seen = 0.0
         self._decisions = 0
@@ -362,6 +363,10 @@ class Approach:
         self.car.stop()
         self._ready_since, self._state = now + self.BRAKE_ROLL_S, "deciding"
 
+    def looking(self):
+        """Is the car standing, looking at the floor for what to do next (not driving, turning, picking or checking)?"""
+        return self.active and self._state == "deciding"
+
     def _tick_picking(self, now):
         self.player.tick(now)
         if self.player.active:
@@ -499,20 +504,20 @@ class Approach:
     def _search(self, now):
         """Turn a step to the left and look again; after once round there is no ball to be had. The car does not drive off to
         look elsewhere."""
-        if self._searched >= self.SEARCH_TURNS:
+        if self._searched >= self.search_turns:
             return self.abort("no more balls")
         self._searched += 1
         self._log_result()
         self._log_scene(now, None, self.world.reading())
         self.log.append(f"no ball in view: looking for a ball, turning left {self.SEARCH_STEP_DEG:g} deg "
-                        f"(turn {self._searched} of {self.SEARCH_TURNS})")
+                        f"(turn {self._searched} of {self.search_turns})")
         before = self.world.telemetry()
         if not self.car.start_turn(self.SEARCH_STEP_DEG):
             return self.abort("could not start the turn", show=False)
         self._motion = ("turn", self.SEARCH_STEP_DEG, before)
         self._started = self._last_ball_seen = now          # the time limit is for getting to a ball, not for looking
         self._drove_forward, self._last_ball = False, None
-        self._state, self.status = "moving", f"Looking for a ball: turn {self._searched} of {self.SEARCH_TURNS}"
+        self._state, self.status = "moving", f"Looking for a ball: turn {self._searched} of {self.search_turns}"
 
     # -- the decision table: returns (action, value, speed, why) --
     def _decide(self, ball, r):

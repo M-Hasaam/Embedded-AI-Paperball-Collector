@@ -12,7 +12,7 @@
 ## Global Constraints
 
 - Cells of 20 cm; wedge 55 degrees (the car's `fov`) and `look_range_cm` (120) deep; a ball is forgotten after 3 empty pictures from
-  within 80 cm; a spot needs at least 6 unsearched cells; a remembered ball is approached from 70 cm with 3 search turns.
+  within 80 cm; a spot needs at least 6 unsearched cells; a remembered ball is approached from 70 cm, 20 degrees to one side, with 3 search turns.
 - The memory is on by default, off with the tick box; it starts empty at each press of Collect.
 - CRLF line endings. Commits on the branch `search-memory` only, no push, no merge.
 

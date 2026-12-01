@@ -81,6 +81,7 @@ class CollectBase(unittest.TestCase):
         self.car = HomingCar()
         self.log_path = self.dir / "collect_log.txt"
         self.window = dashboard.CollectWindow(self.app, self.car, moves_dir=self.dir, log_path=self.log_path)
+        self.window.memory_var.set(False)                               # these tests are of the plain search (the memory has its own)
         self.addCleanup(self.window.close)
         self.now = time.monotonic()
         self.frame = 0
@@ -138,6 +139,7 @@ class CollectBase(unittest.TestCase):
             self.write_move(name)
         self.window.close()
         self.window = dashboard.CollectWindow(self.app, self.car, moves_dir=self.dir, log_path=self.log_path)
+        self.window.memory_var.set(False)                               # these tests are of the plain search (the memory has its own)
         self.addCleanup(self.window.close)
         return self.window
 

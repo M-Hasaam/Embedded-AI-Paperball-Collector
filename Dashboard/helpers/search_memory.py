@@ -10,20 +10,22 @@ the car looks at its place from near.
 import math
 from dataclasses import dataclass
 
+from helpers.calibration import load_approach
 from helpers.goal_area import forward, heading_to
 from helpers.work_area import inset
 
 CELL_CM = 20.0
-LOOK_RANGE_CM = 120.0           # how far ahead of the camera a look marks (a ball farther off is not reliably made out)
+LOOK_RANGE_CM = load_approach()["look_range_cm"]     # how far ahead of the camera a look marks (a ball farther off is not reliably
+#                                                      made out); in calibration/approach.json
 SURE_RANGE_CM = 80.0            # a ball not in the picture only counts as gone when the camera looks at its place from this near
 MISSES = 3                      # ... in this many pictures in a row
 MERGE_CM = 15.0                 # a ball this near an old estimate (or as near as the two are unsure together) is that ball
 MIN_SPREAD_CM = 6.0
 SURE_SPREAD, ROUGH_SPREAD = 0.10, 0.20     # how unsure an estimate is, as a share of the distance: calibrated camera, or not
 PICKED_CM = 40.0                # a pick forgets the ball this near the claw ...
-REOPEN_CM = 70.0                # ... and searches the floor this near it again: a ball that was taken for it is still there
+REOPEN_CM = 35.0                # ... and searches the floor this near it again: a ball that was taken for it is still there
 VIEW_CM = 70.0                  # a remembered ball is approached from this far
-VIEW_TURN_DEG = -45.0           # facing this far to the right of it, so that the three search turns to the left sweep across it
+VIEW_TURN_DEG = -20.0           # facing this far to the right of it: it is in view, and the search turns to the left sweep across it
 MIN_GAIN_CELLS = 6              # a place to search from must have at least this many unsearched cells within reach
 SPOT_STEP_CM = 100.0            # the places looked from are on a grid this fine
 COST_CELLS_PER_CM = 1.0 / CELL_CM     # driving 20 cm costs as much as one cell is worth
@@ -143,6 +145,10 @@ class SearchMemory:
         """A ball was picked up at `place` (where the claw is): forget the one nearest it, and let the floor round it count as not
         searched: two balls near each other can have been one estimate. Returns the ball forgotten, or None."""
         self.unmark_disc(place[0], place[1], REOPEN_CM)
+        return self.forget_near(place, radius)
+
+    def forget_near(self, place, radius):
+        """Forget the ball nearest `place` if it is within `radius` of it; returns it, or None."""
         ball = self.nearest_ball(place)
         if ball is None or math.hypot(ball.x - place[0], ball.y - place[1]) > radius:
             return None

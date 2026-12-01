@@ -8,7 +8,7 @@ from helpers.paths import constants_file
 
 SPEED_AT_100_CM_S = 30.0                  # the car's speed at 100% until the Test drive says otherwise
 RAILS = (1.0, 0.951)                      # the servo supply display scale: arm, gripper (meter voltage / voltage shown)
-APPROACH = {"size_cm_px": 3000.0, "turn_short_deg": 1.0, "camera_margin_cm": 5.0}
+APPROACH = {"size_cm_px": 3000.0, "turn_short_deg": 1.0, "camera_margin_cm": 5.0, "look_range_cm": 120.0}
 VIEW = (55.0, 18.0)                       # the camera's view angle (degrees) and how far ahead of the turning point it sits (cm)
 
 
@@ -46,7 +46,8 @@ def load_approach(path=None):
     data = _read(constants_file("approach.json") if path is None else path)
     return {"size_cm_px": _number(data, "size_cm_px", APPROACH["size_cm_px"], 100.0, 100000.0),
             "turn_short_deg": _number(data, "turn_short_deg", APPROACH["turn_short_deg"], 0.0, 10.0),
-            "camera_margin_cm": _number(data, "camera_margin_cm", APPROACH["camera_margin_cm"], 0.0, 50.0)}
+            "camera_margin_cm": _number(data, "camera_margin_cm", APPROACH["camera_margin_cm"], 0.0, 50.0),
+            "look_range_cm": _number(data, "look_range_cm", APPROACH["look_range_cm"], 30.0, 400.0)}
 
 
 def load_view(path=None):
