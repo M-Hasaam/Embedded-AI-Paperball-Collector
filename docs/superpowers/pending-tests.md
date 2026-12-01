@@ -1,15 +1,20 @@
 # Pending tests: simulation, goal area, work area and obstacles
 
-Open minor issues as of 2026-12-01. For each: the test to write first (it should fail), then the likely fix. None of these tests
-exists yet, and the issues were found by review or by reading the code, so confirm each with its test.
+**Done on 2026-12-02** (branch `search-memory`). All 13 tests were written. 12 failed first, so those issues were real, and are
+fixed; test 3 passed at once (Clear path does stop a drive to a search spot) and stays as a guard. Full run afterwards: 1000
+tests pass (about 6 minutes), and random layouts run safely (`RandomLayoutTest`).
+
+One more finding, not fixed (same with the memory off): a block beside the straight way back to the goal area is not in the
+front sensor's beam, so the car can clip its corner while it brings a ball (random layout, seed 11). The car would need to
+remember or see blocks sideways to avoid it.
+
+The text below is the original list, kept for the reasons behind each test.
 
 Run one test file from the repository root:
 
 ```
 py -3.12 -m unittest discover -s Dashboard/tests -p test_collect_window.py
 ```
-
-All tests (about 5 minutes): the same command without `-p ...`. Last full run: 831 passed.
 
 ## Summary
 

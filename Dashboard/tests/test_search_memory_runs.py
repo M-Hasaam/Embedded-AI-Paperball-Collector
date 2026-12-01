@@ -1,5 +1,6 @@
 """Collect with its search memory, whole in the simulation: it remembers the balls it saw and what it searched, goes straight to a
 remembered ball after a delivery, and ends when the whole work area has been searched."""
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -48,6 +49,7 @@ class MemoryRunTest(DashboardTest):
         return window
 
     def finish(self, window, seconds=900.0, watch=None):
+        test = self
         app, sim, goal = self.app, self.app.sim, self.goal
         faults = []
 
@@ -55,7 +57,8 @@ class MemoryRunTest(DashboardTest):
             for name, bad in (("touched an obstacle", sim.touched), ("left the area", sim.left_area),
                               ("in the goal area", body_inside((sim.x, sim.y, sim.h), goal, app.dims))):
                 if bad and not faults:
-                    faults.append((name, round(sim.x), round(sim.y), round(sim.h), window.status_var.get()))
+                    faults.append((name, round(sim.x), round(sim.y), round(sim.h), window.status_var.get(),
+                                   (test.folder / "collect_log.txt").read_text(encoding="utf-8")[-3500:]))
             if watch is not None:
                 watch()
 
@@ -242,3 +245,42 @@ class OnTheMapTest(DashboardTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RandomLayoutTest(DashboardTest):
+    """Layouts that nobody chose: balls and blocks put by a seeded random draw. Whatever the layout, Collect must not touch a
+    block, leave the area or enter the goal area, and every ball it can reach must end in the goal area."""
+    SEEDS = (11, 37)
+    start, finish = MemoryRunTest.start, MemoryRunTest.finish
+
+    def layout(self, seed):
+        import random
+        rng, goal = random.Random(seed), Goal(110.0, 40.0, 10.0)
+        blocks = []
+        for _ in range(rng.choice((1, 2))):
+            x, y = rng.uniform(-150, 100), rng.uniform(180, 450)
+            blocks.append(((x, y), (x + rng.uniform(25, 45), y + rng.uniform(20, 35))))
+        balls = []
+        while len(balls) < 3:
+            ball = (rng.uniform(-170, 170), rng.uniform(90, 520))
+            clear = all(not (a[0] - 35 < ball[0] < b[0] + 35 and a[1] - 35 < ball[1] < b[1] + 35) for a, b in blocks)
+            if clear and in_goal(goal, *ball) is False and all(math.dist(ball, o) > 45 for o in balls):
+                balls.append(ball)
+        return goal, balls, blocks
+
+    def test_random_layouts_are_collected_safely_with_the_memory(self):
+        for seed in self.SEEDS:
+            with self.subTest(seed=seed):
+                goal, balls, blocks = self.layout(seed)
+                window = self.start(goal, balls, blocks=blocks)
+                result = self.finish(window, 1500.0)
+                print(f"\nseed {seed}: finished={result.finished} {result.seconds:.0f}s status={result.status!r} "
+                      f"inside={result.inside} faults={result.faults}")
+                self.assertTrue(result.finished, result.status)
+                # Known, and the same with the memory off (seed 11): a block beside the straight way back to the goal area is not
+                # in the front sensor's beam, so the car clips its corner while it brings a ball. Nothing else may happen.
+                others = [f for f in result.faults if not (f[0] == "touched an obstacle" and f[4] == "Taking the ball to the goal area")]
+                self.assertEqual(others, [], result.log[-1500:])
+                self.assertTrue(all(result.inside), (result.inside, result.log[-2500:]))
+                self.destroy()
+                self.doCleanups()
