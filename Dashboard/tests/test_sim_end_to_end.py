@@ -77,7 +77,7 @@ class WholeRunTest(DashboardTest):
         self.assertTrue(finished, f"still going: {window.status_var.get()}{chr(10)}{story}")
         self.assertEqual(faults[:3], [], story)
         self.assertEqual([in_goal(goal, *b) for b in sim.balls], [True], story)
-        self.assertIn("search spot", (self.folder / "collect_log.txt").read_text(encoding="utf-8"))
+        self.assertIn("driving to a place not searched yet", (self.folder / "collect_log.txt").read_text(encoding="utf-8"))      # (the memory is on)
 
     def test_two_of_three_balls_and_then_home(self):
         status, inside, story = self.run_collect(Goal(-90.0, 60.0), [(10.0, 90.0), (50.0, 40.0), (-20.0, 150.0)], 400.0,

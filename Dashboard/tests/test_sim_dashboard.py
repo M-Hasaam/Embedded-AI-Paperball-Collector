@@ -13,7 +13,7 @@ import dashboard  # noqa: E402
 from helpers.car_dims import load_dims  # noqa: E402
 from helpers.goal_area import Goal  # noqa: E402
 from helpers.grab_spot import GrabSpot, load_spot, save_spot  # noqa: E402
-from helpers.work_area import WorkArea  # noqa: E402
+from helpers.work_area import WorkArea, inset as dashboard_inset  # noqa: E402
 from helpers.sim_camera import SimCamera, SimDetector  # noqa: E402
 from sim_support import DashboardTest, tearDownModule  # noqa: E402,F401
 
@@ -624,6 +624,51 @@ class WorkAreaOnTheMapTest(DashboardTest):
             self.map.random_button.invoke()
             self.assertEqual(len(self.app.sim.balls), 5)
             self.assertTrue(all(self.app.work_area.contains(b) for b in self.app.sim.balls), self.app.sim.balls)
+
+    def test_the_area_cannot_be_changed_while_collecting(self):                                    # pending test 2
+        self.app.set_goal(Goal(80.0, 80.0))
+        self.app.sim.balls = [[0.0, 80.0]]
+        self.assertTrue(self.app.collect_window.collect(), self.app.collect_window.status_var.get())
+        before = self.app.work_area
+        self.type_size("800", "300")
+        self.assertEqual(self.app.work_area, before)
+        self.assertEqual((self.map.area_length_var.get(), self.map.area_width_var.get()), (f"{before.length:g}", f"{before.width:g}"))
+        self.assertIn("while", self.map.status_var.get() + self.app.runner.status)
+        self.map.area_var.set(False)
+        self.map.apply_area()
+        self.assertIsNotNone(self.app.work_area)                              # nor switched off
+        self.assertTrue(self.map.area_var.get())
+
+    def test_the_area_can_be_changed_when_nothing_runs(self):
+        self.type_size("800", "300")
+        self.assertEqual((self.app.work_area.length, self.app.work_area.width), (800.0, 300.0))
+
+    def test_clear_path_stops_a_drive_to_a_search_spot(self):                                      # pending test 3
+        self.app.set_goal(Goal(80.0, 80.0))
+        self.app.sim.balls = []
+        window = self.app.collect_window
+        for memory in (True, False):
+            window.stop()
+            self.step(0.5)
+            window.memory_var.set(memory)
+            self.assertTrue(window.collect(), window.status_var.get())
+            self.assertTrue(self.step_until(lambda: window._to_spot, 200.0, dt=0.05), window.status_var.get())
+            self.app.path_clear()
+            self.step(5.0)
+            self.assertFalse(window.active, memory)
+            self.assertFalse(self.app.runner.active, memory)
+            was = (self.app.sim.x, self.app.sim.y)
+            self.step(2.0)
+            self.assertEqual((self.app.sim.x, self.app.sim.y), was)
+
+    def test_a_point_outside_the_area_is_shown_where_it_will_be_driven(self):                      # pending test 8
+        self.map.waypoints = [(400.0, 100.0)]                                 # the area ends at x 200
+        self.map.run_button.invoke()
+        self.step(0.5)
+        x, y = self.map.waypoints[0]
+        self.assertTrue(self.app.work_area.contains((x, y), dashboard_inset(self.app.dims)), (x, y))
+        self.draw()
+        self.assertIn("moved", self.map.status_var.get())
 
     def test_perfect_stands_beside_the_speed_choices(self):
         self.assertEqual(str(self.map.perfect_button.master), str(self.app.speed_buttons[0].master))
