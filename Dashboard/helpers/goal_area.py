@@ -119,15 +119,25 @@ def crosses(a, b, goal, dims, spare=0.0):
     return math.hypot(ax + t * dx, ay + t * dy) < least
 
 
-def way_round(a, b, goal, dims):
+def way_round(a, b, goal, dims, inside=None):
     """The places to go by between a and b (both outside the keep-out) so that no straight stretch enters it; empty when the
-    straight way is clear."""
+    straight way is clear. inside(place): which places may be gone by; the shorter side round is taken if all of its places may,
+    else the longer, and None when neither will do."""
     if not crosses(a, b, goal, dims, LEG_SPARE_CM):
         return []
     radius = keepout(goal, dims)
     ring = max(radius + RING_OUT_CM, radius / math.cos(math.radians(ARC_STEP_DEG / 2.0)) + 1.0)
     start = math.atan2(a[1] - goal.y, a[0] - goal.x)
-    sweep = (math.atan2(b[1] - goal.y, b[0] - goal.x) - start + math.pi) % (2.0 * math.pi) - math.pi      # the shorter side
+    shorter = (math.atan2(b[1] - goal.y, b[0] - goal.x) - start + math.pi) % (2.0 * math.pi) - math.pi
+    for sweep in (shorter, shorter - math.copysign(2.0 * math.pi, shorter)):
+        out = _round(a, b, goal, dims, ring, start, sweep)
+        if inside is None or all(inside(place) for place in out):
+            return out
+    return None
+
+
+def _round(a, b, goal, dims, ring, start, sweep):
+    """The places of the way round that goes `sweep` radians round the circle from a's side."""
     steps = max(1, math.ceil(abs(sweep) / math.radians(ARC_STEP_DEG)))
     arc = [(goal.x + ring * math.cos(start + sweep * i / steps), goal.y + ring * math.sin(start + sweep * i / steps))
            for i in range(steps + 1)]
