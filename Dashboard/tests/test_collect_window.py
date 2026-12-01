@@ -454,25 +454,48 @@ class CollectWindowTest(CollectBase):
         self.assertIsNone(self.app.collect_window)
 
 
-class GoalAreaTest(CollectBase):
+class GoalBase(CollectBase):
+    """The helpers for Collect with a goal area."""
+
     def goal_collect(self, goal=Goal(0.0, 150.0, 20.0), keep=False):
         self.app.goal = goal
         self.ready_to_collect()
         self.window.release_to_var.set("goal")
-        self.window.keep_var.set(keep)
+        self.window.mode_var.set("auto" if keep else "count")
+        self.window.count_var.set("1")
+        self.window.home_var.set(False)                              # coming back has tests of its own
 
     def pose(self, x, y, heading=0.0):
         """Where the car is, for the fake car and for the camera's estimates alike."""
         self.car.place = (x, y, heading)
         self.app.tracker.x, self.app.tracker.y, self.app.tracker.heading = x, y, heading
 
+    def approach_until_it_stops(self, approach):
+        for _ in range(40):
+            self.now += 0.1
+            self.reading(40.0)
+            self.feed()
+            if not approach.active:
+                return
+        self.fail(approach.status)
+
+    def run_search_step(self, boxes=()):
+        for _ in range(45):
+            self.now += 0.1
+            self.reading(None)
+            self.feed(boxes=boxes)
+        self.car.busy = False
+
+
+class GoalAreaTest(GoalBase):
     def test_it_releases_at_the_start_and_stops_after_one_ball_unless_told(self):
-        self.assertEqual((self.window.release_to_var.get(), self.window.keep_var.get()), ("start", False))
+        self.assertEqual((self.window.release_to_var.get(), self.window.mode_var.get(), self.window.count_var.get(),
+                          self.window.home_var.get()), ("start", "count", "1", True))
 
     def test_the_simulation_starts_with_the_goal_area_and_keeps_going(self):
         self.app.sim = object()
         window = self.reopened("pick", "release")
-        self.assertEqual((window.release_to_var.get(), window.keep_var.get()), ("goal", True))
+        self.assertEqual((window.release_to_var.get(), window.mode_var.get(), window.home_var.get()), ("goal", "auto", True))
 
     def test_without_a_goal_area_it_says_so_and_does_not_drive(self):
         self.goal_collect(goal=None)
@@ -591,15 +614,6 @@ class GoalAreaTest(CollectBase):
         self.approach_until_it_stops(first)
         return first
 
-    def approach_until_it_stops(self, approach):
-        for _ in range(40):
-            self.now += 0.1
-            self.reading(40.0)
-            self.feed()
-            if not approach.active:
-                return
-        self.fail(approach.status)
-
     def test_a_blocked_approach_drives_to_the_other_side_of_the_ball(self):
         first = self.blocked_once()
         self.assertNotIn("start_drive", self.car.kinds())             # the hop was never made
@@ -630,13 +644,6 @@ class GoalAreaTest(CollectBase):
             if not self.window.active:
                 break
         self.assertEqual(self.window.status_var.get(), "Stopped: no more balls, 1 left beside the goal")
-
-    def run_search_step(self, boxes=()):
-        for _ in range(45):
-            self.now += 0.1
-            self.reading(None)
-            self.feed(boxes=boxes)
-        self.car.busy = False
 
     def test_stop_ends_the_drive_round(self):
         self.blocked_once()
@@ -673,10 +680,10 @@ class GoalAreaTest(CollectBase):
         self.assertEqual(self.window.status_var.get(), "Done: 1 ball delivered")
         self.assertIn("Done: 1 ball delivered", self.log_path.read_text(encoding="utf-8"))
 
-    def test_released_at_the_start_it_stops_after_one_ball_even_if_keeping_on_is_ticked(self):
+    def test_released_at_the_start_it_stops_after_one_ball_even_if_auto_is_chosen(self):
         # the ball just released lies right in front of the car: it would be picked up again, and again
         self.ready_to_collect()
-        self.window.keep_var.set(True)
+        self.window.mode_var.set("auto")
         self.run_until_picked()
         self.run_for(0.2)
         self.car.busy = False
@@ -688,19 +695,155 @@ class GoalAreaTest(CollectBase):
         self.assertFalse(self.window.active)
         self.assertIn("released", self.window.status_var.get())
 
-    def test_keeping_on_can_only_be_ticked_for_the_goal_area(self):
-        self.run_for(0.1)
-        self.assertEqual(str(self.window.keep_box.cget("state")), "disabled")        # release at the start
+    def test_how_many_and_coming_back_can_only_be_chosen_for_the_goal_area(self):
+        def states():
+            self.run_for(0.1)
+            return {str(w.cget("state")) for w in (self.window.auto_button, self.window.count_button, self.window.count_box,
+                                                   self.window.home_box)}
+
+        self.assertEqual(states(), {"disabled"})                                      # release at the start
         self.window.release_to_var.set("goal")
-        self.run_for(0.1)
-        self.assertEqual(str(self.window.keep_box.cget("state")), "normal")
+        self.assertEqual(states(), {"normal"})
         self.window.bring_var.set(False)
-        self.run_for(0.1)
-        self.assertEqual(str(self.window.keep_box.cget("state")), "disabled")
+        self.assertEqual(states(), {"disabled"})
 
     def test_not_keeping_on_one_ball_is_all(self):
         self.delivered_one(keep=False)
         self.assertFalse(self.window.active)
+
+
+class HowManyAndComingBackTest(GoalBase):
+    """Auto (until no ball is found) or a number of balls; and coming back to the start when the run is done."""
+
+    def start_run(self, mode="count", count="1", home=False):
+        self.goal_collect()
+        self.window.mode_var.set(mode)
+        self.window.count_var.set(count)
+        self.window.home_var.set(home)
+        self.run_until_picked()                                       # Collect was pressed at (5, 7, 30)
+        self.run_for(0.2)
+
+    def finish_delivery(self):
+        delivery = self.window.delivery
+        for _ in range(80):
+            self.car.busy = False                                     # every drive ends at once
+            self.reading(None)
+            self.run_for(0.1)
+            if self.window.delivery is not delivery or not delivery.active:
+                break
+
+    def pick_again(self):
+        for _ in range(100):
+            self.now += 0.1
+            self.reading(16.0)
+            judging = self.window.approach._state in ("picking", "verifying")
+            self.feed(boxes=() if judging else (BOX,))
+            if not self.window.approach.active:
+                break
+        self.assertIs(self.window.approach.ok, True, self.window.approach.status)
+        self.run_for(0.2)
+
+    def search_until_done(self):
+        for _ in range(14):
+            if self.window.approach.active:
+                self.run_search_step()
+
+    def homeward(self):
+        return [c for c in self.returns() if c == ("start_return", 5.0, 7.0, 30.0)]
+
+    def test_it_stops_after_the_number_of_balls_asked_for(self):
+        self.start_run(count="2")
+        self.finish_delivery()
+        self.assertTrue(self.window.active)                           # one more to go
+        self.pick_again()
+        last = self.window.approach
+        self.finish_delivery()
+        self.run_for(1.0)
+        self.assertFalse(self.window.active)
+        self.assertIs(self.window.approach, last)                     # no third approach
+        self.assertEqual(self.window.status_var.get(), "Done: 2 balls delivered")
+
+    def test_one_ball_asked_for_ends_as_before(self):
+        self.start_run(count="1")
+        self.finish_delivery()
+        self.assertFalse(self.window.active)
+        self.assertEqual(self.window.status_var.get(), "Done: released in the goal area")
+        self.assertEqual(self.homeward(), [])
+
+    def test_fewer_balls_than_asked_for_is_said(self):
+        self.start_run(count="3")
+        self.finish_delivery()
+        self.search_until_done()
+        self.assertFalse(self.window.active)
+        self.assertEqual(self.window.status_var.get(), "Done: 1 of 3 balls delivered, no more balls")
+
+    def test_a_number_that_makes_no_sense_is_refused(self):
+        self.goal_collect()
+        for typed in ("", "abc", "0", "-2", "1.5", "1000"):
+            self.window.count_var.set(typed)
+            self.assertFalse(self.window.collect(self.now), typed)
+            self.assertIn("how many", self.window.status_var.get())
+        self.assertEqual(self.car.calls, [])
+        self.window.mode_var.set("auto")                              # the number does not matter then
+        self.assertTrue(self.window.collect(self.now))
+
+    def test_after_the_last_ball_asked_for_it_comes_back_to_the_start(self):
+        self.start_run(count="1", home=True)
+        self.finish_delivery()
+        self.assertTrue(self.window.active)
+        self.assertEqual(len(self.homeward()), 1)
+        self.assertEqual(self.window.status_var.get(), "Coming back to the start")
+        self.run_for(1.0)
+        self.assertTrue(self.window.active)                           # still on the way
+        self.car.busy = False
+        self.run_for(0.2)
+        self.assertFalse(self.window.active)
+        self.assertEqual(self.window.status_var.get(), "Done: released in the goal area, back at the start")
+        self.assertIn("back at the start", self.log_path.read_text(encoding="utf-8"))
+
+    def test_with_no_more_balls_it_comes_back_too(self):
+        self.start_run(mode="auto", home=True)
+        self.finish_delivery()
+        self.assertEqual(self.homeward(), [])                         # not while it is still looking
+        self.search_until_done()
+        self.assertEqual(len(self.homeward()), 1)
+        self.car.busy = False
+        self.run_for(0.2)
+        self.assertEqual(self.window.status_var.get(), "Done: 1 ball delivered, back at the start")
+
+    def test_finding_nothing_at_all_it_comes_back(self):
+        self.goal_collect(keep=True)
+        self.window.home_var.set(True)
+        self.assertTrue(self.window.collect(self.now))
+        self.search_until_done()
+        self.car.busy = False
+        self.run_for(0.2)
+        self.assertEqual(self.window.status_var.get(), "Stopped: no more balls, back at the start")
+
+    def test_a_way_back_that_fails_is_said(self):
+        self.start_run(home=True)
+        self.finish_delivery()
+        self.car.busy, self.car.motion_result, self.car.why = False, False, "obstacle ahead"
+        self.run_for(0.2)
+        self.assertFalse(self.window.active)
+        self.assertEqual(self.window.status_var.get(),
+                         "Done: released in the goal area, but could not get back to the start (obstacle ahead)")
+
+    def test_stop_ends_the_way_home(self):
+        self.start_run(home=True)
+        self.finish_delivery()
+        self.window.stop()
+        self.assertFalse(self.window.active)
+        self.assertEqual(self.car.calls[-1], ("stop",))
+        self.assertIn("stopped by you", self.window.status_var.get())
+        self.run_for(1.0)
+        self.assertFalse(self.window.active)
+
+    def test_a_run_you_stop_does_not_come_back(self):
+        self.start_run(home=True)
+        self.window.stop()
+        self.run_for(1.0)
+        self.assertEqual(self.homeward(), [])
 
 
 class WheelReadingTest(unittest.TestCase):

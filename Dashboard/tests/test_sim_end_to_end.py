@@ -13,7 +13,7 @@ from sim_support import DashboardTest, tearDownModule  # noqa: E402,F401
 
 
 class WholeRunTest(DashboardTest):
-    def run_collect(self, goal, balls, seconds, perfect=True):
+    def run_collect(self, goal, balls, seconds, perfect=True, count=None, home=False):
         self.build("--sim")
         app, sim = self.app, self.app.sim
         sim.perfect = perfect
@@ -22,6 +22,10 @@ class WholeRunTest(DashboardTest):
         self.step(0.5)
         app.open_collect_window()
         window = app.collect_window
+        if count is not None:
+            window.mode_var.set("count")
+            window.count_var.set(str(count))
+        window.home_var.set(home)
         self.assertTrue(window.collect(), window.status_var.get())
         intrusions = []
 
@@ -45,6 +49,15 @@ class WholeRunTest(DashboardTest):
         status, inside, story = self.run_collect(Goal(0.0, 100.0), [(40.0, 60.0), (0.0, 185.0)], 400.0)
         self.assertEqual(inside, [True, True], story)
         self.assertEqual(status, "Done: 2 balls delivered", story)
+
+    def test_two_of_three_balls_and_then_home(self):
+        status, inside, story = self.run_collect(Goal(-90.0, 60.0), [(10.0, 90.0), (50.0, 40.0), (-20.0, 150.0)], 400.0,
+                                                 perfect=False, count=2, home=True)
+        self.assertEqual(sum(inside), 2, story)
+        self.assertEqual(status, "Done: 2 balls delivered, back at the start", story)
+        sim = self.app.sim
+        self.assertLess(math.hypot(sim.x, sim.y), 6.0, story)
+        self.assertLess(abs((sim.h + 180.0) % 360.0 - 180.0), 5.0, story)
 
     def test_an_imperfect_car_and_camera_manage_too(self):
         status, inside, story = self.run_collect(Goal(80.0, 80.0), [(-20.0, 80.0), (30.0, -60.0)], 400.0, perfect=False)

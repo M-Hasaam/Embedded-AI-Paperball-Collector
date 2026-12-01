@@ -2579,9 +2579,13 @@ class CollectWindow:
     ROUND_CM = 35.0                   # a ball beside the goal area is tried again from this far on its other side
     MAX_ROUNDS = 4                    # drives round since the last delivery, after which a blocked ball is left at once ...
     MAX_BLOCKS = 12                   # ... and blocks after which Collect gives up
+    MAX_BALLS = 999                   # the largest number of balls that can be asked for
 
-    def __init__(self, app, car=None, moves_dir=MOVES_DIR, log_path=None):
+    def __init__(self, app, car=None, moves_dir=MOVES_DIR, log_path=None, host=None):
+        """A window of its own; or, given `host` (the simulation's single window), only what a simulation uses, shown inside it:
+        where to release, Collect, STOP, the status and the log."""
         self.app = app
+        embedded = host is not None
         self.car = car or DashboardCar(app)
         self.moves_dir = Path(moves_dir)
         self.log_path = Path(log_path) if log_path else data_file("collect_log.txt")     # every run is written here
@@ -2592,56 +2596,70 @@ class CollectWindow:
         self.delivery = None          # after a pick: bringing the ball back and releasing it
         self._home = self._release = None            # where Collect was pressed, and the release move, when it is to bring back
         self._bring = self._to_goal = self._keep = False    # this run: take the ball away, to the goal area, go on after it
+        self._limit = 1                              # how many balls this run is to deliver; None = until no ball is found
+        self._come_home = self._returning = False    # come back to the start when done; on the way there now
+        self._start_place, self._result = None, ""   # where Collect was pressed, and how the run had ended before that way
         self.delivered = 0
         self._final = ""                             # how this run ended, when that is more than the last part's own status
         self._detour = self._blocked = False         # driving round to a ball; the goal area just refused something
         self._blocked_ball, self._tried, self._blocks = None, [], 0
         self.samples = []             # (distance cm, bottom row) pairs for the camera calibration
         self.move = None              # the selected pick-up move, validated
-        win = self.win = tk.Toplevel(app.root)
-        win.title("Collect - drive to a paper ball and pick it up")
-        win.configure(bg=BG)
-        win.geometry("720x745+680+0" if getattr(app, "sim", None) is not None else "720x745+160+20")
-        win.minsize(560, 520)
-        win.protocol("WM_DELETE_WINDOW", self.close)
-        self.status_var = tk.StringVar(master=win, value="Tick 'Detect paper balls' and put a ball in front of the camera.")
+        if embedded:
+            win = self.win = tk.Frame(host, bg=BG)
+            win.pack(fill="both", expand=True)
+            hint = "Place the goal area on the map, add balls, then press Collect."
+        else:
+            win = self.win = tk.Toplevel(app.root)
+            win.title("Collect - drive to a paper ball and pick it up")
+            win.configure(bg=BG)
+            win.geometry("720x795+160+20")
+            win.minsize(560, 520)
+            win.protocol("WM_DELETE_WINDOW", self.close)
+            hint = "Tick 'Detect paper balls' and put a ball in front of the camera."
+        # teaching the camera and the grab spot, and choosing the moves: not shown in the simulation, which has its own
+        top = tk.Frame(win, bg=BG) if embedded else win
+        wide = 440 if embedded else 600
+        self.status_var = tk.StringVar(master=win, value=hint)
         self.distance_var = tk.StringVar(master=win, value="")
         self.spot_var = tk.StringVar(master=win, value=self._spot_text())
         self.move_var = tk.StringVar(master=win)
         self.release_var = tk.StringVar(master=win)
 
         def label(text, **kw):
-            return tk.Label(win, text=text, bg=BG, fg=kw.pop("fg", MUTED), font=(FONT, kw.pop("size", 9)), justify="left",
+            return tk.Label(top, text=text, bg=BG, fg=kw.pop("fg", MUTED), font=(FONT, kw.pop("size", 9)), justify="left",
                             anchor="w", **kw)
 
         label("1. Camera distances (optional, makes it more accurate). Put the ball at a measured distance from the lens, "
               "type it, Record. Do three or more different distances, then Fit and save.", wraplength=600).pack(fill="x", padx=12, pady=(10, 2))
-        cal = tk.Frame(win, bg=BG)
+        cal = tk.Frame(top, bg=BG)
         cal.pack(fill="x", padx=12, pady=2)
         tk.Label(cal, text="Distance (cm)", bg=BG, fg=TEXT, font=(FONT, 9)).pack(side="left")
         tk.Entry(cal, textvariable=self.distance_var, width=6, bg=CARD, fg=TEXT, insertbackground=TEXT, relief="flat").pack(side="left", padx=6)
         for text, command in (("Record", self._record_dialog), ("Clear", self.clear_samples), ("Fit and save", self.fit_and_save)):
             app._button(cal, text, command).pack(side="left", padx=(0, 6))
-        self.samples_box = tk.Listbox(win, bg=CARD, fg=TEXT, highlightthickness=1, highlightbackground=LINE, relief="flat",
+        self.samples_box = tk.Listbox(top, bg=CARD, fg=TEXT, highlightthickness=1, highlightbackground=LINE, relief="flat",
                                       font=(FONT, 9), height=5, activestyle="none", exportselection=False)
         self.samples_box.pack(fill="x", padx=12, pady=4)
         label("2. Grab spot: put the ball where the pick-up move works (the car stopped, ball steady in the picture), then press Set grab spot.",
               wraplength=600).pack(fill="x", padx=12, pady=(8, 2))
-        spot = tk.Frame(win, bg=BG)
+        spot = tk.Frame(top, bg=BG)
         spot.pack(fill="x", padx=12, pady=2)
         app._button(spot, "Set grab spot", self.set_grab_spot).pack(side="left")
         tk.Label(spot, textvariable=self.spot_var, bg=BG, fg=ACCENT, font=(FONT, 9, "bold")).pack(side="left", padx=10)
         label("3. Choose the pick-up move and press Collect. The car moves by itself: STOP, the arrow keys or closing this window stop it.",
               wraplength=600).pack(fill="x", padx=12, pady=(8, 2))
-        run = tk.Frame(win, bg=BG)
+        run = tk.Frame(top, bg=BG)
         run.pack(fill="x", padx=12, pady=2)
         self.combo = ttk.Combobox(run, textvariable=self.move_var, values=self.move_names(), width=24, state="readonly",
                                   postcommand=lambda: self.combo.configure(values=self.move_names()))
         self.combo.pack(side="left")
         self.combo.bind("<<ComboboxSelected>>", lambda e: self.select_move(self.move_var.get()))
-        app._button(run, "Collect", self._collect_dialog).pack(side="left", padx=8)
-        app._button(run, "STOP", self.stop, danger=True).pack(side="left")
-        back = tk.Frame(win, bg=BG)
+        self.collect_button = app._button(run, "Collect", self._collect_dialog)
+        self.collect_button.pack(side="left", padx=8)
+        self.stop_button = app._button(run, "STOP", self.stop, danger=True)
+        self.stop_button.pack(side="left")
+        back = tk.Frame(top, bg=BG)
         back.pack(fill="x", padx=12, pady=(4, 0))
         self.bring_var = tk.BooleanVar(master=win, value=True)
         tk.Checkbutton(
@@ -2656,25 +2674,51 @@ class CollectWindow:
         where = tk.Frame(win, bg=BG)
         where.pack(fill="x", padx=12, pady=(4, 0))
         self.release_to_var = tk.StringVar(master=win, value="goal" if simulated else "start")
-        self.keep_var = tk.BooleanVar(master=win, value=simulated)
+        self.mode_var = tk.StringVar(master=win, value="auto" if simulated else "count")     # auto / a number of balls
+        self.count_var = tk.StringVar(master=win, value="1")
+        self.home_var = tk.BooleanVar(master=win, value=True)
         look = dict(bg=BG, fg=TEXT, selectcolor=CARD_HI, activebackground=BG, activeforeground=TEXT, highlightthickness=0, bd=0,
                     takefocus=0, font=(FONT, 9), cursor="hand2")
         tk.Label(where, text="Release at:", bg=BG, fg=MUTED, font=(FONT, 9)).pack(side="left")
         for text, value in (("start", "start"), ("goal area", "goal")):
             tk.Radiobutton(where, text=text, value=value, variable=self.release_to_var, **look).pack(side="left", padx=(6, 0))
-        self.keep_box = tk.Checkbutton(where, text="Keep collecting until no ball is found", variable=self.keep_var,
+        many = tk.Frame(win, bg=BG)
+        many.pack(fill="x", padx=12, pady=(4, 0))
+        tk.Label(many, text="Collect:", bg=BG, fg=MUTED, font=(FONT, 9)).pack(side="left")
+        choice = dict(look, variable=self.mode_var, disabledforeground=MUTED)
+        self.auto_button = tk.Radiobutton(many, text="Auto (until no ball is found)", value="auto", **choice)
+        self.auto_button.pack(side="left", padx=(6, 0))
+        self.count_button = tk.Radiobutton(many, text="Number of balls:", value="count", **choice)
+        self.count_button.pack(side="left", padx=(12, 0))
+        self.count_box = tk.Entry(many, textvariable=self.count_var, width=4, justify="center", bg=CARD_HI, fg=TEXT,
+                                  disabledbackground=BG, disabledforeground=MUTED, insertbackground=TEXT, relief="flat",
+                                  highlightthickness=1, highlightbackground=LINE)
+        self.count_box.pack(side="left", padx=(4, 0))
+        self.count_box.bind("<FocusIn>", lambda e: self.mode_var.set("count"))     # typing a number chooses it
+        done = tk.Frame(win, bg=BG)
+        done.pack(fill="x", padx=12, pady=(4, 0))
+        self.home_box = tk.Checkbutton(done, text="Come back to the start when done", variable=self.home_var,
                                        disabledforeground=MUTED, **look)
-        self.keep_box.pack(side="left", padx=(18, 0))
+        self.home_box.pack(side="left")
         self.warn_var = tk.StringVar(master=win, value="")
-        tk.Label(win, textvariable=self.warn_var, bg=BG, fg=WARN, font=(FONT, 9, "bold"), wraplength=600, justify="left",
-                 anchor="w").pack(fill="x", padx=12)
-        tk.Label(win, textvariable=self.status_var, bg=BG, fg=TEXT, font=(FONT, 10, "bold"), wraplength=600, justify="left",
+        if embedded:
+            go = tk.Frame(win, bg=BG)
+            go.pack(fill="x", padx=12, pady=(8, 0))
+            self.collect_button = app._button(go, "Collect", self._collect_dialog)
+            self.collect_button.pack(side="left", fill="x", expand=True, padx=(0, 8))
+            self.stop_button = app._button(go, "STOP", self.stop, danger=True)
+            self.stop_button.pack(side="left", fill="x", expand=True)
+        else:                                       # the pretend camera never needs the warning
+            tk.Label(win, textvariable=self.warn_var, bg=BG, fg=WARN, font=(FONT, 9, "bold"), wraplength=wide, justify="left",
+                     anchor="w").pack(fill="x", padx=12)
+        tk.Label(win, textvariable=self.status_var, bg=BG, fg=TEXT, font=(FONT, 10, "bold"), wraplength=wide, justify="left",
                  anchor="w").pack(fill="x", padx=12, pady=(10, 4))
         self.log_box = tk.Listbox(win, bg=CARD, fg=TEXT, highlightthickness=1, highlightbackground=LINE, relief="flat",
-                                  font=(FONT, 9), height=12, activestyle="none", exportselection=False)
+                                  font=(FONT, 9), height=5 if embedded else 12, activestyle="none", exportselection=False)
         self.log_box.pack(fill="both", expand=True, padx=12, pady=(0, 12))
         self._choose_the_usual_moves()
-        win.after(50, self._loop)
+        if not embedded:               # in the simulation's window the dashboard ticks it, in step with the pretend car
+            win.after(50, self._loop)
 
     def _choose_the_usual_moves(self):
         """The usual pick-up and release moves are chosen already, where their files exist."""
@@ -2818,7 +2862,7 @@ class CollectWindow:
     @property
     def active(self):
         """The car is being driven by Collect: on the way to a ball, picking it up, or bringing it back."""
-        return self._detour or any(part is not None and part.active for part in (self.approach, self.delivery))
+        return self._detour or self._returning or any(part is not None and part.active for part in (self.approach, self.delivery))
 
     def collect(self, now=None):
         if self.active:
@@ -2841,6 +2885,10 @@ class CollectWindow:
         if to_goal and getattr(self.app, "goal", None) is None:
             self._status("Place the goal area on the path map first (or choose release at the start).")
             return False
+        limit = self._balls_asked_for() if to_goal else 1
+        if limit == 0:
+            self._status(f"Type how many balls to collect (a whole number from 1 to {self.MAX_BALLS}), or choose Auto.")
+            return False
         if bring:
             if not self.release_var.get():
                 self._status("Choose a release move first (or untick bringing the ball back).")
@@ -2853,8 +2901,11 @@ class CollectWindow:
         self.app.detector.error = ""
         self.app.detector.enabled = True
         self._home, self._release = home, release
-        # going on only with the goal area: a ball released at the start lies in front of the car and would be picked up again
-        self._bring, self._to_goal, self._keep = bring, to_goal, to_goal and self.keep_var.get()
+        # more than one only with the goal area: a ball released at the start lies in front of the car and would be picked up again
+        self._bring, self._to_goal, self._limit = bring, to_goal, limit
+        self._keep = limit != 1
+        self._come_home, self._returning, self._result = to_goal and self.home_var.get(), False, ""
+        self._start_place = self.car.position() if self._come_home else None
         self.delivered, self._final, self._detour, self._blocks, self._tried = 0, "", False, 0, []
         self.world.skipped = []
         if not self._new_approach(time.monotonic() if now is None else now):
@@ -2867,10 +2918,17 @@ class CollectWindow:
         self._status(self.approach.status)
         return True
 
+    def _balls_asked_for(self):
+        """How many balls the run is to deliver: None = until no ball is found, 0 = what is typed makes no sense."""
+        if self.mode_var.get() == "auto":
+            return None
+        typed = self.count_var.get().strip()
+        return int(typed) if typed.isdecimal() and 1 <= int(typed) <= self.MAX_BALLS else 0
+
     def _abort(self, reason):
         """Stop whatever is driving; returns the status it leaves (None when nothing was)."""
-        if self._detour:
-            self._detour = False                      # first: stopping the car calls back
+        if self._detour or self._returning:
+            self._detour = self._returning = False    # first: stopping the car calls back
             self._final = f"Stopped: {reason}"
             self.car.stop()
             self._log(self._final)
@@ -2922,13 +2980,20 @@ class CollectWindow:
             self.approach.status = "Stopped: the way to the ball leads into the goal area"
             self._log_progress()
             return self._go_round(now)
+        if "no more balls" not in self.approach.status:
+            return
         left = len(self.world.skipped)
         beside = f", {left} left beside the goal" if left else ""
-        if "no more balls" in self.approach.status and (self.delivered or left):
-            plural = "" if self.delivered == 1 else "s"
-            self._final = f"Done: {self.delivered} ball{plural} delivered{beside}" if self.delivered else self.approach.status + beside
+        if self.delivered and self._limit is not None:
+            self._final = f"Done: {self.delivered} of {self._limit} balls delivered, no more balls{beside}"
+        elif self.delivered:
+            self._final = self._delivered_text() + beside
+        elif left:
+            self._final = self.approach.status + beside
+        if self._final:
             self._log_progress()
             self._log(self._final)
+        self._come_back(self._final or self.approach.status)
 
     def _deliver(self, now):
         options, place = {}, self._home
@@ -2960,8 +3025,9 @@ class CollectWindow:
 
     def _show_choices(self):
         state = "normal" if self.bring_var.get() and self.release_to_var.get() == "goal" else "disabled"
-        if str(self.keep_box.cget("state")) != state:
-            self.keep_box.configure(state=state)
+        for choice in (self.auto_button, self.count_button, self.count_box, self.home_box):
+            if str(choice.cget("state")) != state:
+                choice.configure(state=state)
         warning = self._camera_warning()
         if self.warn_var.get() != warning:
             self.warn_var.set(warning)
@@ -2984,10 +3050,42 @@ class CollectWindow:
             return
         self.delivered += 1
         self._blocks, self._tried = 0, []
-        if self._keep:
-            self._log_progress()
+        self._log_progress()
+        if self._limit is None or self.delivered < self._limit:
             if not self._new_approach(now):
                 self._final = f"Stopped: could not go on after {self.delivered} delivered"
+            return
+        if self._keep:                                    # several were asked for: say how many, not only the last one's end
+            self._final = self._delivered_text()
+            self._log(self._final)
+        self._come_back(self._final or self.delivery.status)
+
+    def _delivered_text(self):
+        return f"Done: {self.delivered} ball{'' if self.delivered == 1 else 's'} delivered"
+
+    # ---- back to where Collect was pressed, when the run is done ---------
+    def _come_back(self, result):
+        """The run is over (as `result` says). If asked to, drive back to where it began, facing the same way."""
+        if not self._come_home:
+            return
+        self._log_progress()
+        self._result = result
+        if self.car.start_return(*self._start_place):
+            self._returning = True
+            self._log("  return : coming back to the start")
+        else:
+            self._final = f"{result}, but could not drive back to the start"
+            self._log(self._final)
+
+    def _tick_returning(self):
+        if self.car.connected() and self.car.motion_active():
+            return
+        self._returning = False
+        if self.car.connected() and self.car.motion_ok():
+            self._final = f"{self._result}, back at the start"
+        else:
+            self._final = f"{self._result}, but could not get back to the start ({self.car.failure()})"
+        self._log(self._final)
 
     def _go_round(self, now):
         """The goal area is between the car and the ball: try once more from the ball's other side, else leave the ball."""
@@ -3021,6 +3119,8 @@ class CollectWindow:
             self._final = "Stopped: could not go on, is the car connected?"
 
     def _current_status(self):
+        if self._returning:
+            return "Coming back to the start"
         if self._final:
             return self._final
         if self._detour:
@@ -3035,6 +3135,8 @@ class CollectWindow:
         was_active = self.active
         if self._detour:
             self._tick_detour(now)
+        elif self._returning:
+            self._tick_returning()
         elif self.approach.active:
             self.approach.tick(now)
             if not self.approach.active:
@@ -3086,8 +3188,14 @@ class CollectWindow:
         if self.bring_var.get():
             to_goal = self.release_to_var.get() == "goal"
             back = f" It then drives {'to the goal area' if to_goal else 'back here'} and releases the ball."
-            if to_goal and self.keep_var.get():
-                back += " It goes on until it finds no more balls."
+            if to_goal:
+                many = self._balls_asked_for()
+                if many is None:
+                    back += " It goes on until it finds no more balls."
+                elif many > 1:
+                    back += f" It goes on until {many} balls are delivered or it finds no more."
+                if self.home_var.get():
+                    back += " Then it comes back here."
         if messagebox.askokcancel("Collect", f"The car will drive by itself and the arm will move.{back} Is the area clear?",
                                   parent=self.win):
             self.collect()
