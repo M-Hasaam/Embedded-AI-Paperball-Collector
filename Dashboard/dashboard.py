@@ -109,7 +109,7 @@ TOF_STALE_S = 1.5                 # no gripper reading for this long = show "no 
 TOF_NEAR_MM = 80                 # this close or closer = something is in the jaws (picked), as fits the gripper with the 2.5:1 gears. The VL53L0X reads about 30-50 mm for anything closer than its 30 mm blind zone (a 1 cm object read 40)
 # The S3's ADC reads a few percent high, so the displayed servo-supply voltage is multiplied by these (arm, gripper).
 # To set one: meter voltage / voltage the dashboard shows now (gripper: 5.175 / 5.44 = 0.951).
-RAIL_DISPLAY_SCALE = (1.0, 0.951)
+RAIL_DISPLAY_SCALE = load_rails()                      # (arm, gripper), from calibration/servo_rails.json
 
 SERVO_NAMES = ["Gripper", "Elbow", "Shoulder", "Servo 4"]
 SERVO_MIN_ANGLES = [0, 80, 40, 0]         # hard limits: keep in sync with SERVO_ANGLE_MIN / SERVO_ANGLE_MAX in AI_Car.ino (it clamps too)
