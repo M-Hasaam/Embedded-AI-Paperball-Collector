@@ -1,6 +1,8 @@
 """The simulation's speed: its own clock runs 1x to 64x real time, in the same small steps whatever the speed."""
+import json
 import sys
 import time
+import tkinter as tk
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -259,6 +261,34 @@ class DelayedDriveCommandTest(DashboardTest):
         self.assertGreater(self.app.sim.y - was, 1.0)
         self.step(3.0)
         self.assertAlmostEqual(self.app.sim.y - was, 33.0, delta=3.0)
+
+
+class SpeedAt100KeptTest(DashboardTest):
+    """The Test drive's figure is a calibration: it is written to calibration/car_speed.json and is the same after a restart."""
+
+    def test_the_test_drive_keeps_its_figure_for_the_next_start(self):
+        self.build("--sim")
+        self.assertEqual(self.app.tracker.cm_per_s_100, 30.0)
+        with mock.patch.object(dashboard.simpledialog, "askfloat", return_value=81.0):
+            self.app._finish_test_drive(100)                                   # 81 cm in the 3 s of the drive
+        self.assertAlmostEqual(self.app.tracker.cm_per_s_100, 27.0)
+        self.assertEqual(json.loads((self.folder / "car_speed.json").read_text(encoding="utf-8")), {"cm_per_s_100": 27.0})
+        self.app.closing = True
+        again = dashboard.Dashboard(tk.Toplevel(self.win.master))
+        self.addCleanup(lambda: setattr(again, "closing", True))
+        self.assertAlmostEqual(again.tracker.cm_per_s_100, 27.0)
+
+    def test_a_cancelled_test_drive_changes_nothing(self):
+        self.build("--sim")
+        with mock.patch.object(dashboard.simpledialog, "askfloat", return_value=None):
+            self.app._finish_test_drive(100)
+        self.assertFalse((self.folder / "car_speed.json").exists())
+
+    def test_the_speed_typed_in_the_box_is_kept_too(self):
+        self.build("--sim")
+        self.app.path_window.speed_var.set("25.5")
+        self.app.path_window.apply_speed()
+        self.assertEqual(json.loads((self.folder / "car_speed.json").read_text(encoding="utf-8")), {"cm_per_s_100": 25.5})
 
 
 class SimulationProgramTest(unittest.TestCase):

@@ -4,9 +4,9 @@ import json
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
-from helpers.paths import data_file
+from helpers.paths import calibration_file
 
-DIMS_FILE = data_file("car_dims.json")
+DIMS_FILE = calibration_file("car_dims.json")
 
 
 @dataclass(frozen=True)

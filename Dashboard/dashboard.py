@@ -48,6 +48,7 @@ from helpers.sim_world import SimWorld
 from helpers.gripper_warmup import GripperWarmup
 from helpers.front_distance import ARM_REACHED_SHOULDER, GRIPPER_AHEAD_CM, front_distance
 from helpers.ball_approach import Approach, BallTracker, Reading, Telemetry
+from helpers.camera_calibration import Calibration
 from helpers.ball_distance import (CALIB_FILE, CalibrationError, DistanceModel, draw_guides, draw_spot_marker, load_model,
                                    save_model, ball_position)
 from helpers.elbow_limit import elbow_window
@@ -56,7 +57,8 @@ from helpers.grab_spot import SPOT_FILE, GrabSpot, GrabSpotError, load_spot, sav
 from helpers.mpu_log import MpuLog
 from helpers.path_settings import (ASSISTS, BRAKE_CM, ROLL_AHEAD_CM, ROLL_LAG_CM, ROLL_MIN_CM, SPEEDS, SWITCH, TRUSTS,
                                    Odometer, PathSettings, load_settings, save_settings, wheels_disagree)
-from helpers.paths import DATA_DIR, data_file
+from helpers.calibration import load_rails, load_speed, save_speed
+from helpers.paths import DATA_DIR, calibration_file, data_file
 from helpers.recorder import DEFAULT_RATE, RATES, FrameRecorder
 from helpers.sensor_watch import SensorWatch
 from helpers import touchpad
@@ -107,7 +109,7 @@ TOF_STALE_S = 1.5                 # no gripper reading for this long = show "no 
 TOF_NEAR_MM = 80                 # this close or closer = something is in the jaws (picked), as fits the gripper with the 2.5:1 gears. The VL53L0X reads about 30-50 mm for anything closer than its 30 mm blind zone (a 1 cm object read 40)
 # The S3's ADC reads a few percent high, so the displayed servo-supply voltage is multiplied by these (arm, gripper).
 # To set one: meter voltage / voltage the dashboard shows now (gripper: 5.175 / 5.44 = 0.951).
-RAIL_DISPLAY_SCALE = (1.0, 0.951)
+RAIL_DISPLAY_SCALE = load_rails()                      # (arm, gripper), from calibration/servo_rails.json
 
 SERVO_NAMES = ["Gripper", "Elbow", "Shoulder", "Servo 4"]
 SERVO_MIN_ANGLES = [0, 80, 40, 0]         # hard limits: keep in sync with SERVO_ANGLE_MIN / SERVO_ANGLE_MAX in AI_Car.ino (it clamps too)
@@ -1382,6 +1384,12 @@ class PathWindow:
             value = float(self.speed_var.get())
             if value > 0:
                 self.app.tracker.cm_per_s_100 = value
+                speed_file = getattr(self.app, "speed_file", None)
+                if speed_file is not None:
+                    try:
+                        save_speed(speed_file, value)
+                    except OSError:
+                        pass
         except ValueError:
             pass
 
@@ -2896,6 +2904,8 @@ class CollectWindow:
         self._detour = self._blocked = False         # driving round to a ball; the goal area just refused something
         self._blocked_ball, self._tried, self._blocks = None, [], 0
         self.samples = []             # (distance cm, bottom row) pairs for the camera calibration
+        self.calibration = None       # the camera calibration by the car driving back, once pressed (see helpers/camera_calibration.py)
+        self._calibration_over = True
         self.move = None              # the selected pick-up move, validated
         if embedded:
             win = self.win = tk.Frame(host, bg=BG)
@@ -2922,8 +2932,18 @@ class CollectWindow:
             return tk.Label(top, text=text, bg=BG, fg=kw.pop("fg", MUTED), font=(FONT, kw.pop("size", 9)), justify="left",
                             anchor="w", **kw)
 
-        label("1. Camera distances (optional, makes it more accurate). Put the ball at a measured distance from the lens, "
-              "type it, Record. Do three or more different distances, then Fit and save.", wraplength=600).pack(fill="x", padx=12, pady=(10, 2))
+        label("1. Camera distances (optional, makes it more accurate). Put one ball in front of the camera, type how far it is from "
+              "the lens, and press Calibrate by driving back: the car reverses in steps and does the rest (it needs about 1.5 m of clear "
+              "floor behind it).", wraplength=600).pack(fill="x", padx=12, pady=(10, 2))
+        auto = tk.Frame(top, bg=BG)
+        auto.pack(fill="x", padx=12, pady=2)
+        tk.Label(auto, text="Ball is this far from the lens (cm)", bg=BG, fg=TEXT, font=(FONT, 9)).pack(side="left")
+        self.first_var = tk.StringVar(master=win, value="20")
+        tk.Entry(auto, textvariable=self.first_var, width=6, bg=CARD, fg=TEXT, insertbackground=TEXT, relief="flat").pack(side="left", padx=6)
+        self.calibrate_button = app._button(auto, "Calibrate by driving back", self._calibrate_dialog)
+        self.calibrate_button.pack(side="left")
+        label("Or by hand: put the ball at a measured distance from the lens, type it, Record. Do three or more different "
+              "distances, then Fit and save.", wraplength=600).pack(fill="x", padx=12, pady=(6, 2))
         cal = tk.Frame(top, bg=BG)
         cal.pack(fill="x", padx=12, pady=2)
         tk.Label(cal, text="Distance (cm)", bg=BG, fg=TEXT, font=(FONT, 9)).pack(side="left")
@@ -3084,6 +3104,63 @@ class CollectWindow:
         self._status(f"Recorded {float(distance_cm):g} cm ({len(self.samples)} so far)")
         return True
 
+    def _calibrate_dialog(self):
+        """The button: the car is about to drive backwards with nothing to see behind it, so the person says the floor is clear."""
+        if getattr(self.app, "sim", None) is None and not messagebox.askokcancel(
+                "Calibrate the camera", "The car will drive backwards up to 150 cm, in small steps. Is the floor behind it clear?",
+                parent=self.win):
+            return False
+        return self.calibrate_by_driving(self.first_var.get())
+
+    def calibrate_by_driving(self, ball_cm, now=None, path=CALIB_FILE):
+        """The car reverses from a ball `ball_cm` from the camera lens, records the ball's place in the picture at each stop, and
+        keeps the fitted curve (see helpers/camera_calibration.py). Returns whether it started."""
+        if self.active:
+            self._status("Wait until the car has stopped first.")
+            return False
+        try:
+            cm = float(str(ball_cm).replace(",", ".").strip())
+        except ValueError:
+            cm = None
+        if cm is None or not 5.0 <= cm <= 100.0:
+            self._status("Type how far the ball is from the camera lens: 5 to 100 cm.")
+            return False
+        if not self.car.connected():
+            self._status("The car is not connected.")
+            return False
+        self.app.detect_var.set(True)                               # the ball has to be found in the picture
+        toggled = getattr(self.app, "_detect_toggled", None)
+        if toggled is not None:
+            toggled()
+        self.calibration = Calibration(self.world, self.car, cm, save=lambda model: save_model(path, model))
+        if not self.calibration.start(time.monotonic() if now is None else now):
+            self._status("The car is not connected.")
+            return False
+        self._calibration_over = False
+        self._status(self.calibration.status)
+        return True
+
+    def _tick_calibration(self, now):
+        cal = self.calibration
+        if cal.active:
+            cal.tick(now)
+            self._status(cal.status)
+            if cal.active:
+                return
+        if self._calibration_over:
+            return
+        self._calibration_over = True
+        for line in cal.log:
+            self._log(f"calibration: {line}")
+        if cal.ok:
+            self.app.distance_model = cal.model
+            self.samples = list(cal.samples)
+            self._refresh_samples(cal.model.errors())
+            lines = getattr(self.app, "lines_var", None)
+            if lines is not None:
+                lines.set(True)                                     # so that the result can be checked on the picture
+            self._status(cal.status + ". The distance lines are on: a ball should have its bottom edge on its line.")
+
     def clear_samples(self):
         self.samples = []
         self._refresh_samples()
@@ -3157,7 +3234,7 @@ class CollectWindow:
     def active(self):
         """The car is being driven by Collect: on the way to a ball, picking it up, or bringing it back."""
         return (self._detour or self._returning or self._to_spot
-                or any(part is not None and part.active for part in (self.approach, self.delivery)))
+                or any(part is not None and part.active for part in (self.approach, self.delivery, self.calibration)))
 
     def collect(self, now=None):
         if self.active:
@@ -3237,7 +3314,7 @@ class CollectWindow:
             self.travel.stop()
             self._log(self._final)
             return self._final
-        for part in (self.approach, self.delivery):
+        for part in (self.approach, self.delivery, self.calibration):
             if part is not None and part.active:
                 part.abort(reason)
                 return part.status
@@ -3555,6 +3632,8 @@ class CollectWindow:
         """show=False: the caller writes the log box out itself (show_log), once for many ticks."""
         self._show_choices()
         self._feed()
+        if self.calibration is not None:
+            self._tick_calibration(now)
         if self.approach is None:
             return
         was_active = self.active
@@ -3751,7 +3830,7 @@ class Dashboard:
         self.spin_var = tk.StringVar(value="Turning speed: --")
         self.tilt_var = tk.StringVar(value="Tilt: --")
         self.accel_var = tk.StringVar(value="Accel: --")
-        self.floor_file = data_file("floor_level.json")                # "Set as flat" is remembered here
+        self.floor_file = calibration_file("floor_level.json")                # "Set as flat" is remembered here
         self.floor = Floor(load_zero(self.floor_file))
         self.wheel_speed = 0.0         # cm/s by the wheel encoders, for "is the car standing still?"
         self.mpu_watch = SensorWatch()                  # notices a motion sensor that stopped giving new readings
@@ -3791,8 +3870,9 @@ class Dashboard:
         self.saved = 0
 
         # Path map: dead reckoning from the gyro heading + wheel-encoder distance
-        self.tracker = PathTracker()
-        self.path_settings_file = data_file("path_settings.json")
+        self.speed_file = calibration_file("car_speed.json")           # the car's speed at 100%, from the Test drive
+        self.tracker = PathTracker(load_speed(self.speed_file, CM_PER_S_AT_100))
+        self.path_settings_file = calibration_file("path_settings.json")
         self.path_settings = load_settings(self.path_settings_file)
         self.odometer = Odometer()     # the distance along the way from the two wheel counters
         self.hand_stop = ""            # why driving forward by hand was just slowed, stopped or refused
@@ -5510,6 +5590,10 @@ class Dashboard:
                                          minvalue=1, maxvalue=2000)
         if measured:
             self.tracker.cm_per_s_100 = measured / TEST_DRIVE_S / (speed / 100.0)
+            try:
+                save_speed(self.speed_file, self.tracker.cm_per_s_100)           # kept: it is the same after a restart
+            except OSError:
+                pass
             if self.path_window:
                 self.path_window.speed_var.set(f"{self.tracker.cm_per_s_100:.1f}")
             self.runner.status = f"Calibrated: {self.tracker.cm_per_s_100:.1f} cm/s at 100%"

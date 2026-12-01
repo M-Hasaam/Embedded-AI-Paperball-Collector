@@ -50,6 +50,7 @@ class DashboardTest(unittest.TestCase):
                  for name in ("CAR_ADDRESS_FILE", "SERVO_MEMORY_FILE", "SPOT_FILE", "CALIB_FILE", "DIMS_FILE")}
         patches = [mock.patch.object(dashboard, name, value) for name, value in {**files, **patched}.items()]
         patches += [mock.patch.object(dashboard, "data_file", lambda name: self.folder / name),
+                    mock.patch.object(dashboard, "calibration_file", lambda name: self.folder / name),
                     mock.patch.object(dashboard.Dashboard, "_pump", lambda app: None),
                     mock.patch.object(sys, "argv", ["dashboard.py", *flags]),
                     mock.patch("time.monotonic", lambda: self.now)]

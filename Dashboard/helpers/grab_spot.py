@@ -4,9 +4,9 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from helpers.paths import data_file
+from helpers.paths import calibration_file
 
-SPOT_FILE = data_file("grab_spot.json")
+SPOT_FILE = calibration_file("grab_spot.json")
 RANGE_MARGIN_CM = 2.0                      # the pick range is the taught reading +/- this
 MIN_CM, MAX_CM = 5.0, 60.0                 # a reading outside this is not a sensible grab distance
 

@@ -101,7 +101,10 @@ from typing import NamedTuple, Optional, Protocol          # noqa: E402
 
 from helpers.ball_distance import ball_angle_deg, turn_to_ball   # noqa: E402
 from helpers.moves import front_text                          # noqa: E402
+from helpers.calibration import load_approach              # noqa: E402
 from helpers.path_settings import BRAKE_CM, ROLL_AHEAD_CM, ROLL_LAG_CM, ROLL_MIN_CM      # noqa: E402
+
+NUMBERS = load_approach()              # the measured numbers of the approach, from calibration/approach.json
 
 
 class Reading(NamedTuple):
@@ -146,7 +149,7 @@ class Approach:
     Anything unexpected stops the car (abort) instead of guessing."""
 
     TURN_TOL_DEG = 1.5              # car degrees: no turn when the ball needs less than this
-    TURN_SHORT_DEG = 1.0            # the car stops this much short of a turn (median of 106 logged turns): ask for this much more
+    TURN_SHORT_DEG = NUMBERS["turn_short_deg"]            # the car stops this much short of a turn (median of 106 logged turns): ask for this much more
     SENSOR_SEES_DEG = 10.0          # the sensor's reading is the ball's distance only with the ball this close to straight ahead
     ASSUMED_CM = 40.0               # distance used for a turn when neither the sensor nor the camera can say
     SETTLE_S = 0.4
@@ -169,7 +172,7 @@ class Approach:
     FAST_MAX_CM = 100.0             # the longest drive at 100%: then the car looks and aims again
     MIN_FAST_CM = 10.0              # a fast drive shorter than this is not worth it: it overshoots
     BLIND_HOP_CM = 10.0             # beyond the sensor: the shortest hop, and the one used when nothing says how far the ball is
-    SIZE_CM_PX = 3000.0             # a ball's box this many pixels wide would be 1 cm away: distance >= this / width. The logged ball
+    SIZE_CM_PX = NUMBERS["size_cm_px"]             # a ball's box this many pixels wide would be 1 cm away: distance >= this / width. The logged ball
     #                                 gives about 4000, so a smaller ball (down to three quarters of it) is still not driven past
     BLIND_WAIT_S = 1.5              # something closer than the pick range and no ball in view for this long: too close to see it
     RECOVER_BACK_CM = 12.0          # lost after driving forward: back up this far and look again
@@ -177,7 +180,7 @@ class Approach:
     MAX_RECOVERS = 3                # back-ups per attempt before giving up
     AGREE_CM = 8.0
     AGREE_FRACTION = 0.25
-    CAMERA_MARGIN_CM = 5.0
+    CAMERA_MARGIN_CM = NUMBERS["camera_margin_cm"]
     VERIFY_S = 1.5                  # after the move the car stands still this long, and the camera looks for a ball left on the floor
     MISS_FRAMES = 2                 # this many results showing a floor ball (after the move) means the pick missed
     GRIP_LOOK_S = 0.8               # the gripper sensor judges the pick this long after the move (the camera only without it)

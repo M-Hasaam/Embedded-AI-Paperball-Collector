@@ -1,0 +1,10 @@
+{
+  "length": 34.0,
+  "width": 16.0,
+  "ultrasonic": 14.0,
+  "camera": 18.0,
+  "fov": 55.0,
+  "camera_range": 150.0,
+  "gripper_sensor": 22.0,
+  "claw": 21.0
+}
