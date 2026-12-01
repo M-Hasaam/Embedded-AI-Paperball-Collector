@@ -1,3 +1,4 @@
+import math
 import sys
 import tempfile
 import time
@@ -11,6 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import dashboard  # noqa: E402
 from helpers.ball_detector import Detection, DetectionResult  # noqa: E402
+from helpers.car_dims import CarDims  # noqa: E402
+from helpers.goal_area import Goal, forward, release_pose  # noqa: E402
 from helpers.grab_spot import GrabSpot, load_spot  # noqa: E402
 from helpers.moves import arm_step, new_move, save_move, wait_step  # noqa: E402
 from test_moves import FakeCar  # noqa: E402
@@ -44,7 +47,8 @@ class FakeDetector:
 def make_app():
     app = types.SimpleNamespace(root=ROOT, moves_window=None, collect_window=None, detector=FakeDetector(), distance_model=None,
                                 grab_spot=None, dist_cm=None, dist_stamp=None, detect_var=tk.BooleanVar(master=ROOT),
-                                tracker=types.SimpleNamespace(heading=0.0), wheel_cm=None, tof_mm=None, tof_stamp=None)
+                                tracker=types.SimpleNamespace(heading=0.0, x=0.0, y=0.0), wheel_cm=None, tof_mm=None, tof_stamp=None,
+                                goal=None, dims=CarDims(), sim=None)
     app._button = lambda parent, text, command, **kw: tk.Button(parent, text=text, command=command)
     return app
 
@@ -59,13 +63,15 @@ class HomingCar(FakeCar):
     def position(self):
         return self.place
 
-    def start_return(self, x, y, heading):
-        self.calls.append(("start_return", x, y, heading))
+    def start_return(self, x, y, heading, *stage):
+        self.calls.append(("start_return", x, y, heading) + stage)
         self.busy = True
         return True
 
 
-class CollectWindowTest(unittest.TestCase):
+class CollectBase(unittest.TestCase):
+    """A Collect window with a fake car and detector, and the helpers to drive it."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -125,7 +131,6 @@ class CollectWindowTest(unittest.TestCase):
     def returns(self):
         return [c for c in self.car.calls if c[0] == "start_return"]
 
-    # ---- the moves chosen from the start ----
     def reopened(self, *moves):
         """The window opened again with these move files already there."""
         for name in moves:
@@ -135,6 +140,9 @@ class CollectWindowTest(unittest.TestCase):
         self.addCleanup(self.window.close)
         return self.window
 
+
+class CollectWindowTest(CollectBase):
+    # ---- the moves chosen from the start ----
     def test_the_pick_up_and_release_moves_are_chosen_from_the_start(self):
         window = self.reopened("gripper_warmup", "pick", "release")
         self.assertEqual((window.move_var.get(), window.release_var.get()), ("pick", "release"))
@@ -444,6 +452,255 @@ class CollectWindowTest(unittest.TestCase):
         self.assertFalse(approach.active)
         self.assertIn(("stop",), self.car.calls)
         self.assertIsNone(self.app.collect_window)
+
+
+class GoalAreaTest(CollectBase):
+    def goal_collect(self, goal=Goal(0.0, 150.0, 20.0), keep=False):
+        self.app.goal = goal
+        self.ready_to_collect()
+        self.window.release_to_var.set("goal")
+        self.window.keep_var.set(keep)
+
+    def pose(self, x, y, heading=0.0):
+        """Where the car is, for the fake car and for the camera's estimates alike."""
+        self.car.place = (x, y, heading)
+        self.app.tracker.x, self.app.tracker.y, self.app.tracker.heading = x, y, heading
+
+    def test_it_releases_at_the_start_and_stops_after_one_ball_unless_told(self):
+        self.assertEqual((self.window.release_to_var.get(), self.window.keep_var.get()), ("start", False))
+
+    def test_the_simulation_starts_with_the_goal_area_and_keeps_going(self):
+        self.app.sim = object()
+        window = self.reopened("pick", "release")
+        self.assertEqual((window.release_to_var.get(), window.keep_var.get()), ("goal", True))
+
+    def test_without_a_goal_area_it_says_so_and_does_not_drive(self):
+        self.goal_collect(goal=None)
+        self.assertFalse(self.window.collect(self.now))
+        self.assertIn("goal area", self.window.status_var.get())
+        self.assertEqual(self.car.calls, [])
+
+    def test_the_ball_is_taken_to_the_edge_of_the_goal_area(self):
+        self.goal_collect()
+        self.run_until_picked()                                       # the car ends at (-20, 60, 75)
+        self.run_for(0.2)
+        x, y, heading = release_pose((-20.0, 60.0, 75.0), self.app.goal, CarDims())
+        ((_, gx, gy, gh, stage),) = self.returns()
+        self.assertAlmostEqual(gx, x)
+        self.assertAlmostEqual(gy, y)
+        self.assertAlmostEqual(gh, heading)
+        self.assertEqual(stage, 15.0)
+        self.car.busy = False
+        self.car.place = (x, y, heading)
+        self.run_for(4.0)
+        self.assertEqual(self.car.calls[-1], ("start_drive", -6.0, 50, 3))      # backs off before it turns anywhere
+        self.car.busy = False
+        self.run_for(0.2)
+        self.assertFalse(self.window.active)
+        self.assertEqual(self.window.status_var.get(), "Done: released in the goal area")
+
+    def test_released_at_the_start_the_goal_area_changes_nothing_about_the_way(self):
+        self.app.goal = Goal(0.0, 150.0, 20.0)
+        self.ready_to_collect()
+        self.run_until_picked()
+        self.run_for(0.2)
+        self.assertEqual(self.returns(), [("start_return", 5.0, 7.0, 30.0)])
+
+    def test_picked_inside_the_keep_out_it_backs_out_first(self):
+        self.goal_collect(goal=Goal(0.0, 150.0, 20.0))
+        self.assertTrue(self.window.collect(self.now))
+        for _ in range(100):
+            self.now += 0.1
+            self.reading(16.0)
+            judging = self.window.approach._state in ("picking", "verifying")
+            self.feed(boxes=() if judging else (BOX,))
+            if self.window.approach._state == "verifying":
+                self.car.place = (0.0, 121.0, 0.0)                    # 29 cm from the centre: 10 inside the keep-out
+            if not self.window.approach.active:
+                break
+        self.run_for(0.2)
+        self.assertEqual(self.car.calls[-1], ("start_drive", -10.0, 50, 3))
+        self.assertEqual(self.returns(), [])
+
+    def test_balls_in_the_goal_area_are_not_seen(self):
+        self.app.tracker.x, self.app.tracker.y = 0.0, 0.0
+        self.app.goal = Goal(0.0, 35.0, 20.0)                         # where the ball in BOX is
+        self.steady()
+        self.assertIsNone(self.window.tracker.ball())
+        self.app.goal = Goal(0.0, 150.0, 20.0)
+        self.steady()
+        self.assertIsNotNone(self.window.tracker.ball())
+
+    def test_arrived_too_close_it_backs_out_before_it_releases(self):
+        self.goal_collect()
+        self.run_until_picked()
+        self.run_for(0.2)
+        x, y, heading = release_pose((-20.0, 60.0, 75.0), self.app.goal, CarDims())
+        fx, fy = forward(heading)
+        self.car.place = (x + 3 * fx, y + 3 * fy, heading)            # the drive ran 3 cm past the place
+        self.car.busy = False
+        self.run_for(0.3)
+        self.assertEqual(self.car.calls[-1], ("start_drive", -3.0, 50, 3))
+        self.run_for(2.0)
+        self.assertNotIn("servo", self.car.kinds()[self.car.calls.index(("start_drive", -3.0, 50, 3)):])
+        self.assertTrue(self.window.active)
+        self.car.place = (x, y, heading)
+        self.car.busy = False
+        self.app.tof_mm, self.app.tof_stamp = 60, self.now + 10.0     # the ball is still in the jaws
+        for _ in range(40):
+            self.run_for(0.1)
+            if self.car.calls[-1][:2] == ("start_drive", -6.0):
+                break
+        self.car.busy = False
+        self.run_for(0.2)
+        self.assertEqual(self.window.status_var.get(), "Done: released in the goal area")
+
+    # ---- an uncalibrated camera ----
+    def warning(self):
+        self.run_for(0.1)
+        return self.window.warn_var.get()
+
+    def test_an_uncalibrated_real_camera_is_warned_about_with_a_goal_area(self):
+        self.assertEqual(self.warning(), "")                          # release at the start, no goal placed
+        self.window.release_to_var.set("goal")
+        self.assertIn("not calibrated", self.warning())
+        self.window.release_to_var.set("start")
+        self.app.goal = Goal(0.0, 150.0, 20.0)                        # balls in it are judged by distance all the same
+        self.assertIn("not calibrated", self.warning())
+        self.app.distance_model = dashboard.DistanceModel.fit([(20, 300), (40, 250), (80, 225)])
+        self.assertEqual(self.warning(), "")
+
+    def test_the_pretend_camera_needs_no_calibration(self):
+        self.app.sim = object()
+        self.app.goal = Goal(0.0, 150.0, 20.0)
+        self.window.release_to_var.set("goal")
+        self.assertEqual(self.warning(), "")
+
+    def test_the_warning_is_written_to_the_log(self):
+        self.goal_collect()
+        self.assertTrue(self.window.collect(self.now))
+        self.assertIn("not calibrated", self.log_path.read_text(encoding="utf-8"))
+
+    # ---- a ball beside the goal area ----
+    def blocked_once(self):
+        """A ball beside the circle: the hop towards it would take the car in."""
+        self.goal_collect(goal=Goal(30.0, 90.0, 20.0), keep=True)
+        self.pose(0.0, 63.0)                                          # 2 cm of room ahead
+        self.assertTrue(self.window.collect(self.now))
+        first = self.window.approach
+        self.approach_until_it_stops(first)
+        return first
+
+    def approach_until_it_stops(self, approach):
+        for _ in range(40):
+            self.now += 0.1
+            self.reading(40.0)
+            self.feed()
+            if not approach.active:
+                return
+        self.fail(approach.status)
+
+    def test_a_blocked_approach_drives_to_the_other_side_of_the_ball(self):
+        first = self.blocked_once()
+        self.assertNotIn("start_drive", self.car.kinds())             # the hop was never made
+        ((_, x, y, _heading),) = self.returns()
+        ball = (0.0, 63.0 + 18.0 + 7.7 / (340 / 480 - 0.25))
+        self.assertAlmostEqual(math.dist((x, y), ball), 35.0, delta=0.1)
+        self.assertGreater(math.dist((x, y), (30.0, 90.0)), math.dist(ball, (30.0, 90.0)))
+        self.assertTrue(self.window.active)
+        self.assertIn("other side", self.window.status_var.get())
+        self.car.busy = False
+        self.pose(0.0, 63.0)
+        self.run_for(0.2)
+        self.assertIsNot(self.window.approach, first)
+        self.assertTrue(self.window.approach.active)
+
+    def test_blocked_again_the_ball_is_left_and_the_search_goes_on(self):
+        self.blocked_once()
+        self.car.busy = False
+        self.run_for(0.2)
+        second = self.window.approach
+        self.approach_until_it_stops(second)
+        self.assertEqual(len(self.returns()), 1)                      # not round again
+        self.run_for(0.2)
+        self.assertTrue(self.window.active)
+        self.reading(40.0)
+        for _ in range(14):                                           # the ball is still in the picture, and left alone now
+            self.run_search_step(boxes=(BOX,))
+            if not self.window.active:
+                break
+        self.assertEqual(self.window.status_var.get(), "Stopped: no more balls, 1 left beside the goal")
+
+    def run_search_step(self, boxes=()):
+        for _ in range(45):
+            self.now += 0.1
+            self.reading(None)
+            self.feed(boxes=boxes)
+        self.car.busy = False
+
+    def test_stop_ends_the_drive_round(self):
+        self.blocked_once()
+        self.window.stop()
+        self.assertFalse(self.window.active)
+        self.assertEqual(self.car.calls[-1], ("stop",))
+        self.run_for(1.0)
+        self.assertFalse(self.window.active)
+
+    # ---- one ball after another ----
+    def delivered_one(self, keep=True):
+        """One ball picked and released into the goal area."""
+        self.goal_collect(keep=keep)
+        self.run_until_picked()
+        self.run_for(0.2)
+        self.car.busy = False
+        first = self.window.approach
+        for _ in range(60):                                           # the sensor goes on reporting, as on the car
+            self.car.busy = False                                     # every drive ends at once
+            self.reading(None)
+            self.run_for(0.1)
+            if self.window.approach is not first or not self.window.active:
+                break
+        return first
+
+    def test_keeping_on_it_looks_for_the_next_ball(self):
+        first = self.delivered_one()
+        self.assertIsNot(self.window.approach, first)
+        self.assertTrue(self.window.active)
+        for _ in range(14):
+            self.run_search_step()
+            if not self.window.active:
+                break
+        self.assertEqual(self.window.status_var.get(), "Done: 1 ball delivered")
+        self.assertIn("Done: 1 ball delivered", self.log_path.read_text(encoding="utf-8"))
+
+    def test_released_at_the_start_it_stops_after_one_ball_even_if_keeping_on_is_ticked(self):
+        # the ball just released lies right in front of the car: it would be picked up again, and again
+        self.ready_to_collect()
+        self.window.keep_var.set(True)
+        self.run_until_picked()
+        self.run_for(0.2)
+        self.car.busy = False
+        first = self.window.approach
+        for _ in range(60):
+            self.reading(None)
+            self.run_for(0.1)
+        self.assertIs(self.window.approach, first)
+        self.assertFalse(self.window.active)
+        self.assertIn("released", self.window.status_var.get())
+
+    def test_keeping_on_can_only_be_ticked_for_the_goal_area(self):
+        self.run_for(0.1)
+        self.assertEqual(str(self.window.keep_box.cget("state")), "disabled")        # release at the start
+        self.window.release_to_var.set("goal")
+        self.run_for(0.1)
+        self.assertEqual(str(self.window.keep_box.cget("state")), "normal")
+        self.window.bring_var.set(False)
+        self.run_for(0.1)
+        self.assertEqual(str(self.window.keep_box.cget("state")), "disabled")
+
+    def test_not_keeping_on_one_ball_is_all(self):
+        self.delivered_one(keep=False)
+        self.assertFalse(self.window.active)
 
 
 class WheelReadingTest(unittest.TestCase):

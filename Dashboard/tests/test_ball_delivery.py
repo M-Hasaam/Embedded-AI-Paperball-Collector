@@ -17,9 +17,14 @@ class Car:
         self.calls, self.busy, self.good, self.is_connected, self.can_start = [], False, True, True, True
         self.place, self.why = (100.0, 100.0, 0.0), "Bring back stopped: obstacle ahead"      # far from HOME
 
-    def start_return(self, x, y, heading):
-        self.calls.append(("return", x, y, heading))
+    def start_return(self, x, y, heading, *stage):
+        self.calls.append(("return", x, y, heading) + stage)
         self.busy = self.can_start
+        return self.can_start
+
+    def start_drive(self, cm, speed, assist):
+        self.calls.append(("drive", cm, speed))
+        self.busy, self.good = self.can_start, True
         return self.can_start
 
     def motion_active(self):
@@ -189,6 +194,105 @@ class DeliveryTest(unittest.TestCase):
         self.now += Delivery.MAX_TIME_S + 1
         self.delivery.tick(self.now)
         self.assertIs(self.delivery.ok, False)
+
+    # -- the goal area --
+    def to_goal(self, **kw):
+        self.delivery = Delivery(self.world, self.car, self.player, RELEASE, HOME, goal=True, near_cm=0.0, **kw)
+
+    def test_after_releasing_it_backs_away_before_anything_turns(self):
+        self.to_goal(back_off_cm=6.0)
+        self.arrive()
+        self.assertNotIn("drive", [c[0] for c in self.car.calls])        # not while the release move plays
+        self.player.finish(True)
+        self.advance(0.2)
+        self.assertEqual(self.car.calls[-1], ("drive", -6.0, 50))
+        self.assertTrue(self.delivery.active)
+        self.car.busy = False
+        self.advance(0.2)
+        self.assertIs(self.delivery.ok, True)
+        self.assertEqual(self.delivery.status, "Done: released in the goal area")
+
+    def test_not_getting_away_afterwards_is_reported(self):
+        self.to_goal(back_off_cm=6.0)
+        self.arrive()
+        self.player.finish(True)
+        self.advance(0.2)
+        self.car.busy, self.car.good = False, False
+        self.advance(0.2)
+        self.assertIs(self.delivery.ok, False)
+        self.assertIn("released", self.delivery.status)
+
+    def test_from_inside_the_keep_out_it_backs_away_first(self):
+        self.to_goal(back_first_cm=-10.0)
+        self.assertTrue(self.delivery.start(self.now))
+        self.assertEqual(self.car.calls, [("drive", -10.0, 50)])
+        self.advance(1.0)
+        self.car.busy = False
+        self.advance(0.2)
+        self.assertEqual(self.car.calls[-1], ("return",) + HOME)
+
+    def test_a_first_back_away_that_fails_releases_nothing(self):
+        self.to_goal(back_first_cm=-10.0)
+        self.delivery.start(self.now)
+        self.car.busy, self.car.good = False, False
+        self.advance(0.5)
+        self.assertIs(self.delivery.ok, False)
+        self.assertEqual(self.player.started, [])
+
+    def test_the_way_there_can_end_with_a_short_straight_stretch(self):
+        self.to_goal(stage_cm=15.0)
+        self.delivery.start(self.now)
+        self.assertEqual(self.car.calls, [("return",) + HOME + (15.0,)])
+
+    def test_short_of_the_goal_area_an_obstacle_never_counts_as_arrived(self):
+        self.to_goal()
+        self.stopped_near_the_start(place=(12.0, -10.0, 25.0))          # 20 cm short
+        self.advance(2.0)
+        self.assertIs(self.delivery.ok, False)
+        self.assertEqual(self.player.started, [])
+
+    def test_the_log_of_a_goal_delivery_names_the_goal_area(self):
+        self.to_goal()
+        self.arrive()
+        self.player.finish(True)
+        self.advance(0.2)
+        text = "\n".join(self.delivery.log)
+        self.assertIn("driving to the goal area", text)
+        self.assertIn("released in the goal area", text)
+
+    def standing_off(self, *corrections):
+        """way_out() answers these in turn: the straight drive that would take the car clear of the goal area."""
+        answers = list(corrections)
+        self.to_goal(way_out=lambda: answers.pop(0) if answers else 0.0)
+
+    def test_too_close_on_arrival_it_backs_out_and_then_releases(self):
+        self.standing_off(-3.0, 0.0)
+        self.arrive()
+        self.assertEqual(self.car.calls[-1], ("drive", -3.0, 50))
+        self.assertEqual(self.player.started, [])                      # nothing is released from there
+        self.car.busy = False
+        self.advance(2.0)
+        self.assertEqual(self.player.started, [RELEASE])
+        self.assertTrue(any("backing out" in line for line in self.delivery.log))
+
+    def test_a_back_out_that_fails_releases_nothing(self):
+        self.standing_off(-3.0)
+        self.arrive()
+        self.car.busy, self.car.good = False, False
+        self.advance(2.0)
+        self.assertIs(self.delivery.ok, False)
+        self.assertEqual(self.player.started, [])
+
+    def test_still_too_close_after_two_tries_it_gives_up_with_the_ball(self):
+        self.standing_off(-3.0, -2.0, -1.0, -1.0)
+        self.arrive()
+        for _ in range(3):
+            self.car.busy = False
+            self.advance(1.0)
+        self.assertIs(self.delivery.ok, False)
+        self.assertIn("not released", self.delivery.status)
+        self.assertEqual(self.player.started, [])
+        self.assertEqual([c for c in self.car.calls if c[0] == "drive"], [("drive", -3.0, 50), ("drive", -2.0, 50)])
 
     def test_the_log_tells_what_happened(self):
         self.arrive()

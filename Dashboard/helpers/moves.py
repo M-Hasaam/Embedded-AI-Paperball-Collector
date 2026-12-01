@@ -57,6 +57,16 @@ def new_move(name):
     return {"name": name, "version": 1, "steps": []}
 
 
+def forward_cm(move):
+    """The farthest forward of where it began that a move's drive steps take the car (0 when they never do)."""
+    at = farthest = 0.0
+    for step in move.get("steps", []):
+        if step.get("type") == "drive":
+            at += step["cm"]
+            farthest = max(farthest, at)
+    return farthest
+
+
 # ---------------------------------------------------------------- checking
 def _is_number(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
