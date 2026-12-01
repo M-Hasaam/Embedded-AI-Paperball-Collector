@@ -2954,6 +2954,7 @@ class CollectWindow:
                      anchor="w").pack(fill="x", padx=12)
         tk.Label(win, textvariable=self.status_var, bg=BG, fg=TEXT, font=(FONT, 10, "bold"), wraplength=wide, justify="left",
                  anchor="w").pack(fill="x", padx=12, pady=(10, 4))
+        self._log_shown = []
         self.log_box = tk.Listbox(win, bg=CARD, fg=TEXT, highlightthickness=1, highlightbackground=LINE, relief="flat",
                                   font=(FONT, 9), height=5 if embedded else 12, activestyle="none", exportselection=False)
         self.log_box.pack(fill="both", expand=True, padx=12, pady=(0, 12))
@@ -2971,7 +2972,8 @@ class CollectWindow:
 
     # ---- helpers ------------------------------------------------------
     def _status(self, text):
-        self.status_var.set(text)
+        if self.status_var.get() != text:
+            self.status_var.set(text)
 
     def _log(self, text):
         """Append a line to the run log (what it decided, which move step it was on, why it stopped). Never breaks Collect."""
@@ -3498,7 +3500,8 @@ class CollectWindow:
             return "Driving round to the other side of the ball"
         return (self.approach if self.delivery is None else self.delivery).status
 
-    def tick(self, now):
+    def tick(self, now, show=True):
+        """show=False: the caller writes the log box out itself (show_log), once for many ticks."""
         self._show_choices()
         self._feed()
         if self.approach is None:
@@ -3524,12 +3527,23 @@ class CollectWindow:
                 self._after_delivery(now)
         if was_active or self.active:
             self._status(self._current_status())
-            self.log_box.delete(0, "end")
-            for line in (self.approach.log + (self.delivery.log if self.delivery is not None else []))[-12:]:
-                for part in textwrap.wrap(line, 100, subsequent_indent=" " * 13):    # the box does not wrap by itself
-                    self.log_box.insert("end", part)
-            self.log_box.see("end")
         self._log_progress()
+        if show:
+            self.show_log()
+
+    def show_log(self):
+        """The last lines of the run in the log box, when they are not the ones already there."""
+        if self.approach is None:
+            return
+        lines = (self.approach.log + (self.delivery.log if self.delivery is not None else []))[-12:]
+        if lines == self._log_shown:
+            return
+        self._log_shown = lines
+        self.log_box.delete(0, "end")
+        for line in lines:
+            for part in textwrap.wrap(line, 100, subsequent_indent=" " * 13):    # the box does not wrap by itself
+                self.log_box.insert("end", part)
+        self.log_box.see("end")
 
     def _loop(self):
         if self.win is None:
@@ -3833,19 +3847,20 @@ class Dashboard:
         self.path_window = PathWindow(self, host=left, controls=controls)
         speeds = tk.Frame(controls, bg=BG)
         speeds.pack(fill="x", padx=12, pady=(0, 5))
-        tk.Label(speeds, text="Speed:", bg=BG, fg=MUTED, font=(FONT, 9)).pack(side="left")
+        tk.Label(speeds, text="Speed:", bg=BG, fg=MUTED, font=(FONT, 9)).pack(side="left", padx=(0, 5))
         self.sim_speed_var = tk.IntVar(master=root, value=1)
         self.speed_buttons = []
         for times in self.SIM_SPEEDS:
             button = tk.Radiobutton(speeds, text=f"{times}x", value=times, variable=self.sim_speed_var, command=self._choose_speed,
-                                    bg=BG, fg=TEXT, selectcolor=CARD_HI, activebackground=BG, activeforeground=TEXT,
-                                    highlightthickness=0, bd=0, takefocus=0, font=(FONT, 9), cursor="hand2")
-            button.pack(side="left", padx=(6, 0))
+                                    indicatoron=False, bg=CARD_HI, fg=TEXT, selectcolor=ACCENT, activebackground=LINE,
+                                    activeforeground=TEXT, relief="flat", offrelief="flat", overrelief="flat",
+                                    highlightthickness=0, bd=0, padx=4, pady=1, takefocus=0, font=(FONT, 9), cursor="hand2")
+            button.pack(side="left", padx=(0, 2))
             self.speed_buttons.append(button)
         self.path_window.build_perfect(speeds)
         self.collect_window = CollectWindow(self, host=below)
 
-    SIM_SPEEDS = (1, 2, 4, 8)    # times real time
+    SIM_SPEEDS = (1, 2, 4, 8, 16, 32, 64)    # times real time
 
     def _choose_speed(self):
         if self.clock is not None:
@@ -3860,7 +3875,9 @@ class Dashboard:
             Dashboard._run_posted(self)
             Dashboard._run_timers(self)
             if self.collect_window is not None:
-                self.collect_window.tick(time.monotonic())
+                self.collect_window.tick(time.monotonic(), show=False)
+        if self.collect_window is not None:
+            self.collect_window.show_log()
         self._refresh_camera()
         self._refresh_badges()
         panel = getattr(self, "sensor_panel", None)
@@ -4375,7 +4392,8 @@ class Dashboard:
             self._refresh_badges()
             Dashboard._run_timers(self)
         if not self.closing:
-            self.root.after(30, self._pump)
+            clock = getattr(self, "clock", None)      # the simulation, behind its chosen speed, hardly waits between frames
+            self.root.after(5 if clock is not None and clock.behind else 30, self._pump)
 
     def _run_posted(self):
         """Run what the worker threads (or the pretend car) posted for the screen's thread."""
@@ -4603,6 +4621,8 @@ class Dashboard:
         self.cam_info.configure(text=f"saved {path.name}")
 
     # ---- sensors ------------------------------------------------------
+    # The simulation builds the sensor cards but never shows them (its SensorPanel does that job), and writing to them took half
+    # of every step: there the readings are only taken in, and each _show_... leaves before it touches its card.
     def _draw_dial(self):
         c = self.dial
         c.delete("all")
@@ -4638,6 +4658,8 @@ class Dashboard:
 
     def _show_front(self):
         """The Distance card: the distance that counts as the big number, and both sensors' readings beside it."""
+        if getattr(self, "sim", None) is not None:
+            return
         if self.dist_stamp is None and getattr(self, "tof_stamp", None) is None:
             return                                          # no word from either sensor yet
         now = time.monotonic()
@@ -4709,6 +4731,8 @@ class Dashboard:
     def _show_tof(self, mm):
         self.tof_mm = None if mm < 0 else mm
         self.tof_stamp = time.monotonic()
+        if getattr(self, "sim", None) is not None:
+            return
         refresh = getattr(self, "_show_front", None)
         if refresh is not None:
             refresh()
@@ -4901,6 +4925,8 @@ class Dashboard:
         avg, speed = (lcm + rcm) / 2, (lv + rv) / 2
         straight = self.drive_state in (1, 2) or self.tracker.cmd in ("U", "D")      # not while turning in place
         self.tracker.feed_encoder(self.odometer.feed(lcm, rcm, straight, self.path_settings), stamp)
+        if getattr(self, "sim", None) is not None:
+            return
         self.enc_dist_var.set(f"{avg:.1f}")
         self.enc_speed_var.set(f"{speed:.1f} cm/s" if abs(speed) >= 0.5 else "stopped")
         self.enc_wheels_var.set(f"L {lcm:.1f} · R {rcm:.1f}")
@@ -4910,6 +4936,8 @@ class Dashboard:
         self._yaw_resync = False
         self.gz = gz
         self.heading_deg = yaw
+        if getattr(self, "sim", None) is not None:
+            return
         if abs(yaw) < 1:
             self.heading_var.set("Straight (0°)")
         else:
@@ -5232,7 +5260,9 @@ class Dashboard:
         self._obstacle_guard(now)
         if (self.tracker.cmd != "S" and not self.hand_slowed) or self.runner.active:
             self.hand_stop = ""                         # the car moves (a stop above set it to S): the message is old
-        self.run_status_var.set(self.hand_stop or ("" if self.runner.status == "Idle" else self.runner.status))
+        line = self.hand_stop or ("" if self.runner.status == "Idle" else self.runner.status)
+        if self.run_status_var.get() != line:
+            self.run_status_var.set(line)
         if self.runner.active:
             self.runner.tick(now, self.gz)
         self.runner.settle_obstacle(now)
