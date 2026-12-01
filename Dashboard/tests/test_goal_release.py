@@ -53,8 +53,23 @@ class Guards(unittest.TestCase):
         return GoalGuardPlayer(self.player, self.car, lambda: self.area, lambda: self.blocks.append(1))
 
     def test_a_drive_into_the_area_is_cut_short(self):
-        self.assertTrue(self.guard_car().start_drive(90.0, 100, 3))
-        self.assertEqual(self.car.calls, [("start_drive", 59.5, 100, 3)])     # 61 to the keep-out, less room to run past
+        self.assertTrue(self.guard_car().start_drive(90.0, 50, 3))
+        self.assertEqual(self.car.calls, [("start_drive", 59.5, 50, 3)])      # 61 to the keep-out, less room to run past
+        self.assertEqual(self.blocks, [])
+
+    def test_a_fast_drive_is_given_more_room_to_run_past(self):
+        self.assertTrue(self.guard_car().start_drive(90.0, 100, 3))           # seen on the car: up to 11 cm past at 100%
+        self.assertEqual(self.car.calls, [("start_drive", 50.0, 100, 3)])
+        self.assertEqual(self.blocks, [])
+
+    def test_a_fast_drive_with_room_to_run_past_is_left_alone(self):
+        self.guard_car().start_drive(50.0, 100, 3)
+        self.assertEqual(self.car.calls, [("start_drive", 50.0, 100, 3)])
+
+    def test_with_too_little_room_for_a_fast_drive_it_is_made_slowly(self):
+        self.pose = (0.0, 45.0, 0.0)                                          # 16 cm to the keep-out
+        self.assertTrue(self.guard_car().start_drive(40.0, 100, 3))
+        self.assertEqual(self.car.calls, [("start_drive", 14.5, 50, 3)])
         self.assertEqual(self.blocks, [])
 
     def test_a_drive_ending_just_short_of_the_keep_out_leaves_room_to_run_past_too(self):

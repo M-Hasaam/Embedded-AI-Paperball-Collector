@@ -101,6 +101,7 @@ from typing import NamedTuple, Optional, Protocol          # noqa: E402
 
 from helpers.ball_distance import ball_angle_deg, turn_to_ball   # noqa: E402
 from helpers.moves import front_text                          # noqa: E402
+from helpers.path_settings import BRAKE_CM, ROLL_AHEAD_CM, ROLL_LAG_CM, ROLL_MIN_CM      # noqa: E402
 
 
 class Reading(NamedTuple):
@@ -126,6 +127,19 @@ class World(Protocol):
     def gripper_holds(self, since: float) -> Optional[bool]: ...    # is a ball in the jaws, by a reading taken since then; None = no
 
 
+@dataclass
+class Rolling:
+    """A drive that is watched while it runs: a fast one, or the slow one it was changed into without stopping."""
+    since: float                    # when it was sent: only a reading taken after that says anything about it
+    start: tuple                    # where the car was then
+    cm: float                       # how far it was asked
+    fast: bool
+    ball_cm: float = 0.0            # fast: how far off the ball was thought to be ...
+    sure: bool = True               # ... by the sensor or the camera, not only the least that its size allows
+    done_cm: float = 0.0            # how far the car had come before it
+    corrections: int = 0            # slow: how often the sensor has changed its length (2 = its length is the sensor's)
+
+
 class Approach:
     """Drives the car to the paper ball and plays the pick-up move. The camera gives the left-right direction; the ultrasonic sensor
     (read while the car stands still, on fresh data only) says when the ball is in the pick range; the camera distance cross-checks it.
@@ -135,9 +149,13 @@ class Approach:
     TURN_SHORT_DEG = 1.0            # the car stops this much short of a turn (median of 106 logged turns): ask for this much more
     SENSOR_SEES_DEG = 10.0          # the sensor's reading is the ball's distance only with the ball this close to straight ahead
     ASSUMED_CM = 40.0               # distance used for a turn when neither the sensor nor the camera can say
-    SETTLE_S = 0.6
+    SETTLE_S = 0.4
     FRAME_AFTER_S = 0.3
-    READING_AFTER_S = 0.5
+    READING_AFTER_S = 0.35
+    BRAKE_ROLL_S = 0.6              # after stopping a fast drive: the car rolls on this long before it stands still
+    CORRECT_CM = 3.0                # the sensor shortens a slow part that was planned without it, when off by more than this
+    MIN_EXTEND_CM = 2.0             # a drive goes on at 100% while the ball looks at least this much beyond the braking distance
+    FAST_CM_S = 30.0                # how fast the car goes at 100%: a picture is this much out of date for each second of its age
     NO_BALL_S = 3.0                 # standing still this long without seeing the ball = lost
     FRAME_STALE_S = 1.5             # no new picture for this long: the camera is pausing, so wait and judge nothing
     CAMERA_WAIT_S = 10.0            # the Wi-Fi camera pauses now and then; with the car standing still, wait this long for it
@@ -145,16 +163,14 @@ class Approach:
     READING_STALE_S = 2.0
     MAX_DECISIONS = 25
     MAX_TIME_S = 90.0
-    FAR_CM = 60.0
+    FAR_CM = 60.0                   # up to here the sensor's reading is taken as the ball's distance
     HOP_MIN_CM = 3.0
-    HOP_MAX_CM = 25.0
-    NEAR_HOP_MAX_CM = 15.0          # once the sensor has the ball, no hop is longer than this
+    HOP_MAX_CM = 25.0               # the longest drive back
+    FAST_MAX_CM = 100.0             # the longest drive at 100%: then the car looks and aims again
+    MIN_FAST_CM = 10.0              # a fast drive shorter than this is not worth it: it overshoots
     BLIND_HOP_CM = 10.0             # beyond the sensor: the shortest hop, and the one used when nothing says how far the ball is
     SIZE_CM_PX = 3000.0             # a ball's box this many pixels wide would be 1 cm away: distance >= this / width. The logged ball
     #                                 gives about 4000, so a smaller ball (down to three quarters of it) is still not driven past
-    SLOW_BELOW_CM = 15.0
-    APPROACH_FRACTION = 0.7         # near the ball a hop covers this much of what is left (the car overshoots), until ...
-    CREEP_CM = 8.0                  # ... this little is left, which is driven in one small step
     BLIND_WAIT_S = 1.5              # something closer than the pick range and no ball in view for this long: too close to see it
     RECOVER_BACK_CM = 12.0          # lost after driving forward: back up this far and look again
     TOO_CLOSE_EXTRA_CM = 6.0        # too close: back up to the pick distance and this much more
@@ -187,6 +203,8 @@ class Approach:
         self._drove_forward = False                 # a forward hop was made in this attempt: the ball may now be too close to see
         self._now, self._pressed = 0.0, 0.0         # the latest tick, and when Collect was pressed (for the log)
         self._motion = None                         # (kind, value, telemetry before) of a motion whose result is not logged yet
+        self._rolling = None                        # the running drive, while it is watched
+        self._plan = (0.0, True)                    # of the fast drive just decided on: ball_cm, sure (see Rolling)
         self._last_ball = None                      # the last steady ball seen, for the log
         self._paused_since = None                   # the camera has been silent since then (the car is standing still)
         self._eyes_since = float("-inf")            # the camera came back from a pause then: "no ball" counts only from here
@@ -202,6 +220,7 @@ class Approach:
         self._recoveries, self._drove_forward, self._searched = 0, False, 0
         self._now, self._pressed, self._motion, self._last_ball = now, now, None, None
         self._paused_since, self._eyes_since, self._look_from = None, float("-inf"), None
+        self._rolling = None
         return True
 
     def abort(self, reason, show=True):
@@ -235,13 +254,110 @@ class Approach:
             return self._tick_verifying(now)
         if self._state == "moving":
             if self.car.motion_active():
-                return
+                return self._watch_drive(now)
             if not self.car.motion_ok():
                 return self.abort("the car could not finish the move")
             self._ready_since, self._state = now, "deciding"
         if now < self._ready_since + self.SETTLE_S:
             return
         self._tick_deciding(now)
+
+    # -- a drive that is watched while it runs --
+    def _watch_drive(self, now):
+        """A drive at 100% is changed into a slow one without stopping, shortly before it ends or as soon as a reading taken
+        during it is down to the braking distance. The slow one is corrected by such a reading too."""
+        drive = self._rolling
+        if drive is None:
+            return
+        reading = self.world.reading()
+        near = None                                          # a reading taken during this drive that can be the ball's distance
+        if reading is not None and reading.cm is not None and reading.stamp > drive.since and reading.cm <= self.FAR_CM:
+            near = reading.cm
+        gone = math.dist(drive.start, self.car.position()[:2])
+        if drive.fast:
+            self._slow_down(now, drive, gone, near)
+        elif near is not None and drive.corrections < 2:
+            self._correct(now, drive, gone, near)
+
+    def _slow_down(self, now, drive, gone, near):
+        pick = self.spot.ultrasonic_cm
+        due = gone >= drive.cm - min(ROLL_AHEAD_CM, drive.cm / 2)       # the place where the next drive is sent
+        expected = drive.ball_cm - gone
+        tol = max(self.AGREE_CM, self.AGREE_FRACTION * expected)
+        odd = near is not None and drive.sure and abs(near - expected) > tol    # the camera and the sensor are not about one ball
+        if odd and near <= BRAKE_CM and near < expected:
+            return self._brake(now, f"the sensor reads {near:.1f} cm, much nearer than the ball")
+        if near is not None and not odd and (near <= BRAKE_CM or due):
+            est, sure = near, True                           # the sensor has the ball
+        elif due:
+            seen = self._ball_now(now, drive)                # where the ball looks to be now, by a picture taken during the drive
+            est, sure = seen if seen is not None else (expected, drive.sure)
+        else:
+            return
+        if est - BRAKE_CM >= self.MIN_EXTEND_CM:
+            return self._extend(now, drive, gone, est, sure)
+        left = round(est - pick - ROLL_LAG_CM, 1)
+        if left < ROLL_MIN_CM:
+            return self._brake(now, "too little left to slow down in")
+        self._roll_on(now, drive.done_cm + gone, left, est, sure, 2 if est == near else 0)
+
+    def _ball_now(self, now, drive):
+        """(how far the ball is as the car is to aim at it, whether the sensor or camera says so and not only its size) by the newest
+        picture of the ball taken since the drive began, brought up to date for how far the car has driven since; None without one."""
+        ball = self.world.ball()
+        if ball is None or ball.stamp <= drive.since:
+            return None
+        passed = self.FAST_CM_S * max(now - ball.stamp, 0.0)
+        c = self.world.camera_cm(ball)
+        if c is not None:
+            return c - self.CAMERA_MARGIN_CM - passed, True
+        size = max(ball.width, ball.height)
+        return (self.SIZE_CM_PX / size - passed, False) if size else None
+
+    def _extend(self, now, drive, gone, ball_cm, sure):
+        """The ball still looks farther than the braking distance: the car goes on at 100% with another drive, planned like the first,
+        instead of slowing down to a ball that is not there yet."""
+        leg = ball_cm - BRAKE_CM + ROLL_AHEAD_CM - ROLL_LAG_CM
+        leg, done = round(min(self.FAST_MAX_CM, leg), 1), drive.done_cm + gone
+        self._rolling = None
+        if not self.car.start_drive(leg, 100, 3):
+            return
+        if self._motion is not None:
+            self._motion = ("drive", round(done + leg, 1), self._motion[2])
+        self._rolling = Rolling(now, self.car.position()[:2], leg, True, ball_cm, sure, done_cm=done)
+        self.log.append(f"  fast   : the ball looks {ball_cm:.0f} cm off: {leg:g} cm more at 100%, without slowing")
+
+    def _correct(self, now, drive, gone, near):
+        """The sensor sees the ball nearer, or farther, than the slow part was planned for."""
+        expected = drive.ball_cm - gone
+        tol = max(self.AGREE_CM, self.AGREE_FRACTION * expected)
+        if drive.sure and abs(near - expected) > tol:
+            if near <= BRAKE_CM and near < expected:
+                self._brake(now, f"the sensor reads {near:.1f} cm, much nearer than the ball")
+            return                                           # (beyond the ball: the camera is believed)
+        left = round(near - self.spot.ultrasonic_cm - ROLL_LAG_CM, 1)
+        if abs(left - (drive.cm - gone)) <= self.CORRECT_CM:
+            return
+        if left < self.HOP_MIN_CM:
+            return self._brake(now, f"the sensor reads {near:.1f} cm")
+        self._roll_on(now, drive.done_cm + gone, left, near, True, drive.corrections + 1)
+
+    def _roll_on(self, now, done, left, ball_cm, sure, corrections):
+        """Send `left` cm at 50% while the car drives: it only changes its speed. Refused: the running drive ends by itself."""
+        self._rolling = None
+        if not self.car.start_drive(left, 50, 3):
+            return
+        if self._motion is not None:
+            self._motion = ("drive", round(done + left, 1), self._motion[2])       # the log tells of the whole drive
+        self._rolling = Rolling(now, self.car.position()[:2], left, False, ball_cm, sure, done_cm=done, corrections=corrections)
+        self.log.append(f"  slow   : {left:g} cm more at 50%, without stopping "
+                        f"({'by the sensor' if corrections else 'as planned'})")
+
+    def _brake(self, now, why):
+        self._rolling = None
+        self.log.append(f"  brake  : {why}: stopping, then looking again")
+        self.car.stop()
+        self._ready_since, self._state = now + self.BRAKE_ROLL_S, "deciding"
 
     def _tick_picking(self, now):
         self.player.tick(now)
@@ -417,10 +533,17 @@ class Approach:
                    f"distance {distance:.0f} cm ({source})")
             return "turn", need + math.copysign(self.TURN_SHORT_DEG, need), 0, why
         agree = c is None or r is None or abs(r - c) <= tol
-        hop = lambda d: min(self.HOP_MAX_CM, max(self.HOP_MIN_CM, d))
-        # fast only when nothing is near: at 100% a hop toward a ball within FAR_CM ran past it, too close to be seen
-        speed = lambda cm, away: 50 if cm < self.SLOW_BELOW_CM or away <= self.FAR_CM else 100
-        step = lambda left: left if left <= self.CREEP_CM else round(left * self.APPROACH_FRACTION, 1)
+        slow = lambda cm: round(max(self.HOP_MIN_CM, cm), 1)
+        # at 100% only while nothing near is read, and only as far as where the slow part is to begin
+        def fast(ball_cm, sure=True):
+            """The drive at 100% toward a ball thought to be ball_cm off. It is slowed down where the ball is BRAKE_CM away, which is
+            ROLL_AHEAD_CM before it would end by itself: so it is that much longer."""
+            cm = ball_cm - BRAKE_CM
+            if cm < self.MIN_FAST_CM or (r is not None and r <= BRAKE_CM):
+                return None
+            cm += ROLL_AHEAD_CM
+            self._plan = (ball_cm, sure)
+            return round(min(self.FAST_MAX_CM, cm), 1)
         if r is not None and spot.pick_min <= r <= spot.pick_max:
             if not agree:
                 return "stop", f"the sensor says {r:.0f} cm but the camera says {c:.0f} cm", 0, ""
@@ -429,22 +552,22 @@ class Approach:
             return "stop", "something is closer than the ball", 0, ""
         if r is not None and r <= self.FAR_CM:
             if agree:
-                cm = min(self.NEAR_HOP_MAX_CM, hop(step(r - pick)))
-            elif r < c:
+                why = f"{r - pick:.0f} cm left to the pick distance"
+                cm = fast(r)
+                return ("drive", cm, 100, why) if cm else ("drive", slow(r - pick), 50, why)
+            if r < c:
                 return "stop", "something is closer than the ball", 0, ""
-            else:
-                cm = hop(c - pick - self.CAMERA_MARGIN_CM)
-            return "drive", cm, 50, f"{r - pick:.0f} cm left to the pick distance"
         if c is not None:
-            cm = hop(c - pick - self.CAMERA_MARGIN_CM)
-            return "drive", cm, speed(cm, c), "beyond the sensor: by the camera estimate"
+            why = "by the camera estimate"
+            cm = fast(c - self.CAMERA_MARGIN_CM)
+            return ("drive", cm, 100, why) if cm else ("drive", slow(c - pick - self.CAMERA_MARGIN_CM), 50, why)
         size = max(ball.width, ball.height)
         if not size:
             return "drive", self.BLIND_HOP_CM, 50, "beyond the sensor: a short blind hop"
         least = self.SIZE_CM_PX / size                # the ball is at least this far, by how small it looks
-        cm = round(min(self.HOP_MAX_CM, max(self.BLIND_HOP_CM, (least - pick) * self.APPROACH_FRACTION)), 1)
         why = f"beyond the sensor: the ball is {size:.0f} px wide, so at least {least:.0f} cm away"
-        return "drive", cm, speed(cm, least), why
+        cm = fast(least, sure=False)
+        return ("drive", cm, 100, why) if cm else ("drive", round(max(self.BLIND_HOP_CM, least - pick), 1), 50, why)
 
     def _act(self, now, action, value, speed, why):
         if action == "stop":
@@ -475,6 +598,7 @@ class Approach:
         if not self.car.start_drive(cm, speed, 3):
             return False
         self._motion = ("drive", cm, before)
+        self._rolling = Rolling(self._now, self.car.position()[:2], cm, True, *self._plan) if speed > 50 and cm > 0 else None
         return True
 
     # -- the log: what the camera and the sensors saw, and what the car then did --
