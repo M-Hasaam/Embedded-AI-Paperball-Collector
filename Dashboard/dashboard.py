@@ -3805,11 +3805,13 @@ class Dashboard:
 
     # ---- simulation ---------------------------------------------------
     SIM_SENSOR_S = 0.1          # the pretend car reports its sensors this often (the motion sensor on every tick)
+    SIM_LATENCY_S = 0.1         # a drive command takes this long to reach the pretend car, as over Bluetooth
 
     def _start_simulation(self):
         for index, scale in enumerate(self.servo_scales):
             self.sim.command(f"H{index} {int(scale.get())}")        # the pretend arm stands where the sliders are
         self._sim_at, self._sim_sensors_at = time.monotonic(), 0.0
+        self._sim_later = []                                  # [(when, command)] on their way to the pretend car
         self.connected.set()
         self.car_text.set("Simulated car")
         self.detect_var.set(True)
@@ -3893,6 +3895,8 @@ class Dashboard:
     def _sim_tick(self, now):
         """Move the pretend car on, and take its readings the way the car's notifications are taken."""
         dt, self._sim_at = min(now - self._sim_at, 0.5), now
+        while self._sim_later and self._sim_later[0][0] <= now:
+            self.sim.command(self._sim_later.pop(0)[1])
         self.sim.step(max(dt, 0.0))
         self._on_mpu(None, self.sim.mpu_text().encode("ascii"))
         if now - self._sim_sensors_at < self.SIM_SENSOR_S - 1e-9:
@@ -5202,7 +5206,10 @@ class Dashboard:
             self._yaw_resync = True                        # the car zeroes its heading on these
         Dashboard._log_command(self, message)
         if sim is not None:
-            sim.command(message)             # the simulation: nothing ever goes to Bluetooth
+            if getattr(self, "_sim_later", None) or message[:1] == "M" and len(message) > 1:
+                self._sim_later.append((time.monotonic() + self.SIM_LATENCY_S, message))      # behind what is on its way
+            else:
+                sim.command(message)         # the simulation: nothing ever goes to Bluetooth
         else:
             asyncio.run_coroutine_threadsafe(self._write(message), self.loop)
 
