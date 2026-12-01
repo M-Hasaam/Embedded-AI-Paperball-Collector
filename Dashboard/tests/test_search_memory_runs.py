@@ -1,0 +1,244 @@
+"""Collect with its search memory, whole in the simulation: it remembers the balls it saw and what it searched, goes straight to a
+remembered ball after a delivery, and ends when the whole work area has been searched."""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from helpers.goal_area import Goal, body_inside, in_goal  # noqa: E402
+from helpers.search_memory import Ball  # noqa: E402
+from sim_support import DashboardTest, tearDownModule  # noqa: E402,F401
+from dashboard import ACCENT  # noqa: E402
+
+DELIVERED = "release: the ball is released in the goal area"
+TURN = "no ball in view: looking for a ball"
+
+
+class Result:
+    def __init__(self, test, window, finished, seconds, faults):
+        self.window, self.finished, self.seconds, self.faults = window, finished, seconds, faults
+        self.status = window.status_var.get()
+        self.log = (test.folder / "collect_log.txt").read_text(encoding="utf-8")
+        self.inside = [in_goal(test.goal, *ball) for ball in test.app.sim.balls]
+
+    def turns_after_the_first_delivery(self):
+        return self.log.split(DELIVERED, 1)[-1].count(TURN)
+
+
+class MemoryRunTest(DashboardTest):
+    def start(self, goal, balls, memory=True, blocks=(), count=None, home=False, perfect=True):
+        self.build("--sim", default_area=True)
+        app, sim = self.app, self.app.sim
+        sim.perfect = perfect
+        self.goal = goal
+        app.set_goal(goal)
+        sim.balls = [list(b) for b in balls]
+        for a, b in blocks:
+            sim.add_obstacle(a, b)
+        self.step(0.5)
+        window = app.collect_window
+        window.memory_var.set(memory)
+        if count is not None:
+            window.mode_var.set("count")
+            window.count_var.set(str(count))
+        window.home_var.set(home)
+        self.assertTrue(window.collect(), window.status_var.get())
+        return window
+
+    def finish(self, window, seconds=900.0, watch=None):
+        app, sim, goal = self.app, self.app.sim, self.goal
+        faults = []
+
+        def look():
+            for name, bad in (("touched an obstacle", sim.touched), ("left the area", sim.left_area),
+                              ("in the goal area", body_inside((sim.x, sim.y, sim.h), goal, app.dims))):
+                if bad and not faults:
+                    faults.append((name, round(sim.x), round(sim.y), round(sim.h), window.status_var.get()))
+            if watch is not None:
+                watch()
+
+        began = self.now
+        finished = self.step_until(lambda: not window.active, seconds, dt=0.05, watch=look)
+        return Result(self, window, finished, self.now - began, faults)
+
+    # layouts: the goal on the right, balls that can be seen from the start and one that cannot
+    GOAL = Goal(110.0, 40.0, 10.0)
+    BALLS = [(0.0, 120.0), (-50.0, 130.0), (-120.0, 350.0)]
+
+    def test_the_memory_is_on_by_default_and_can_be_forgotten_by_a_button(self):
+        self.build("--sim")
+        window = self.app.collect_window
+        self.assertTrue(window.memory_var.get())
+        self.assertEqual(window.forget_button.cget("text"), "Forget search")
+        self.assertIsNone(window.memory)                                     # nothing before Collect is pressed
+
+    def test_it_remembers_the_balls_it_saw_and_marks_what_it_searched(self):
+        window = self.start(self.GOAL, self.BALLS)
+        self.assertTrue(self.step_until(lambda: self.app.sim.holding, 120.0, dt=0.05), window.status_var.get())
+        memory = window.memory
+        self.assertGreater(len(memory.cells), 20)
+        self.assertGreaterEqual(len(memory.balls), 1)                        # the ball that is not the one it picked
+        self.assertTrue(any(abs(b.x + 50.0) < 40.0 and abs(b.y - 130.0) < 40.0 for b in memory.balls), memory.balls)
+
+    def test_pictures_taken_while_the_car_moves_mark_nothing(self):
+        window = self.start(self.GOAL, self.BALLS)
+        self.moving_marks, last = [], [0]
+
+        def watch():
+            sim = self.app.sim
+            marked = len(window.memory.cells) if window.memory is not None else 0
+            if marked > last[0] and (abs(self.app.wheel_speed) > 1.0 or abs(self.app.gz) > 3.0):
+                self.moving_marks.append((round(self.now, 1), marked - last[0]))
+            last[0] = marked
+        self.finish(window, 60.0, watch)
+        self.assertEqual(self.moving_marks, [])
+        self.assertGreater(last[0], 20)
+
+    def test_after_a_delivery_it_goes_straight_to_a_remembered_ball(self):
+        window = self.start(self.GOAL, self.BALLS[:2], count=2)
+        result = self.finish(window)
+        self.assertTrue(result.finished, result.status)
+        self.assertEqual(result.faults, [], result.log[-1500:])
+        self.assertEqual(result.inside[:2], [True, True], result.log[-2500:])
+        self.assertEqual(result.status, "Done: 2 balls delivered")
+        self.assertIn("memory : driving to a remembered ball", result.log)
+        self.assertEqual(result.turns_after_the_first_delivery(), 0, result.log[-2500:])
+
+    def test_without_the_memory_it_searches_again_and_takes_longer(self):
+        with_it = self.finish(self.start(self.GOAL, self.BALLS[:2], count=2))
+        self.destroy()                                                       # (a second dashboard in one test: close the first)
+        self.doCleanups()
+        without = self.finish(self.start(self.GOAL, self.BALLS[:2], count=2, memory=False), 3000.0)
+        self.assertEqual(without.inside[:2], [True, True], without.log[-2000:])
+        self.assertGreater(without.turns_after_the_first_delivery(), 2)
+        self.assertLess(with_it.seconds, without.seconds)
+
+    def test_a_remembered_ball_that_is_not_there_is_forgotten_and_the_run_goes_on(self):
+        window = self.start(self.GOAL, self.BALLS[:1])
+        window.memory.balls.append(Ball(100.0, 330.0, 6.0))                  # a ball that was never there
+        result = self.finish(window)
+        self.assertTrue(result.finished, result.status)
+        self.assertEqual(result.inside[0], True, result.log[-2000:])
+        self.assertIn("memory : no ball at the remembered place", result.log)
+        self.assertFalse(any(abs(b.x - 100.0) < 20.0 and abs(b.y - 330.0) < 20.0 for b in window.memory.balls))
+
+    def test_it_ends_when_the_whole_area_is_searched(self):
+        window = self.start(self.GOAL, self.BALLS[:1])
+        result = self.finish(window)
+        self.assertTrue(result.finished, result.status)
+        self.assertEqual(result.status, "Done: 1 ball delivered")
+        self.assertGreater(window.memory.coverage(self.app.work_area), 0.85)
+        self.assertEqual(result.faults, [])
+
+    def test_a_ball_far_away_is_found_by_the_places_not_yet_searched(self):
+        window = self.start(self.GOAL, [(-120.0, 400.0)], count=1)
+        result = self.finish(window)
+        self.assertTrue(result.finished, result.status)
+        self.assertEqual(result.inside, [True], result.log[-2000:])
+        self.assertIn("memory : driving to a place not searched yet", result.log)
+
+    def test_forget_search_clears_what_was_remembered(self):
+        window = self.start(self.GOAL, self.BALLS)
+        self.step(10.0)
+        self.assertGreater(len(window.memory.cells), 0)
+        window.forget_search()
+        self.assertEqual((window.memory.cells, window.memory.balls), (set(), []))
+
+    def test_with_the_memory_off_the_old_search_is_used(self):
+        window = self.start(self.GOAL, self.BALLS[:1], memory=False)
+        self.assertIsNone(window.memory)
+        result = self.finish(window, 3000.0)
+        self.assertTrue(result.finished, result.status)
+        self.assertEqual(result.inside[0], True)
+        self.assertIn("search spot", result.log)
+        self.assertNotIn("memory :", result.log)
+
+    def test_a_ball_behind_an_obstacle_is_found_from_elsewhere_with_the_memory(self):
+        window = self.start(Goal(0.0, 90.0, 10.0), [(0.0, 330.0)], blocks=[((-30.0, 200.0), (30.0, 230.0))], count=1)
+        result = self.finish(window)
+        self.assertTrue(result.finished, result.status)
+        self.assertEqual(result.inside, [True], result.log[-2500:])
+        self.assertEqual(result.faults, [], result.log[-1500:])
+
+
+class OnTheMapTest(DashboardTest):
+    """What was searched is green on the path map, and the balls that were seen are blue circles."""
+
+    def setUp(self):
+        self.build("--sim", default_area=True)
+        app, sim = self.app, self.app.sim
+        sim.perfect = True
+        app.set_goal(Goal(110.0, 40.0, 10.0))
+        sim.balls = [[0.0, 120.0], [-50.0, 130.0]]
+        self.step(0.5)
+        self.window = app.collect_window
+        self.map = app.path_window
+        self.canvas = self.map.canvas
+
+    def drawn(self, tag):
+        self.map.refresh(force=True)
+        return self.canvas.find_withtag(tag)
+
+    def test_nothing_is_drawn_before_a_run(self):
+        self.assertEqual((self.drawn("searched"), self.drawn("remembered")), ((), ()))
+
+    def test_the_searched_floor_is_green_and_the_balls_are_blue_circles(self):
+        self.assertTrue(self.window.collect(), self.window.status_var.get())
+        self.step_until(lambda: self.app.sim.holding, 120.0, dt=0.05)
+        self.map.refresh(force=True)                                       # (every refresh draws everything again)
+        cells, balls = self.canvas.find_withtag("searched"), self.canvas.find_withtag("remembered")
+        self.assertGreater(len(cells), 1)
+        self.assertEqual(len([i for i in balls if self.canvas.type(i) == "oval" and "ring" in self.canvas.gettags(i)]),
+                         len(self.window.memory.balls))
+        self.assertIn(self.canvas.itemcget(cells[0], "fill"), ("#2ea043", "#238636", "#1f6f3a"))
+        ring = next(i for i in balls if "ring" in self.canvas.gettags(i))
+        self.assertEqual(self.canvas.itemcget(ring, "outline"), ACCENT)
+
+    def test_the_circle_of_a_ball_is_as_big_as_it_is_unsure(self):
+        self.assertTrue(self.window.collect())
+        self.step(3.0)
+        ball = max(self.window.memory.balls, key=lambda b: b.spread)
+        self.map.refresh(force=True)
+        scale = self.map.tf[2]
+        rings = [i for i in self.canvas.find_withtag("remembered") if "ring" in self.canvas.gettags(i)]
+        widest = max(rings, key=lambda i: self.canvas.bbox(i)[2] - self.canvas.bbox(i)[0])
+        width = self.canvas.bbox(widest)[2] - self.canvas.bbox(widest)[0]
+        self.assertAlmostEqual(width / 2.0, max(ball.spread * scale, 5.0), delta=3.0)
+
+    def test_a_legend_says_what_the_colours_mean(self):
+        self.assertTrue(self.window.collect())
+        self.step(3.0)
+        self.map.refresh(force=True)
+        words = " ".join(self.canvas.itemcget(i, "text") for i in self.canvas.find_withtag("legend"))
+        self.assertIn("searched", words)
+        self.assertIn("ball", words)
+
+    def test_forgetting_the_search_clears_the_map(self):
+        self.assertTrue(self.window.collect())
+        self.step(3.0)
+        self.assertTrue(self.drawn("searched"))
+        self.window.forget_search()
+        self.assertEqual(self.drawn("searched"), ())
+
+    def test_with_the_memory_off_nothing_is_drawn(self):
+        self.window.memory_var.set(False)
+        self.assertTrue(self.window.collect())
+        self.step(3.0)
+        self.assertEqual((self.drawn("searched"), self.drawn("remembered"), self.drawn("legend")), ((), (), ()))
+
+    def test_the_map_still_shows_all_of_it_with_the_car_far_from_a_remembered_ball(self):
+        self.assertTrue(self.window.collect())
+        self.step(3.0)
+        self.window.memory.balls.append(Ball(190.0, 540.0, 10.0))
+        self.map.refresh(force=True)
+        rings = [i for i in self.canvas.find_withtag("remembered") if "ring" in self.canvas.gettags(i)]
+        self.assertEqual(len(rings), len(self.window.memory.balls))
+        for ring in rings:
+            x0, y0, x1, y1 = self.canvas.bbox(ring)
+            self.assertTrue(0 <= x0 and x1 <= self.canvas.winfo_width() and 0 <= y0 and y1 <= self.canvas.winfo_height(), (x0, y0, x1, y1))
+
+
+if __name__ == "__main__":
+    unittest.main()

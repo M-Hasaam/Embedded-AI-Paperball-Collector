@@ -1541,6 +1541,10 @@ class PathWindow:
         corners = [] if area is None else area.corners()
         xs += [x for x, _ in corners]
         ys += [y for _, y in corners]
+        memory = getattr(getattr(self.app, "collect_window", None), "memory", None)       # what the run has searched and seen
+        if memory is not None:
+            xs += [b.x for b in memory.balls]
+            ys += [b.y for b in memory.balls]
         if sim is not None:
             xs += [ball[0] for ball in sim.balls] + [x for block in sim.obstacles for x, _ in block]
             ys += [ball[1] for ball in sim.balls] + [y for block in sim.obstacles for _, y in block]
@@ -1569,6 +1573,23 @@ class PathWindow:
             c.create_line(0, y0, w, y0, fill="#1c2430" if gy else "#2f3b4d")
             c.create_text(3, y0 - 2, text=f"{gy:g} cm", anchor="sw", fill="#4d5b6e", font=(FONT, 7))
             gy += step
+        if memory is not None:                   # the floor that has been looked at: green, a row of cells in one piece
+            size = memory.cell_cm
+            rows = {}
+            for i, j in memory.cells:
+                rows.setdefault(j, []).append(i)
+            for j, columns in rows.items():
+                columns.sort()
+                first = last = columns[0]
+                for i in columns[1:] + [None]:
+                    if i is not None and i == last + 1:
+                        last = i
+                        continue
+                    c.create_rectangle(*px(first * size, (j + 1) * size), *px((last + 1) * size, j * size), fill="#2ea043", outline="",
+                                       stipple="gray50", tags=("searched",))
+                    first = last = i
+            c.create_text(w / 2, h - 16, anchor="s", fill=MUTED, font=(FONT, 8), tags=("legend",),
+                          text="green: searched      blue circle: a ball seen (its size shows how unsure the place is)")
         # the car's own directions (heading + = left / counter-clockwise)
         hr = math.radians(tr.heading)
         ahead, side = (-math.sin(hr), math.cos(hr)), (math.cos(hr), math.sin(hr))       # forward and right, in map cm
@@ -1640,6 +1661,14 @@ class PathWindow:
             for ball in sim.balls:
                 bx, by = px(*ball)
                 c.create_oval(bx - size, by - size, bx + size, by + size, fill="#f2f2ee", outline="#8a8a86", tags=("ball",))
+        if memory is not None:                   # the balls it has seen, as blue circles as big as the estimate is unsure
+            target = getattr(self.app.collect_window, "_target", None)
+            for ball in memory.balls:
+                bx, by = px(ball.x, ball.y)
+                size = max(ball.spread * scale, 5.0)
+                c.create_oval(bx - size, by - size, bx + size, by + size, outline=ACCENT, width=3 if ball is target else 2,
+                              tags=("remembered", "ring"))
+                c.create_oval(bx - 2, by - 2, bx + 2, by + 2, fill=ACCENT, outline="", tags=("remembered",))
         seen = getattr(self.app, "balls_seen", None)
         for place in (seen(now) if seen is not None else ()):
             bx, by = px(*place)
