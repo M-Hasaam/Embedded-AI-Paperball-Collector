@@ -424,6 +424,25 @@ class CollectTravelTest(unittest.TestCase):
             self.one_tick()
         self.assertEqual(self.car.drives, [])
 
+    def test_a_last_point_missed_to_the_side_is_aimed_at_again(self):
+        # seen in a simulated run: a turn that ended 1 degree off sent the car down a 3.7 m leg and it stopped 6.7 cm to the side of
+        # the release place ("reached": nothing was left along its heading), and the ball landed outside the goal area
+        self.car.short = 2.0                                                  # each turn ends 1 degree off, after the 1 asked for
+        steps = dashboard.plan_steps([(30.0, 85.0)]) + [["turn_to", 0.0]]
+        self.runner.start(steps, "Bring back", self.car.now, path=True)
+        for _ in range(4000):
+            if not self.runner.active:
+                break
+            self.one_tick()
+        self.assertEqual(self.finished, [True])
+        self.assertLess(self.off((30.0, 85.0)), 1.1)
+        self.assertIn("aiming at it again", self.log())
+
+    def test_a_planned_path_is_not_aimed_at_again(self):
+        self.car.short = 2.0
+        self.run_path([(30.0, 85.0)])
+        self.assertNotIn("aiming at it again", self.log())
+
     def test_a_planned_path_is_driven_as_before(self):
         self.car.wall_y = 65.0
         self.run_path([(0.0, 80.0)])

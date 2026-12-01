@@ -576,6 +576,7 @@ class PathRunner:
     DRIVE_SETTLE_S = 0.45       # ... and for the last wheel readings after a drive
     MAX_CORRECTIONS = 2         # the car already turns to within about 1.5 degrees; this only catches a missed turn
     MAX_DRIVES = 4              # drives towards one point before it is left as it is
+    MAX_RE_AIMS = 2             # times Collect's last point, missed to the side, is aimed at again
     TURN_TIMEOUT_S = 15.0
     TURN_MOVING_DPS = 10.0      # the car counts as turning faster than this ...
     TURN_QUIET_S = 0.35         # ... and as done once it has been slower than that for this long
@@ -598,7 +599,7 @@ class PathRunner:
         self.turn_started, self.turn_moved, self.quiet_since = 0.0, False, None
         self.started = self.sample_at = 0.0
         self.target = None               # the point the car is driving to
-        self.drives, self.reversed = 0, False
+        self.drives, self.reversed, self.re_aims = 0, False, 0
         self.drive_cm, self.drive_from, self.drive_left = 0.0, None, 0.0
         self.wall = None                 # (time to look again, the obstacle that stopped the car)
         self.via = set()                 # points of a Return that only lead round the goal area: no corner of the route
@@ -632,6 +633,7 @@ class PathRunner:
             self.status = f"{label}: nothing to do"
             return False
         self.steps = [list(s) for s in steps]
+        self.re_aims = 0
         self.idx, self.label, self.state, self.path = 0, label, "next", path
         self.legs_done, self.legs_total = 0, sum(1 for s in steps if s[0] == "goto")
         self.last_turn_error, self.target, self.started = None, None, now
@@ -811,6 +813,13 @@ class PathRunner:
             # is stopped (an obstacle, the stop button) and started again, it carries on from here instead of driving back to
             # corners it has already passed.
             tr.corners.pop()
+        if (self.label == "Bring back" and self.idx + 2 == len(self.steps) and abs(left) <= self._arrive_cm()
+                and away > self._arrive_cm() + 1e-6 and self.re_aims < self.MAX_RE_AIMS):
+            # nothing is left along the heading but the car stands to the side of the point (a turn ended a little off, and a long
+            # leg made that centimetres): a ball is released from here, so it is aimed at again
+            self.re_aims += 1
+            self._log(now, f"POINT {self.legs_done} of {self.legs_total} is {away:.1f} cm to the side: aiming at it again")
+            self.steps.insert(self.idx + 1, ["goto", self.target[0], self.target[1]])
         self.idx += 1
         self.state = "next"
 
