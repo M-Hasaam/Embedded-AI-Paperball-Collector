@@ -9,6 +9,7 @@ on:
       - "Web_Demo/**"
       - "Dashboard/helpers/arena.py"
       - "Dashboard/helpers/arena_obstacles.py"
+      - "Dashboard/helpers/arena_graph.py"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -35,7 +36,7 @@ jobs:
           cp -r Web_Demo _site/paperball-test
           # the arena page runs the dashboard's own detector in the browser
           mkdir -p _site/paperball-test/py
-          cp Dashboard/helpers/arena.py Dashboard/helpers/arena_obstacles.py _site/paperball-test/py/
+          cp Dashboard/helpers/arena.py Dashboard/helpers/arena_obstacles.py Dashboard/helpers/arena_graph.py _site/paperball-test/py/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

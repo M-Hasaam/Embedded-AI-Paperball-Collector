@@ -19,12 +19,32 @@ def png(image):
 
 
 class Analyse(unittest.TestCase):
-    def test_a_box_comes_back_listed_and_drawn(self):
+    def boxed(self):
         full = tape_picture()
         cv2.rectangle(full, (430, 700), (540, 790), (30, 30, 30), -1)
-        photo, view, listed = arena_web.analyse(png(tape_picture()), png(full))
+        return arena_web.analyse(png(tape_picture()), png(full))
+
+    def test_a_box_comes_back_listed_and_drawn(self):
+        photo, view, listed = self.boxed()
         self.assertEqual(len(json.loads(listed)), 1)
         self.assertTrue(photo.startswith(b"\xff\xd8") and view.startswith(b"\xff\xd8"))
+
+    def test_the_graph_follows_its_settings(self):
+        self.boxed()
+        picture, usual = arena_web.graph()
+        usual = json.loads(usual)
+        self.assertTrue(picture.startswith(b"\xff\xd8") and usual["edges"] and usual["left_out"])
+        self.assertEqual((usual["format"], len(usual["obstacles"])), ("arena-graph/1", 1))
+        self.assertLess(len(json.loads(arena_web.graph(30)[1])["nodes"]), len(usual["nodes"]))
+        self.assertLess(len(json.loads(arena_web.graph(directions=4)[1])["edges"]), len(usual["edges"]))
+        self.assertGreater(json.loads(arena_web.graph(clearance_cm=30)[1])["left_out"], usual["left_out"])
+
+    def test_no_graph_after_photos_that_failed(self):
+        self.boxed()
+        with self.assertRaises(ValueError):
+            arena_web.analyse(b"nonsense", b"nonsense")
+        with self.assertRaisesRegex(ValueError, "find the obstacles first"):
+            arena_web.graph()
 
     def test_the_photo_without_corners_is_named(self):
         with self.assertRaisesRegex(ValueError, "Obstacle photo"):

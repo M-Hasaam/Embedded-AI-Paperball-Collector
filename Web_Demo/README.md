@@ -21,3 +21,10 @@ modules to `py/`. To try it from a checkout, serve the repository root (`python 
 The photos come from the page's own camera or from files. **Try with demo photos** uses `assets/arena-empty.jpg` and
 `assets/arena-obstacles.jpg` (180 x 300 cm; photos of the lab with the people edited out using Gemini).
 A tab bar at the bottom of both pages switches between them.
+The result includes a graph over the floor (`helpers/arena_graph.py`: nodes every 20 cm by default, joined in
+8 or 4 directions) that keeps clear of the obstacles. Its settings are under the results and take effect with **Apply settings**.
+
+The images and the graph can be downloaded. `arena-graph.json` (the same as `graph.json` from `arena_extract.py`) has
+`format` "arena-graph/1", `area` {width, length}, `settings` {spacing, clearance, directions}, `obstacles` (4 corners each),
+`nodes` [{id, x, y}] and `edges` [[node id, node id, length]], all in cm with x to the right from the near left corner and
+y away from the camera. Edges go both ways and are listed once.

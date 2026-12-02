@@ -4,9 +4,12 @@ import json
 import cv2
 import numpy as np
 
-from helpers import arena, arena_obstacles
+from helpers import arena, arena_graph, arena_obstacles
 
 LONGEST_PX = 1280       # the detector's sizes were tried on photos this big
+CAR_WIDTH_CM = 16.0     # the car's body, as in helpers/car_dims.py
+
+_last = None            # what the graph is laid over: (marked top view, obstacle corners, width, length)
 
 
 def _read(data, which):
@@ -30,6 +33,8 @@ def _jpg(image):
 
 def analyse(empty_data, photo_data, width_cm=180.0, length_cm=300.0):
     """(photo jpg, top view jpg, obstacles as JSON), the pictures with the obstacles marked."""
+    global _last
+    _last = None
     empty = _read(empty_data, "Empty floor photo")
     photo = _read(photo_data, "Obstacle photo")
     bare = _find(empty, "Empty floor photo", width_cm, length_cm)
@@ -38,4 +43,17 @@ def analyse(empty_data, photo_data, width_cm=180.0, length_cm=300.0):
     things = arena_obstacles.find_obstacles(bare.top_view(empty, arena_obstacles.PX_PER_CM), view)
     marked, marked_view = arena_obstacles.draw(found, view, things, photo)
     listed = [{"x": t.centre_cm[0], "y": t.centre_cm[1], "long": t.size_cm[0], "short": t.size_cm[1]} for t in things]
+    _last = (marked_view, [t.corners_cm for t in things], width_cm, length_cm)
     return _jpg(marked), _jpg(marked_view), json.dumps(listed)
+
+
+def graph(spacing_cm=arena_graph.SPACING_CM, clearance_cm=arena_graph.clearance_for(CAR_WIDTH_CM), directions=8,
+          crosses=True):
+    """(graph jpg, graph as JSON) over the last photos analysed; quick, so settings can be tried one after another."""
+    if _last is None:
+        raise ValueError("find the obstacles first")
+    view, polygons, width_cm, length_cm = _last
+    made = arena_graph.build_graph(width_cm, length_cm, polygons, spacing_cm, clearance_cm, int(directions))
+    summary = arena_graph.export(made, width_cm, length_cm, spacing_cm, clearance_cm, int(directions), polygons)
+    summary["left_out"] = len(made.blocked)
+    return _jpg(arena_graph.draw(view, made, arena_obstacles.PX_PER_CM, crosses)), json.dumps(summary)
