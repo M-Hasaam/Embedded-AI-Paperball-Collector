@@ -2983,6 +2983,7 @@ class CollectWindow:
     ROUND_CM = 35.0                   # a ball beside the goal area is tried again from this far on its other side
     MAX_ROUNDS = 4                    # drives round since the last delivery, after which a blocked ball is left at once ...
     MAX_BLOCKS = 12                   # ... and blocks after which Collect gives up
+    MAX_MOVED_ON = 6                 # ... and leaves such a place for the next one this many times in a run
     MAX_BALLS = 999                   # the largest number of balls that can be asked for
     SPOT_SEEN_CM = 50.0               # a search spot this near the car has just been looked round from
     MAX_IN_THE_WAY = 8                # approaches ended by an obstacle, without a delivery, before Collect gives up
@@ -3014,6 +3015,7 @@ class CollectWindow:
         self.delivered = 0
         self._final = ""                             # how this run ended, when that is more than the last part's own status
         self._detour = self._blocked = False         # driving round to a ball; the goal area just refused something
+        self._moved_on = 0                           # times the run left a place that kept refusing, in this run
         self._blocked_ball, self._tried, self._blocks = None, [], 0
         self.samples = []             # (distance cm, bottom row) pairs for the camera calibration
         self.calibration = None       # the camera calibration by the car driving back, once pressed (see helpers/camera_calibration.py)
@@ -3410,6 +3412,7 @@ class CollectWindow:
             sim.touched = sim.left_area = False
         self.delivered, self._final, self._detour, self._blocks, self._tried = 0, "", False, 0, []
         self.world.skipped, self.world.released = [], []
+        self._moved_on = 0
         self._spot_start = None
         self.memory = SearchMemory() if self.memory_var.get() else None
         self._target, self._still_pose, self._remembered_frame = None, None, None
@@ -3892,8 +3895,15 @@ class CollectWindow:
         self._blocked = False
         if ball is None:                                  # refused with no ball in sight (backing up near an edge): look on
             self._blocks += 1
-            if getattr(self.app, "work_area", None) is not None and self._blocks <= self.MAX_BLOCKS:
+            if getattr(self.app, "work_area", None) is None:
+                return
+            if self._blocks <= self.MAX_BLOCKS:
                 self._new_approach(now)
+            elif self.memory is not None and self._moved_on < self.MAX_MOVED_ON:
+                self._blocks, self._moved_on = 0, self._moved_on + 1      # hemmed in here: the rest of the area is still to be searched
+                self._log("  search : cannot move on from here by turning: going to the next place")
+                if not self._search_on(now):
+                    self._no_more_balls()
             return
         self._blocks += 1
         if self._blocks > self.MAX_BLOCKS:
