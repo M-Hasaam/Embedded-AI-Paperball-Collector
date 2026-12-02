@@ -4,8 +4,10 @@ No screen or Bluetooth code. Places are (x, y) in cm, as in arena.py.
 
 The clearance is how far the car's turning point must stay from an obstacle and from the arena's border: half the car's width
 plus a spare. It covers driving along an edge, not the longer body swinging round on a turn."""
+import json
 import math
 from dataclasses import dataclass
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -131,3 +133,64 @@ def draw(view, graph, px_per_cm, crosses=True):
     for place in graph.blocked if crosses else ():
         cv2.drawMarker(picture, px(place), (130, 130, 130), cv2.MARKER_TILTED_CROSS, 9, 2)
     return picture
+
+
+class ArenaError(ValueError):
+    """Raised when an arena-graph/1 JSON file cannot be read or understood."""
+
+
+@dataclass
+class LoadedArena:
+    width_cm: float
+    length_cm: float
+    obstacles: list
+    nodes: list
+    edges: list
+
+
+def load_graph(path):
+    """Read an arena-graph/1 JSON file produced by arena_extract.py or Web_Demo/arena.html."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ArenaError(f"Could not read arena graph {Path(path).name}: {e}") from e
+    if not isinstance(data, dict) or data.get("format") != "arena-graph/1":
+        raise ArenaError("Unsupported file format (expected arena-graph/1)")
+    try:
+        area = data["area"]
+        width = float(area["width"])
+        length = float(area["length"])
+        if not (0 < width <= 2000.0 and 0 < length <= 2000.0):
+            raise ArenaError("Arena width and length must be between 0 and 2000 cm")
+        obstacles = [[(float(x), float(y)) for x, y in poly] for poly in data.get("obstacles", ())]
+        if any(len(poly) < 3 for poly in obstacles):
+            raise ArenaError("Each obstacle must have at least 3 corners")
+        raw_nodes = data.get("nodes", ())
+        id_to_idx, nodes = {}, []
+        for entry in raw_nodes:
+            node_id = int(entry["id"])
+            if node_id in id_to_idx:
+                raise ArenaError(f"Duplicate node id: {node_id}")
+            id_to_idx[node_id] = len(nodes)
+            nodes.append((float(entry["x"]), float(entry["y"])))
+        edges = []
+        for a, b, length_cm in data.get("edges", ()):
+            ia, ib = id_to_idx.get(int(a)), id_to_idx.get(int(b))
+            if ia is None or ib is None:
+                raise ArenaError(f"Edge references unknown node ({a}, {b})")
+            edges.append((ia, ib, float(length_cm)))
+    except (KeyError, TypeError, ValueError) as e:
+        if isinstance(e, ArenaError):
+            raise
+        raise ArenaError(f"Invalid arena graph data: {e}") from e
+    return LoadedArena(width, length, obstacles, nodes, edges)
+
+
+def map_arena(loaded, area):
+    """Convert an arena-graph/1 layout from near-left (x, y) into WorkArea path-map coordinates."""
+    def to_map(x, y):
+        return area.to_map(y, x - loaded.width_cm / 2.0)
+
+    obstacles = [[to_map(x, y) for x, y in poly] for poly in loaded.obstacles]
+    nodes = [to_map(x, y) for x, y in loaded.nodes]
+    return obstacles, Graph(nodes, list(loaded.edges), [])

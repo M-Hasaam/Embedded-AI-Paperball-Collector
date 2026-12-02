@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import dashboard  # noqa: E402
+from helpers.arena_graph import build_graph, export  # noqa: E402
 from helpers.car_dims import load_dims  # noqa: E402
 from helpers.goal_area import Goal  # noqa: E402
 from helpers.grab_spot import GrabSpot, load_spot, save_spot  # noqa: E402
@@ -787,6 +788,44 @@ class DataFolderTest(unittest.TestCase):
     def test_the_simulation_keeps_its_files_apart(self):
         self.assertEqual(self.data_dir(), "data")
         self.assertEqual(self.data_dir("--sim"), "data/sim")
+
+
+class ArenaGraphSimulationTest(DashboardTest):
+    def _write_sample(self):
+        wall = [(64.0, 70.0), (105.0, 70.0), (105.0, 120.0), (64.0, 120.0)]
+        graph = build_graph(180, 300, [wall], spacing=30, clearance=5)
+        path = self.folder / "sample-arena-graph.json"
+        path.write_text(json.dumps(export(graph, 180, 300, 30, 5, 8, [wall])), encoding="utf-8")
+        return path, graph
+
+    def test_cli_graph_loads_work_area_obstacles_and_draws_graph(self):
+        self.build("--sim")
+        path, graph = self._write_sample()
+        self.app.set_goal(Goal(0.0, 500.0, 10.0))
+        self.assertTrue(self.app.load_arena_graph(path))
+        self.win.update()
+        self.app.path_window.refresh(force=True)
+        self.assertEqual((self.app.work_area.width, self.app.work_area.length), (180.0, 300.0))
+        self.assertEqual(len(self.app.sim.obstacles), 1)
+        self.assertIsNone(self.app.goal)
+        self.assertEqual(len(self.app.arena_graph.nodes), len(graph.nodes))
+        self.assertTrue(self.app.path_window.canvas.find_withtag("arena_graph"))
+        self.assertTrue(self.app.path_window.canvas.find_withtag("block"))
+        self.app.path_window.clear_balls_button.invoke()
+        self.assertIsNone(self.app.arena_graph)
+        self.assertEqual(self.app.path_window.canvas.find_withtag("arena_graph"), ())
+
+    def test_cli_flag_loads_graph_at_startup(self):
+        import tempfile
+        wall = [(64.0, 70.0), (105.0, 70.0), (105.0, 120.0), (64.0, 120.0)]
+        graph = build_graph(180, 300, [wall], spacing=30, clearance=5)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "startup-graph.json"
+            path.write_text(json.dumps(export(graph, 180, 300, 30, 5, 8, [wall])), encoding="utf-8")
+            self.build("--sim", "--graph", str(path))
+            self.assertEqual((self.app.work_area.width, self.app.work_area.length), (180.0, 300.0))
+            self.assertEqual(len(self.app.sim.obstacles), 1)
+            self.assertIsNotNone(self.app.arena_graph)
 
 
 if __name__ == "__main__":

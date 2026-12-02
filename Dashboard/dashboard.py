@@ -40,6 +40,7 @@ from helpers.goal_area import (Goal, drop_inside_cm, forward, heading_to, in_fra
                                release_pose, way_round)
 from helpers.goal_guard import GoalGuardCar, GoalGuardPlayer
 from helpers.travel import RoundingCar
+from helpers.arena_graph import ArenaError, Graph, load_graph, map_arena
 from helpers.fence import fence_of
 from helpers.work_area import LENGTH_CM, WIDTH_CM, WorkArea, inset, load_area_settings, save_area_settings
 from helpers.sim_camera import SimCamera, SimDetector
@@ -1057,7 +1058,7 @@ class PathWindow:
         app = self.app
         self.ball_button = self.random_button = self.clear_balls_button = self.perfect_button = self.lands_var = None
         self.plan_button = None                          # made with the path buttons, under the simulation's map
-        self.obstacle_button = self.random_blocks_button = None
+        self.obstacle_button = self.random_blocks_button = self.load_graph_button = None
         self._drawing = None                             # (corner, corner) of an obstacle being dragged out
         self.dim_vars, self.dim_boxes = {}, []
 
@@ -1125,6 +1126,8 @@ class PathWindow:
         self.obstacle_button.pack(side="left")
         self.random_blocks_button = app._button(second, "3 random obstacles", self._random_blocks)
         self.random_blocks_button.pack(side="left", padx=(6, 0))
+        self.load_graph_button = app._button(second, "Load graph...", self._load_graph_dialog)
+        self.load_graph_button.pack(side="left", padx=(6, 0))
         area_row()
         for fields in self.DIM_FIELDS:
             frame = row(drawer)
@@ -1189,6 +1192,13 @@ class PathWindow:
         self.sim.place_random_obstacles(3)
         self.refresh(force=True)
 
+    def _load_graph_dialog(self):
+        path = filedialog.askopenfilename(
+            parent=self.win, title="Load arena graph JSON",
+            filetypes=[("Arena graph JSON", "*.json"), ("All files", "*.*")])
+        if path:
+            self.app.load_arena_graph(path)
+
     def _toggle_plan_mode(self):
         self.click_mode = "ball" if self.click_mode == "path" else "path"
         self._show_mode()
@@ -1235,6 +1245,7 @@ class PathWindow:
         self.sim.balls.clear()
         self.sim.obstacles.clear()
         self.sim.touched = False
+        self.app.arena_graph = None
         self.refresh(force=True)
 
     def _lands_text(self):
@@ -1548,6 +1559,10 @@ class PathWindow:
         if sim is not None:
             xs += [ball[0] for ball in sim.balls] + [x for block in sim.obstacles for x, _ in block]
             ys += [ball[1] for ball in sim.balls] + [y for block in sim.obstacles for _, y in block]
+        graph = getattr(self.app, "arena_graph", None)
+        if graph is not None and graph.nodes:
+            xs += [x for x, _ in graph.nodes]
+            ys += [y for _, y in graph.nodes]
         cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
         half = max((max(max(xs) - min(xs), max(ys) - min(ys))) / 2 * 1.2, 60.0)
         if self.view is not None:                        # zoomed or dragged: it stays where it was put
@@ -1589,6 +1604,12 @@ class PathWindow:
         if area is not None:                     # the car never leaves it
             c.create_polygon(*[v for corner in corners for v in px(*corner)], fill="", outline="#a371f7", width=2, dash=(8, 4),
                              tags=("area",))
+        if graph is not None:                    # imported arena-graph/1 nodes and edges
+            for a, b, _ in graph.edges:
+                c.create_line(*px(*graph.nodes[a]), *px(*graph.nodes[b]), fill="#1f6f5b", width=1, tags=("arena_graph",))
+            for gx_, gy_ in graph.nodes:
+                X, Y = px(gx_, gy_)
+                c.create_oval(X - 2.5, Y - 2.5, X + 2.5, Y + 2.5, fill="#2fb38c", outline="", tags=("arena_graph",))
         if goal is not None:
             c.create_oval(*px(goal.x - goal.radius, goal.y + goal.radius), *px(goal.x + goal.radius, goal.y - goal.radius),
                           outline=GOOD, fill="#12301e", width=2, tags=("goal",))
@@ -3799,6 +3820,7 @@ class Dashboard:
         self.goal = None if place is None else Goal(*place)      # goal_area.Goal: the circle to release balls into, placed on the path map
         if self.sim is not None:
             self.sim.goal = self.goal
+        self.arena_graph = None
         # work_area.WorkArea: the rectangle the car never leaves, placed from where the car starts; None = no limit
         self.work_area_file = data_file("work_area.json")
         self.area_settings = (load_area_settings(self.work_area_file)                  # (on, length, width)
@@ -3944,6 +3966,9 @@ class Dashboard:
         root.bind_all("<KeyPress>", self._on_key_press)
         root.bind_all("<KeyRelease>", self._on_key_release)
         root.protocol("WM_DELETE_WINDOW", self._close)
+        graph_path = _cli_arg("--graph")
+        if graph_path:
+            self.load_arena_graph(graph_path)
         self._pump()
 
     # ---- simulation ---------------------------------------------------
@@ -4063,6 +4088,40 @@ class Dashboard:
         """A message in the line under the camera picture."""
         self.hand_stop = text
         self.run_status_var.set(text)
+
+    def load_arena_graph(self, path):
+        """Load an arena-graph/1 JSON file into the work area, graph overlay, and simulated obstacles."""
+        try:
+            loaded = load_graph(path)
+        except ArenaError as e:
+            msg = str(e)
+            self._say(msg)
+            if not self.runner.active:
+                self.runner.status = msg
+            if self.path_window is not None:
+                self.path_window.status_var.set(msg)
+            return False
+        self.set_work_area(True, loaded.length_cm, loaded.width_cm)
+        obstacles_map, graph_map = map_arena(loaded, self.work_area)
+        self.arena_graph = graph_map
+        if self.sim is not None:
+            self.sim.obstacles = obstacles_map
+            self.sim.touched = False
+        if self.goal is not None and not self.work_area.holds_goal(self.goal):
+            self.set_goal(None)
+        msg = f"Loaded arena {loaded.width_cm:g}\u00d7{loaded.length_cm:g} cm ({len(obstacles_map)} obstacles, {len(graph_map.nodes)} nodes)"
+        if not self.runner.active:
+            self.runner.status = msg
+        pw = self.path_window
+        if pw is not None:
+            if hasattr(pw, "area_var"):
+                pw.area_var.set(True)
+                pw.area_length_var.set(f"{loaded.length_cm:g}")
+                pw.area_width_var.set(f"{loaded.width_cm:g}")
+            pw.view = None
+            pw.refresh(force=True)
+        self._say(msg)
+        return True
 
     # ---- the goal area ------------------------------------------------
     def set_goal(self, goal):
@@ -5569,6 +5628,9 @@ class Dashboard:
             self.set_work_area(*self.area_settings)
         if goal is not None:                            # a place on the floor: it stays where it is
             self.set_goal(Goal(*in_frame((goal.x, goal.y), here), goal.radius))
+        if self.arena_graph is not None and here is not None:
+            self.arena_graph = Graph([in_frame(node, here) for node in self.arena_graph.nodes],
+                                     self.arena_graph.edges, self.arena_graph.blocked)
         if self.path_window is not None:
             self.path_window.refresh(force=True)
 
@@ -5939,6 +6001,17 @@ class Dashboard:
             self.root.destroy()
         except tk.TclError:
             pass
+
+
+def _cli_arg(flag):
+    """Return the value passed after `flag` (or `flag=...`) in sys.argv, else None."""
+    prefix = flag + "="
+    for i, arg in enumerate(sys.argv[1:], 1):
+        if arg == flag and i + 1 < len(sys.argv):
+            return sys.argv[i + 1]
+        if arg.startswith(prefix):
+            return arg[len(prefix):]
+    return None
 
 
 def main():

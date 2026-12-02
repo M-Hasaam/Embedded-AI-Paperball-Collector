@@ -2,12 +2,14 @@
 import json
 import math
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from helpers.arena_graph import build_graph, export  # noqa: E402
+from helpers.arena_graph import ArenaError, build_graph, export, load_graph, map_arena  # noqa: E402
+from helpers.work_area import WorkArea  # noqa: E402
 
 
 def box(x0, y0, x1, y1):
@@ -88,6 +90,34 @@ class Arguments(unittest.TestCase):
         for spacing, clearance in ((0, 11), (-5, 11), (1, 11), (20, -1)):
             with self.assertRaises(ValueError):
                 build_graph(180, 300, [], spacing=spacing, clearance=clearance)
+
+
+class LoadAndMap(unittest.TestCase):
+    def test_loads_exported_file_and_maps_into_work_area(self):
+        wall = box(60, 90, 120, 150)
+        graph = build_graph(180, 300, [wall], spacing=30, clearance=5)
+        payload = export(graph, 180, 300, 30, 5, 8, [wall])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "arena-graph.json"
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            loaded = load_graph(path)
+        self.assertEqual((loaded.width_cm, loaded.length_cm, len(loaded.obstacles)), (180.0, 300.0, 1))
+        self.assertEqual(len(loaded.nodes), len(graph.nodes))
+        self.assertEqual(len(loaded.edges), len(graph.edges))
+        area = WorkArea(length=loaded.length_cm, width=loaded.width_cm)
+        obstacles_map, mapped_graph = map_arena(loaded, area)
+        self.assertEqual(obstacles_map[0], [(-30.0, 60.0), (30.0, 60.0), (30.0, 120.0), (-30.0, 120.0)])
+        self.assertEqual(len(mapped_graph.nodes), len(loaded.nodes))
+        self.assertTrue(all(area.contains(node) for node in mapped_graph.nodes))
+
+    def test_rejects_bad_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad.json"
+            bad.write_text('{"format": "other"}', encoding="utf-8")
+            with self.assertRaises(ArenaError):
+                load_graph(bad)
+            with self.assertRaises(ArenaError):
+                load_graph(Path(tmp) / "missing.json")
 
 
 if __name__ == "__main__":
