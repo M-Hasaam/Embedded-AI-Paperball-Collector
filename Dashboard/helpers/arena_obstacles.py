@@ -73,3 +73,15 @@ def find_obstacles(empty_view, view, px_per_cm=PX_PER_CM):
             corners_cm=[(x / px_per_cm, length_cm - y / px_per_cm) for x, y in corners.tolist()],
             corners_px=corners))
     return found
+
+
+def draw(found, view, things, photo):
+    """Copies of the photo and the top view with a numbered red rectangle on each obstacle. `found` is the photo's Arena."""
+    view, photo = view.copy(), photo.copy()
+    for number, thing in enumerate(things, 1):
+        in_photo = np.array([found.to_picture(p) for p in thing.corners_cm]).round().astype(np.int32)
+        for picture, corners in ((view, thing.corners_px.round().astype(np.int32)), (photo, in_photo)):
+            cv2.polylines(picture, [corners], True, (0, 0, 255), 3)
+            cv2.putText(picture, str(number), tuple((corners.min(axis=0) - (0, 6)).tolist()),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
+    return photo, view

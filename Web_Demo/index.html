@@ -87,16 +87,16 @@
   .logo { width:40px; height:40px; border-radius:50%; background:var(--logo-bg); color:var(--logo-fg); display:flex; align-items:center; justify-content:center;
           font-family:'Geist Mono',monospace; font-weight:700; font-size:18px; text-decoration:none; flex-shrink:0; transition:transform 1.2s ease; }
   .logo:hover { transform:rotate(360deg); }
-  nav { display:flex; align-items:center; gap:4px; }
-  nav a { font-family:'Geist Mono',monospace; font-weight:700; font-size:12px; letter-spacing:.05em; text-transform:uppercase; text-decoration:none;
+  header nav { display:flex; align-items:center; gap:4px; }
+  header nav a { font-family:'Geist Mono',monospace; font-weight:700; font-size:12px; letter-spacing:.05em; text-transform:uppercase; text-decoration:none;
           color:var(--muted); padding:8px 14px; border-radius:9999px; border:1px solid transparent; white-space:nowrap; transition:all .2s ease; }
-  nav a:hover { color:var(--fg); border-color:var(--head-line); }
-  nav a.active { background:var(--logo-bg); color:var(--logo-fg); }
+  header nav a:hover { color:var(--fg); border-color:var(--head-line); }
+  header nav a.active { background:var(--logo-bg); color:var(--logo-fg); }
   #themeBtn { appearance:none; border:0; background:transparent; color:var(--muted); width:34px; height:34px; border-radius:50%; cursor:pointer;
               display:flex; align-items:center; justify-content:center; padding:0; min-height:0; }
   #themeBtn:hover { color:var(--fg); background:var(--hover); }
   #themeBtn svg { width:16px; height:16px; stroke:currentColor; fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
-  @media (max-width:640px) { nav a.hide-s { display:none; } header { gap:10px; } }
+  @media (max-width:640px) { header nav a.hide-s { display:none; } header { gap:10px; } }
 
   main { max-width:760px; margin:0 auto; padding:112px 20px calc(48px + env(safe-area-inset-bottom)); }
   .eyebrow { display:flex; align-items:center; gap:8px; font-family:'Geist Mono',monospace; font-size:12px; font-weight:700; letter-spacing:.15em;
@@ -177,6 +177,15 @@
   ul { margin:10px 0 0 18px; padding:0; color:var(--muted); font-size:.9rem; }
   li { margin:4px 0; }
   footer { color:var(--muted2); font-size:.8rem; margin-top:28px; line-height:1.6; }
+  /* bottom tab bar: switches between the two pages, within reach of a thumb */
+  .tabs { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(12px + env(safe-area-inset-bottom)); z-index:60; display:grid; grid-template-columns:1fr 1fr; gap:4px;
+          width:min(360px, calc(100vw - 24px)); padding:6px; border-radius:22px; background:var(--head-bg); border:1px solid var(--head-line);
+          backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); box-shadow:var(--head-shadow); }
+  .tabs a { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; min-height:52px; border-radius:16px; text-decoration:none;
+            color:var(--muted); font-family:'Geist Mono',monospace; font-size:11px; font-weight:700; letter-spacing:.05em; text-transform:uppercase; }
+  .tabs a[aria-current] { background:var(--logo-bg); color:var(--logo-fg); }
+  .tabs svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  body main { padding-bottom:calc(112px + env(safe-area-inset-bottom)); }          /* nothing ends up under the tabs */
 </style>
 </head>
 <body>
@@ -188,6 +197,11 @@
   </nav>
   <button id="themeBtn" aria-label="Toggle theme" title="Toggle theme"></button>
 </header>
+
+<nav class="tabs" aria-label="Detectors">
+  <a href="index.html" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l6 2 3 6-2 7-6 3-7-3-3-6 3-7z"/><path d="M6 5l5 6 10 0M11 11l-6 7M11 11l2 10"/></svg><span>Paper balls</span></a>
+  <a href="arena.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><rect x="8" y="8" width="8" height="8"/></svg><span>Obstacles</span></a>
+</nav>
 
 <main>
   <span class="eyebrow">
@@ -331,7 +345,7 @@ const MODELS = [
   { id: 'v2.0', file: 'models/paperball-v2.0.onnx', bytes: 5408186,
     note: 'First v2 release. Very few false boxes on plain floors, but it can miss balls on floors it has not seen.' },
   { id: 'v2.2', file: 'models/paperball-v2.2.onnx', bytes: 5404971,
-    note: 'v2.1 data plus 87 hand-checked pictures from the car's own camera (a marble floor). Newer and still being tested: it may draw boxes on white objects.' },
+    note: 'v2.1 data plus 87 hand-checked pictures from the car\'s own camera (a marble floor). Newer and still being tested: it may draw boxes on white objects.' },
 ];
 const custom = params.get('model');                       // ?model=v2.0, or ?model=<url of another .onnx>
 if (custom && !MODELS.some(m => m.id === custom) && custom.includes('.onnx')) MODELS.push({ id: 'custom', file: custom, note: 'Model from the address (?model=).' });

@@ -26,15 +26,10 @@ def mark_obstacles(found, empty_view, image, out):
     """Writes the photo and the top view with a red rectangle on each obstacle, and obstacles.json."""
     view = found.top_view(image, arena_obstacles.PX_PER_CM)
     things = arena_obstacles.find_obstacles(empty_view, view)
-    photo = image.copy()
     for number, thing in enumerate(things, 1):
-        in_photo = np.array([found.to_picture(p) for p in thing.corners_cm]).round().astype(np.int32)
-        for picture, corners in ((view, thing.corners_px.round().astype(np.int32)), (photo, in_photo)):
-            cv2.polylines(picture, [corners], True, (0, 0, 255), 3)
-            cv2.putText(picture, str(number), tuple(corners.min(axis=0) - (0, 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.8,
-                        (0, 0, 255), 2)
         print(f"obstacle {number}: centre x {thing.centre_cm[0]:.0f} y {thing.centre_cm[1]:.0f} cm, "
               f"size {thing.size_cm[0]:.0f} x {thing.size_cm[1]:.0f} cm")
+    photo, view = arena_obstacles.draw(found, view, things, image)
     cv2.imwrite(str(out / "obstacles_top_view.png"), view)
     cv2.imwrite(str(out / "obstacles_photo.png"), photo)
     (out / "obstacles.json").write_text(json.dumps(
