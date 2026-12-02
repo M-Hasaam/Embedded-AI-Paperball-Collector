@@ -563,6 +563,20 @@ class LoopErrorTest(DashboardTest):
         self.assertIn("boom", (self.folder / "errors.log").read_text(encoding="utf-8"))
 
 
+class BallAheadTest(DashboardTest):
+    def test_asking_whether_what_stopped_the_car_is_a_ball_works(self):
+        self.build("--sim")
+        self.app.sim.balls = [[0.0, 60.0]]
+        self.step(1.0)
+        self.app.detect_var.set(True)
+        self.app.collect_window.collect()
+        self.step(1.0)
+        world = self.app.collect_window.world
+        place = world.place_of(0.5, 300.0, 300.0 / 480.0)
+        self.app.tracker.obstacles.append([place[0], place[1], 0.0])
+        self.assertIn(world.ball_ahead(), (True, False))                 # it used to raise NameError, and the dashboard froze
+
+
 class DefaultGoalTest(DashboardTest):
     def test_without_a_file_there_is_no_goal(self):
         self.build("--sim")

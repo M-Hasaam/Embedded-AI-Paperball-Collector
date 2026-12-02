@@ -4,8 +4,9 @@ import heapq
 import math
 from dataclasses import dataclass
 
-METHODS = {"mst": "MST", "nearest": "Nearest next", "2opt": "Nearest next, then 2-opt", "exact": "Best possible (Held-Karp)"}
+METHODS = {"mst": "MST", "nearest": "Nearest next", "2opt": "Nearest next, then 2-opt", "exact": "Held-Karp"}
 EXACT_MOST = 15
+GROUP = 11                    # with more points than that, Held-Karp orders them a group at a time
 # how the way from one place to another is found
 WAYS = {"astar": "A*", "dijkstra": "Dijkstra", "greedy": "Greedy best-first", "bfs": "Breadth-first"}
 TURN_CM = 15.0               # a change of line costs as much as driving this far
@@ -168,7 +169,14 @@ def _exact(d, start, points):
     """Held-Karp for a path from the start through every point, ending anywhere."""
     n = len(points)
     if n > EXACT_MOST:
-        raise ValueError(f"too many points for the exact order: {n}, at most {EXACT_MOST}")
+        # Exact is out of reach (the work doubles with every point): take the 2-opt order and let Held-Karp reorder one group of
+        # it after another. Better than 2-opt or the same, but not the best possible order of all of them.
+        rough, out, here = _two_opt(d, start, points), [], start
+        for first in range(0, len(rough), GROUP):
+            part = _exact(d, here, rough[first:first + GROUP])
+            out += part
+            here = part[-1]
+        return out if _total(d, start, out) < _total(d, start, rough) else rough
     if not n:
         return []
     table = {(1 << i, i): (d[(start, p)], None) for i, p in enumerate(points)}

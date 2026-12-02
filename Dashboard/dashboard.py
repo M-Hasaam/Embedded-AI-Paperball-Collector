@@ -50,7 +50,7 @@ from helpers.gripper_warmup import GripperWarmup
 from helpers.front_distance import ARM_REACHED_SHOULDER, GRIPPER_AHEAD_CM, front_distance
 from helpers.ball_approach import Approach, BallTracker, Reading, Telemetry
 from helpers.camera_calibration import Calibration
-from helpers.ball_distance import (CALIB_FILE, CalibrationError, DistanceModel, draw_guides, draw_spot_marker, load_model,
+from helpers.ball_distance import (CALIB_FILE, CalibrationError, DistanceModel, ball_angle_deg, draw_guides, draw_spot_marker, load_model,
                                    save_model, ball_position)
 from helpers.elbow_limit import elbow_window
 from helpers.floor import Floor, dot_offset, load_zero, save_zero, tilt_words
@@ -1472,15 +1472,9 @@ class PathWindow:
         site.use_dims(self.app.dims)
         lengths = []
         for key, name in arena_route.METHODS.items():
-            try:
-                places, _turns, cm = site.search_points(key)
-            except ValueError:
-                lengths.append(f"{name}: too many points")
-                if site.method == key:
-                    self.app.runner.status = f"{name}: too many points; 2-opt is used instead"
-                    site.method = "2opt"
-                    self.method_var.set(arena_route.METHODS["2opt"])
-                continue
+            places, _turns, cm = site.search_points(key)
+            if key == "exact" and len(places) - 1 > arena_route.EXACT_MOST:
+                name = f"{name} (in groups)"                  # too many points to be sure of the best order of all
             lengths.append(f"{name}: {cm / 100:.1f} m")
             if key == site.method:
                 self._arena_route = places
@@ -3794,6 +3788,8 @@ class CollectWindow:
         self._last_heading, self._turned_at = None, -1e9
         self._arena_queue, self._arena_current, self._arena_done = [], None, []
         self._arena_tries = 0
+        self._probe, self._probe_looking = None, False       # something near being checked: a ball, or an obstacle
+        self._probes = 0
         arena = self._arena()
         if arena is not None:
             arena.struck.clear()
@@ -3947,6 +3943,11 @@ class CollectWindow:
             if self._bring:
                 self._log_progress()                      # the pick's last lines come before the way back's
                 self._deliver(now)
+            return
+        if self._probe is not None and "no more balls" not in self.approach.status:      # backed off, still no ball to be had
+            self._blocked = False
+            if not self._not_a_ball():
+                self._no_more_balls()
             return
         if self._arena() is not None and (self._blocked or "no more balls" not in self.approach.status):
             return self._leave_in_arena(now)
@@ -4128,8 +4129,11 @@ class CollectWindow:
         area = getattr(self.app, "work_area", None)
         return f"{self.memory.coverage(area):.0%} searched, {len(self.memory.balls)} ball{'' if len(self.memory.balls) == 1 else 's'} remembered"
 
+    _probe = None
+
     def _forget_picked(self):
         """A ball was picked up: it is no longer where it was seen, and what was near it is to be searched again."""
+        self._probe, self._probe_looking = None, False
         self._target = None
         if self.memory is None:
             return
@@ -4150,6 +4154,8 @@ class CollectWindow:
 
     def _search_on(self, now):
         """The approach found no more balls here: drive on to where to look next. True when the car is on its way."""
+        if self._probe is not None:
+            return self._not_a_ball()
         if self._arena() is not None and self._target is None:
             self._arena_current = None                        # that search point has had its look
         if self.memory is None:
@@ -4256,21 +4262,38 @@ class CollectWindow:
             place = ball
         elif ball is not None:
             place = self.world.place_of(ball.x_ratio, ball.bottom_y, ball.bottom_ratio)
-        else:                                             # not in view: it lay just ahead of the claw
-            x, y, heading = self.car.position()
-            fx, fy = forward(heading)
-            place = (x + fx * (self.app.dims.claw + 8.0), y + fy * (self.app.dims.claw + 8.0))
+        else:                                             # no ball in view: nothing to write down as one left behind
+            place = None
         self._blocked = False
-        self.world.skipped.append(place)
-        if self.memory is not None:
-            self.memory.forget_near(place, 30.0)
         self._log_progress()
-        self._log(f"  arena  : the ball at x {place[0]:.0f}, y {place[1]:.0f} cm is left ({self.approach.status})")
+        if place is None:
+            self._log(f"  arena  : no ball in view, going on ({self.approach.status})")
+        else:
+            self.world.skipped.append(place)
+            if self.memory is not None:
+                self.memory.forget_near(place, 30.0)
+            self._log(f"  arena  : the ball at x {place[0]:.0f}, y {place[1]:.0f} cm is left ({self.approach.status})")
         self._target, self._arena_current = None, None
         if not self._next_target():
             self._no_more_balls()
 
     ARENA_TRIES = 3                  # ways planned afresh to one place before it is given up
+
+    def _not_a_ball(self):
+        """Backed off and no ball there: it is an obstacle that is not listed. Leave that stretch out and plan again."""
+        hit, self._probe, self._probe_looking = self._probe, None, False
+        self._arena().strike(hit)
+        self._probes += 1
+        self._arena_tries += 1
+        if self._arena_tries > self.ARENA_TRIES or self._probes > self.MAX_PROBES:     # this place cannot be got to: give it up
+            self._arena_tries = 0
+            if self._target is not None:
+                self.memory.drop(self._target)
+            self._target, self._arena_current = None, None
+            self._log("  arena  : no ball there, and no way to that place: it is given up")
+        else:
+            self._log("  arena  : no ball there: that stretch is left out, planning again")
+        return self._next_target()
 
     def _replan_arena(self):
         """Something stood on the way that the graph does not know of: leave that edge out and plan the way again."""
@@ -4334,14 +4357,53 @@ class CollectWindow:
             self._arena_current = None
         return False
 
+    MAX_PROBES = 12                  # in one run, so that something in the way can never keep the car going to and fro
+    PROBE_BACK_CM = 15.0             # backed off this far, a ball that was too close for the camera comes into view
+    SAME_SOLID_CM = 8.0              # a reading this close to a listed obstacle (or the goal box) is that obstacle
+
+    def _back_off_to_look(self):
+        """A drive in an arena was stopped by something near. When it is nothing listed it may be a ball, too close under the
+        camera to be seen: back off and look. True when backing."""
+        reading = self.world.reading()
+        if reading is None or reading.cm is None:
+            return False
+        x, y, heading = self.car.position()
+        fx, fy = forward(heading)
+        reach = self.app.dims.ultrasonic + reading.cm
+        hit = (x + fx * reach, y + fy * reach)
+        site, margin = self._arena(), self.SAME_SOLID_CM
+        near = [(hit[0] + dx, hit[1] + dy) for dx, dy in ((0, 0), (margin, 0), (-margin, 0), (0, margin), (0, -margin))]
+        solid = [np.float32(polygon) for polygon in site.obstacles_map()]
+        if any(cv2.pointPolygonTest(polygon, (float(px_), float(py_)), False) >= 0 for polygon in solid for px_, py_ in near):
+            return False
+        fence = self._fence()
+        back = -self.PROBE_BACK_CM if fence is None else fence.allowed_drive((x, y, heading), -self.PROBE_BACK_CM)
+        if abs(back) < 5.0 or not self.travel.start_drive(back, 50, 3):
+            return False
+        marks = getattr(self.app.tracker, "obstacles", None)
+        if marks:
+            marks.pop()                                       # no red line yet: it is not known to be an obstacle
+        self._probe, self._to_spot = hit, True
+        self._log("  arena  : something near that is not listed: backing off to see whether it is a ball")
+        return True
+
     def _tick_to_spot(self, now):
         if self.car.connected() and self.travel.motion_active():
+            return
+        if self._probe is not None and not self._probe_looking:      # backed off: look
+            self._to_spot, self._probe_looking = False, True
+            if not self._new_approach(now, 0):
+                self._final = "Stopped: could not go on, is the car connected?"
             return
         self._to_spot = False
         if self.car.connected() and not self.travel.motion_ok():        # look round from where it stopped
             self._log(f"  search : the spot was not reached ({self.travel.failure()})")
-            if self._arena() is not None and self._replan_arena():
-                return
+            if self._arena() is not None:
+                if (self._probe is None and self._probes < self.MAX_PROBES and "obstacle" in self.travel.failure()
+                        and self._back_off_to_look()):
+                    return
+                if self._replan_arena():
+                    return
         turns = 3 if self._target is not None else None
         if self._arena() is not None:                          # in an arena it looks ahead only: no turning on the spot
             turns = 2 if self._target is not None else 0      # (a remembered ball not quite where noted: a small look round)

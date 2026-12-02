@@ -48,7 +48,7 @@ class SetUpTest(ArenaTest):
         for tag in ("arena", "arena_search", "arena_point", "car"):
             self.assertTrue(self.map.canvas.find_withtag(tag), tag)
         self.assertIn("2-opt", self.map.arena_info_var.get())
-        self.assertIn("too many points", self.map.arena_info_var.get())
+        self.assertIn("(in groups)", self.map.arena_info_var.get())
 
     def test_the_spacing_and_the_order_can_be_chosen_and_an_exact_order_of_too_many_is_refused(self):
         site = self.set_up_arena()
@@ -60,10 +60,9 @@ class SetUpTest(ArenaTest):
         self.map.apply_search_choice()
         self.assertEqual(site.method, "mst")
         self.map.spacing_var.set("20")
-        self.map.method_var.set("Best possible (Held-Karp)")
+        self.map.method_var.set("Held-Karp")
         self.map.apply_search_choice()
-        self.assertEqual(site.method, "2opt")
-        self.assertIn("too many points", self.app.runner.status)
+        self.assertEqual((site.method, self.map.method_var.get()), ("exact", "Held-Karp"))      # it stays chosen
 
     def test_open_floor_takes_the_arena_away_and_arena_brings_it_back(self):
         self.set_up_arena()
@@ -146,6 +145,29 @@ class SetUpTest(ArenaTest):
         for ball in self.app.sim.balls:
             self.assertTrue(site.contains(ball), ball)
             self.assertIsNone(self.app.sim.obstacle_at(ball))
+
+
+class CloseBallTest(ArenaTest):
+    def test_a_ball_too_close_to_be_seen_is_found_by_backing_off_not_called_an_obstacle(self):
+        site = self.set_up_arena()
+        self.put_balls((150.0, 60.0))
+        window = self.app.collect_window
+        self.assertTrue(window.collect(), window.status_var.get())
+        self.step(1.0)
+        sim = self.app.sim
+        hit = []
+
+        def watch():                       # as soon as the car drives to a search point, drop a ball right under its nose
+            if not hit and window._to_spot and self.app.runner.active and abs(self.app.wheel_speed) > 5.0:
+                fx, fy = -math.sin(math.radians(sim.h)), math.cos(math.radians(sim.h))
+                reach = self.app.dims.ultrasonic + 3.0
+                sim.balls.append([sim.x + fx * reach, sim.y + fy * reach])
+                hit.append(1)
+        self.step_until(lambda: not window.active, 900.0, dt=0.05, watch=watch)
+        log = (self.folder / "collect_log.txt").read_text(encoding="utf-8")
+        self.assertTrue(hit)
+        self.assertIn("backing off to see whether it is a ball", log)
+        self.assertTrue(all(in_goal(self.app.goal, *ball) for ball in sim.balls), log[-2500:])
 
 
 class RunTest(ArenaTest):

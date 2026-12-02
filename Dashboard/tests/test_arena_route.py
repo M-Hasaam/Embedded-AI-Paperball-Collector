@@ -91,10 +91,12 @@ class OrderTest(unittest.TestCase):
         points = list(range(1, len(g.nodes)))
         self.assertLessEqual(arena_route.order(g, 0, points, "2opt")[1], arena_route.order(g, 0, points, "nearest")[1] + 1e-6)
 
-    def test_the_exact_one_refuses_more_than_15_points(self):
+    def test_held_karp_with_many_points_works_group_by_group_and_is_no_worse_than_2_opt(self):
         g = arena_map.coarse(arena_map.load(SUPPLIED), 30)
-        with self.assertRaises(ValueError):
-            arena_route.order(g, 0, list(range(1, 17)), "exact")
+        points = list(range(1, len(g.nodes)))
+        order, cm = arena_route.order(g, 0, points, "exact")
+        self.assertEqual(sorted(order), points)
+        self.assertLessEqual(cm, arena_route.order(g, 0, points, "2opt")[1] + 1e-6)
 
     def test_points_that_cannot_be_reached_are_left_out(self):
         g = graph(self.LINE, [(0, 1)])
