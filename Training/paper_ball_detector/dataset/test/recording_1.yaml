@@ -1,0 +1,5 @@
+# Held-out test set recording_1 (the car's camera on a marble floor; never used for training). Folders: recording_1/{images,labels}
+train: recording_1/images
+val: recording_1/images
+names:
+  0: paper
