@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 METHODS = {"mst": "MST", "nearest": "Nearest next", "2opt": "Nearest next, then 2-opt", "exact": "Best possible (Held-Karp)"}
 EXACT_MOST = 15
+# how the way from one place to another is found
+WAYS = {"astar": "A*", "dijkstra": "Dijkstra", "greedy": "Greedy best-first", "bfs": "Breadth-first"}
 TURN_CM = 15.0               # a change of line costs as much as driving this far
 BACK_FACTOR = 1.6            # and a stretch driven backwards (the camera looks the wrong way) this much per cm
 
@@ -27,7 +29,7 @@ def _line(degrees):
     return round(degrees % 180.0) % 180
 
 
-def astar(graph, start, goals, heading=None, banned_nodes=(), banned_edges=(), forward_only=False):
+def astar(graph, start, goals, heading=None, banned_nodes=(), banned_edges=(), forward_only=False, how="astar"):
     """The cheapest route from node `start` to the nearest of the nodes `goals`; None when there is none. heading: the way the
     car faces now (None: it may set off any way, forward). forward_only: never back up."""
     goals = set(goals) - set(banned_nodes)
@@ -44,6 +46,7 @@ def astar(graph, start, goals, heading=None, banned_nodes=(), banned_edges=(), f
     # a state is (node, the way the car faces there, as whole degrees; None: not fixed yet)
     first = (start, None if heading is None else round(heading) % 360)
     best, came = {first: 0.0}, {}
+    hops = {first: 0}
     queue = [(left(start), 0, 0.0, first)]
     count = 0
     while queue:
@@ -79,11 +82,15 @@ def astar(graph, start, goals, heading=None, banned_nodes=(), banned_edges=(), f
                     continue
                 following = (other, faces)
                 total = cost + cm * (BACK_FACTOR if backwards else 1.0) + turning
-                if total < best.get(following, math.inf) - 1e-9:
+                # A* and Dijkstra keep the cheapest way to a state; the other two keep the first one found
+                better = total < best.get(following, math.inf) - 1e-9 if how in ("astar", "dijkstra") else following not in best
+                if better:
                     best[following] = total
                     came[following] = (state, backwards)
                     count += 1
-                    heapq.heappush(queue, (total + left(other), count, total, following))
+                    hops[following] = hops[state] + 1
+                    first_by = {"astar": total + left(other), "dijkstra": total, "greedy": left(other), "bfs": hops[following]}[how]
+                    heapq.heappush(queue, (first_by, count, total, following))
     return None
 
 

@@ -230,6 +230,21 @@ def log_error(where):
         pass
 
 
+WAY_COLOUR = "#ff4fd8"       # the way an arena's algorithm found, on the path map
+
+
+def show_only(frame, keep):
+    """Of a row of packed controls show only those in `keep` (None: all of them), in their old order."""
+    if not hasattr(frame, "all_packed"):
+        frame.all_packed = [(widget, widget.pack_info()) for widget in frame.pack_slaves()]
+    for widget, _ in frame.all_packed:
+        widget.pack_forget()
+    for widget, info in frame.all_packed:
+        if keep is None or widget in keep:
+            widget.pack(**{key: value for key, value in info.items() if key != "in"})
+    frame.configure(height=1)             # an emptied row takes no room
+
+
 class CameraWorker(threading.Thread):
     """Connects to the bridge, keeps the newest decoded frame, reconnects forever."""
 
@@ -1258,21 +1273,51 @@ class PathWindow:
         self.arena_goal_button = app._button(first, "Set goal", lambda: self._arena_click("arena_goal"))
         self.arena_goal_button.pack(side="left", padx=(6, 0))
         second = row()
-        label(second, "Search every")
+        label(second, "Ball search: every")
         self.spacing_var = tk.StringVar(master=win, value=str(site.spacing))
         spacing = ttk.Combobox(second, textvariable=self.spacing_var, values=[str(s) for s in ARENA_SPACINGS], width=4, state="readonly")
         spacing.pack(side="left", padx=3)
         spacing.bind("<<ComboboxSelected>>", lambda e: self.apply_search_choice())
-        label(second, "cm, order")
+        label(second, "cm, order by")
         self.method_var = tk.StringVar(master=win, value=arena_route.METHODS[site.method])
         self.method_box = ttk.Combobox(second, textvariable=self.method_var, values=list(arena_route.METHODS.values()), width=24,
                                        state="readonly")
         self.method_box.pack(side="left", padx=3)
         self.method_box.bind("<<ComboboxSelected>>", lambda e: self.apply_search_choice())
+        third = row()
+        label(third, "To the goal and back by")
+        self.algorithm_var = tk.StringVar(master=win, value=arena_route.WAYS[site.algorithm])
+        self.algorithm_box = ttk.Combobox(third, textvariable=self.algorithm_var, values=list(arena_route.WAYS.values()), width=18,
+                                          state="readonly")
+        self.algorithm_box.pack(side="left", padx=3)
+        self.algorithm_box.bind("<<ComboboxSelected>>", lambda e: self.apply_search_choice())
         self.arena_info_var = tk.StringVar(master=win, value="")
         tk.Label(win, textvariable=self.arena_info_var, bg=BG, fg=MUTED, font=(FONT, 8), anchor="w", justify="left").pack(
             fill="x", padx=12)
         self._show_arena_info()
+
+    def _fit_controls(self, in_arena):
+        """In an arena the goal, the obstacles and the work area come from the arena: their controls are put away."""
+        goal_row = self.goal_button.master
+        show_only(goal_row, [self.ball_button] if in_arena else None)
+        if self.random_button is not None:
+            show_only(self.random_button.master, [self.random_button, self.clear_balls_button] if in_arena else None)
+        show_only(self.area_box.master, [] if in_arena else None)
+
+    def _draw_way(self, c, px):
+        """The way being driven, as the chosen algorithm found it: from the car through the points still to come."""
+        runner, tr = self.app.runner, self.app.tracker
+        if not runner.active:
+            return
+        ahead = [(step[1], step[2]) for step in runner.steps[runner.idx:] if step[0] == "goto"]
+        if not ahead:
+            return
+        points = [px(tr.x, tr.y)] + [px(x, y) for x, y in ahead]
+        c.create_line(*[v for point in points for v in point], fill=WAY_COLOUR, width=4, capstyle="round", tags=("arena_way",))
+        for x, y in points[1:]:
+            c.create_oval(x - 4, y - 4, x + 4, y + 4, fill=WAY_COLOUR, outline="#ffffff", tags=("arena_way",))
+        c.create_text(8, 8, anchor="nw", fill=WAY_COLOUR, font=(FONT, 9, "bold"), tags=("arena_way",),
+                      text=f"pink: the way by {arena_route.WAYS[self.app.arena_site.algorithm]}")
 
     def _arena_mode_chosen(self):
         if not self.app.set_arena_mode(self.arena_mode_var.get() == "arena"):
@@ -1371,10 +1416,12 @@ class PathWindow:
         if self._collecting():
             self.spacing_var.set(str(site.spacing))
             self.method_var.set(arena_route.METHODS[site.method])
+            self.algorithm_var.set(arena_route.WAYS[site.algorithm])
             self.app.runner.status = "The search cannot be changed while Collect is running"
             return
         site.spacing = int(self.spacing_var.get())
         site.method = next(key for key, name in arena_route.METHODS.items() if name == self.method_var.get())
+        site.algorithm = next(key for key, name in arena_route.WAYS.items() if name == self.algorithm_var.get())
         if site.arena is not None:
             site.save()
         self._show_arena_info()
@@ -1860,6 +1907,9 @@ class PathWindow:
         c.delete("all")
         in_arena = getattr(self.app, "arena_on", False) and getattr(self.app, "arena_site", None) is not None \
             and self.app.arena_site.shown
+        if getattr(self, "_controls_for", False) != bool(in_arena) and getattr(self, "goal_button", None) is not None:
+            self._controls_for = bool(in_arena)
+            self._fit_controls(bool(in_arena))
         if in_arena:
             self._draw_arena(c, px, w, h)
         # grid with cm labels
@@ -1946,6 +1996,8 @@ class PathWindow:
             run += list(px(x, y))
         if len(run) >= 4:
             c.create_line(*run, fill=colour, width=3, capstyle="round", joinstyle="round")
+        if in_arena:
+            self._draw_way(c, px)
         # obstacles that stopped a path: a red wall across the way, its near side where the sensor saw it
         for wx, wy, heading in tr.obstacles:
             h_ = math.radians(heading)
@@ -3382,6 +3434,7 @@ class CollectWindow:
         look = dict(bg=BG, fg=TEXT, selectcolor=CARD_HI, activebackground=BG, activeforeground=TEXT, highlightthickness=0, bd=0,
                     takefocus=0, font=(FONT, 9), cursor="hand2")
         tk.Label(where, text="Release at:", bg=BG, fg=MUTED, font=(FONT, 9)).pack(side="left")
+        self.release_row = where
         for text, value in (("start", "start"), ("goal area", "goal")):
             tk.Radiobutton(where, text=text, value=value, variable=self.release_to_var, **look).pack(side="left", padx=(6, 0))
         many = tk.Frame(win, bg=BG)
@@ -3938,7 +3991,17 @@ class CollectWindow:
             return ""
         return "Camera distances are not calibrated: balls near the goal area may be missed or collected again (do step 1 first)."
 
+    def _fit_arena(self):
+        """In an arena balls go to the goal and the search is remembered: those two choices are put away."""
+        in_arena = bool(getattr(self.app, "arena_on", False))
+        if getattr(self, "_fitted_for", False) == in_arena:
+            return
+        self._fitted_for = in_arena
+        show_only(self.release_row, [] if in_arena else None)
+        show_only(self.forget_button.master, [self.forget_button] if in_arena else None)
+
     def _show_choices(self):
+        self._fit_arena()
         state = "normal" if self.bring_var.get() and self.release_to_var.get() == "goal" else "disabled"
         for choice in (self.auto_button, self.count_button, self.count_box, self.home_box):
             if str(choice.cget("state")) != state:

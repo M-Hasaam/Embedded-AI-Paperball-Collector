@@ -28,6 +28,7 @@ class ArenaSite:
         self.start = None                   # (arena node id, heading)
         self.goal = None                    # (arena x, y)
         self.spacing, self.method = SPACING, METHOD
+        self.algorithm = "astar"              # how the way to the goal and back (and between points) is found
         self._coarse = {}
         self.struck = set()                 # fine edges something unexpected stood on, in this run
         self._read()
@@ -49,13 +50,15 @@ class ArenaSite:
                 self.spacing = data["spacing"]
             if data.get("method") in arena_route.METHODS:
                 self.method = data["method"]
+            if data.get("algorithm") in arena_route.WAYS:
+                self.algorithm = data["algorithm"]
         except (OSError, ValueError, TypeError, KeyError, IndexError):
             pass
 
     def save(self):
         self.folder.mkdir(parents=True, exist_ok=True)
         data = {"start": self.start and list(self.start), "goal": self.goal and list(self.goal), "spacing": self.spacing,
-                "method": self.method}
+                "method": self.method, "algorithm": self.algorithm}
         (self.folder / "site.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
     def load(self, picture_path, graph_path, picture_size=None):
@@ -272,7 +275,8 @@ class ArenaSite:
             return [tuple(end)]
         a = self._entry(fine, free, a_place)                  # nodes it can get to and from straight, without brushing anything
         b = self._entry(fine, free, b_place)
-        route = arena_route.astar(fine, a, {b}, banned_nodes=banned, banned_edges=self.struck, forward_only=True)
+        route = arena_route.astar(fine, a, {b}, banned_nodes=banned, banned_edges=self.struck, forward_only=True,
+                                   how=self.algorithm)
         if route is None:
             return None
         places = [fine.nodes[i] for i in route.nodes]

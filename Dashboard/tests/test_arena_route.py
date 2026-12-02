@@ -54,6 +54,17 @@ class AStarTest(unittest.TestCase):
         self.assertEqual((route.nodes, route.legs, route.cm), ([0], [], 0.0))
 
 
+class WaysTest(unittest.TestCase):
+    def test_every_way_finding_choice_reaches_the_goal_and_the_two_exact_ones_agree(self):
+        g = arena_map.load(SUPPLIED)
+        routes = {how: arena_route.astar(g, 0, {len(g.nodes) - 1}, forward_only=True, how=how) for how in arena_route.WAYS}
+        for how, route in routes.items():
+            self.assertIsNotNone(route, how)
+            self.assertEqual(route.nodes[-1], len(g.nodes) - 1, how)
+        self.assertLessEqual(routes["astar"].cm, routes["greedy"].cm + 1e-6)
+        self.assertAlmostEqual(routes["astar"].cm, routes["dijkstra"].cm, delta=15.0)
+
+
 class OrderTest(unittest.TestCase):
     # a line of places; the start in the middle, two to one side near, one to the other farther
     LINE = [(0.0, 0.0), (10.0, 0.0), (20.0, 0.0), (-15.0, 0.0)]

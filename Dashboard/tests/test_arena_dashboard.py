@@ -93,6 +93,31 @@ class SetUpTest(ArenaTest):
         self.assertEqual(len(self.app.sim.obstacles), 3)
         self.assertEqual(self.app.work_area, self.app.arena_site.work_area())
 
+    def test_the_open_floor_controls_are_put_away_in_an_arena_and_come_back(self):
+        self.set_up_arena()
+        self.map.refresh(force=True)
+        self.app.collect_window._show_choices()
+        self.win.update()
+        gone = (self.map.goal_button, self.map.remove_goal_button, self.map.obstacle_button, self.map.random_blocks_button,
+                self.map.area_box)
+        for widget in gone:
+            self.assertEqual(widget.winfo_manager(), "", str(widget))
+        for widget in (self.map.ball_button, self.map.random_button, self.app.collect_window.forget_button):
+            self.assertEqual(widget.winfo_manager(), "pack", str(widget))
+        self.app.set_arena_mode(False)
+        self.map.refresh(force=True)
+        for widget in gone:
+            self.assertEqual(widget.winfo_manager(), "pack", str(widget))
+
+    def test_the_way_finding_algorithm_can_be_chosen_and_the_way_is_drawn(self):
+        site = self.set_up_arena()
+        self.map.algorithm_var.set("Dijkstra")
+        self.map.apply_search_choice()
+        self.assertEqual(site.algorithm, "dijkstra")
+        self.app.return_to(*site.to_map((150.0, 280.0)), 0.0)
+        self.map.refresh(force=True)
+        self.assertTrue(self.map.canvas.find_withtag("arena_way"))
+
     def test_without_a_goal_collect_says_so(self):
         self.assertTrue(self.map.load_arena(self.picture, GRAPH))
         self.assertFalse(self.app.collect_window.collect())
