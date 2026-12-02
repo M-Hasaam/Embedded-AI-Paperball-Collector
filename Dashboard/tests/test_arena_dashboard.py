@@ -170,6 +170,31 @@ class CloseBallTest(ArenaTest):
         self.assertTrue(all(in_goal(self.app.goal, *ball) for ball in sim.balls), log[-2500:])
 
 
+class TemporaryObstacleTest(ArenaTest):
+    def test_something_not_listed_is_noted_and_come_back_to_once_it_has_gone(self):
+        site = self.set_up_arena()
+        self.put_balls()
+        sim, window = self.app.sim, self.app.collect_window
+        block = [list(site.to_map(p)) for p in ((55.0, 5.0), (65.0, 5.0), (65.0, 35.0), (55.0, 35.0))]   # across the near edge
+        sim.obstacles.append(block)
+        self.assertTrue(window.collect(), window.status_var.get())
+        drawn = []
+
+        def watch():
+            if window.temporary and not drawn:
+                self.map.refresh(force=True)
+                drawn.append(len(self.map.canvas.find_withtag("temporary")))
+                sim.obstacles.remove(block)                   # it goes away again
+        finished = self.step_until(lambda: not window.active, 1200.0, dt=0.05, watch=watch)
+        log = (self.folder / "collect_log.txt").read_text(encoding="utf-8")
+        self.assertTrue(finished, window.status_var.get())
+        self.assertIn("something temporary at", log)
+        self.assertTrue(drawn and drawn[0] >= 2)
+        self.assertIn("coming back to", log)
+        self.assertEqual(site.struck, set())                  # the stretch is used again
+        self.assertEqual(list(window.temporary), [])
+
+
 class RunTest(ArenaTest):
     def run_collect(self, balls, seconds=1500.0, again=True):
         if again:

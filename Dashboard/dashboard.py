@@ -2024,6 +2024,10 @@ class PathWindow:
         if len(run) >= 4:
             c.create_line(*run, fill=colour, width=3, capstyle="round", joinstyle="round")
         if in_arena:
+            for hit in getattr(getattr(self.app, "collect_window", None), "temporary", ()):     # not listed: may go again
+                x, y = px(*hit)
+                c.create_oval(x - 11, y - 11, x + 11, y + 11, outline=WARN, width=3, dash=(4, 3), tags=("temporary",))
+                c.create_text(x, y - 18, text="temporary", fill=WARN, font=(FONT, 8, "bold"), tags=("temporary",))
             self._draw_way(c, px)
             if memory is not None:
                 c.create_text(w - 8, 48, anchor="ne", fill=GOOD, font=(FONT, 10, "bold"), tags=("covered",),
@@ -3790,6 +3794,7 @@ class CollectWindow:
         self._arena_tries = 0
         self._probe, self._probe_looking = None, False       # something near being checked: a ball, or an obstacle
         self._probes = 0
+        self.temporary, self._arena_later, self._came_back = [], [], False    # things not listed: where; places to try again
         arena = self._arena()
         if arena is not None:
             arena.struck.clear()
@@ -4130,6 +4135,7 @@ class CollectWindow:
         return f"{self.memory.coverage(area):.0%} searched, {len(self.memory.balls)} ball{'' if len(self.memory.balls) == 1 else 's'} remembered"
 
     _probe = None
+    temporary = ()
 
     def _forget_picked(self):
         """A ball was picked up: it is no longer where it was seen, and what was near it is to be searched again."""
@@ -4283,14 +4289,18 @@ class CollectWindow:
         """Backed off and no ball there: it is an obstacle that is not listed. Leave that stretch out and plan again."""
         hit, self._probe, self._probe_looking = self._probe, None, False
         self._arena().strike(hit)
+        if all(math.dist(hit, other) > self.SAME_TEMPORARY_CM for other in self.temporary):
+            self.temporary.append(hit)
+            self._log(f"  arena  : something temporary at x {hit[0]:.0f}, y {hit[1]:.0f} cm: noted, to come back to at the end")
         self._probes += 1
         self._arena_tries += 1
         if self._arena_tries > self.ARENA_TRIES or self._probes > self.MAX_PROBES:     # this place cannot be got to: give it up
             self._arena_tries = 0
             if self._target is not None:
                 self.memory.drop(self._target)
+            self._try_later()
             self._target, self._arena_current = None, None
-            self._log("  arena  : no ball there, and no way to that place: it is given up")
+            self._log("  arena  : no ball there, and no way to that place for now")
         else:
             self._log("  arena  : no ball there: that stretch is left out, planning again")
         return self._next_target()
@@ -4303,6 +4313,7 @@ class CollectWindow:
             self._arena_tries = 0
             if self._target is not None:
                 self.memory.drop(self._target)
+            self._try_later()
             self._target, self._arena_current = None, None
             return self._next_target()
         x, y, heading = self.car.position()
@@ -4354,8 +4365,40 @@ class CollectWindow:
                           f"({len(self._arena_queue)} after it)")
                 return True
             self._log(f"  arena  : no way to the search point at x {place[0]:.0f}, y {place[1]:.0f} cm")
+            self._try_later()
             self._arena_current = None
+        if not self._came_back and (self.temporary or self._arena_later):
+            return self._come_back_to_temporary(here)
         return False
+
+    SAME_TEMPORARY_CM = 25.0         # readings this near each other are of one thing
+
+    def _try_later(self):
+        """The search point being driven to cannot be got to now: if something temporary may be why, keep it for later."""
+        if self._arena_current is not None and self.temporary and not self._came_back \
+                and self._arena_current not in self._arena_later:
+            self._arena_later.append(self._arena_current)
+
+    def _come_back_to_temporary(self, here):
+        """The route is done. What stood in the way may have gone: the stretches left out are used again, and the places that
+        could not be got to (or the one nearest each thing noted) are tried once more."""
+        self._came_back = True
+        site = self._arena()
+        again = list(self._arena_later)
+        if not again:
+            points = [(p, True) for p in site.search_points()[0]]
+            for hit in self.temporary:
+                nearest = min(points, key=lambda entry: math.dist(entry[0], hit))
+                if nearest not in again:
+                    again.append(nearest)
+        site.struck.clear()
+        self.temporary, self._arena_later, self._probes = [], [], 0
+        for place, _ in again:                                 # to be looked at again, whatever was seen from there before
+            self.memory.unmark_disc(place[0], place[1], self.ARENA_SEEN_CM)
+        self._arena_queue = again
+        self._log(f"  arena  : the route is done: coming back to {len(again)} place{'' if len(again) == 1 else 's'} where "
+                  "something temporary stood")
+        return self._to_arena_point(here)
 
     MAX_PROBES = 12                  # in one run, so that something in the way can never keep the car going to and fro
     PROBE_BACK_CM = 15.0             # backed off this far, a ball that was too close for the camera comes into view
