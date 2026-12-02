@@ -827,6 +827,66 @@ class ArenaGraphSimulationTest(DashboardTest):
             self.assertEqual(len(self.app.sim.obstacles), 1)
             self.assertIsNotNone(self.app.arena_graph)
 
+    def test_collect_uses_mst_search_and_astar_to_goal(self):
+        self.build("--sim")
+        wall = [(64.0, 70.0), (105.0, 70.0), (105.0, 120.0), (64.0, 120.0)]
+        graph = build_graph(180, 300, [wall], spacing=30, clearance=5)
+        path = self.folder / "mst-astar.json"
+        path.write_text(json.dumps(export(graph, 180, 300, 30, 5, 8, [wall])), encoding="utf-8")
+        self.assertTrue(self.app.load_arena_graph(path))
+        self.app.set_goal(Goal(20.0, 140.0, 15.0))
+        self.app.sim.balls = [[45.0, 45.0]]                        # ball on the MST path (node 14), inside the work area
+        self.app.collect_window.mode_var.set("count")
+        self.app.collect_window.count_var.set("1")
+        self.assertTrue(self.app.collect_window.collect(self.now))
+        self.assertTrue(self.app.collect_window._to_mst)
+        self.assertTrue(self.app.mst_edges)
+        self.assertEqual(self.app.collect_window._mst_walk[0], 0)
+        self.assertTrue(self.step_until(lambda: not self.app.collect_window.active, 240.0))
+        self.assertEqual(self.app.collect_window.delivered, 1, self.app.collect_window.status_var.get())
+        self.assertTrue(self.app.astar_path)
+        self.assertFalse(self.app.sim.touched)
+
+    def test_delivery_re_routes_with_alternative_astar_path_when_obstacle_appears(self):
+        self.build("--sim")
+        graph = build_graph(180, 300, [], spacing=30, clearance=5)
+        path = self.folder / "replan-astar.json"
+        path.write_text(json.dumps(export(graph, 180, 300, 30, 5, 8, [])), encoding="utf-8")
+        self.assertTrue(self.app.load_arena_graph(path))
+        self.app.set_goal(Goal(45.0, 180.0, 15.0))
+        self.app.sim.balls = [[45.0, 45.0]]
+        self.app.collect_window.mode_var.set("count")
+        self.app.collect_window.count_var.set("1")
+        self.assertTrue(self.app.collect_window.collect(self.now))
+        # Wait until the ball is picked and delivery begins, then place an unexpected obstacle on the straight A* corridor
+        self.assertTrue(self.step_until(lambda: self.app.collect_window.delivery is not None, 150.0))
+        self.app.sim.add_obstacle((25.0, 95.0), (65.0, 115.0))
+        self.assertTrue(self.step_until(lambda: not self.app.collect_window.active, 120.0))
+        self.assertEqual(self.app.collect_window.delivered, 1, self.app.collect_window.status_var.get())
+        self.assertTrue(self.app.blocked_graph_edges or self.app.tracker.obstacles)
+        self.assertIn("alternative A* path", self.app.collect_window.log_path.read_text(encoding="utf-8"))
+
+    def test_obstacle_between_car_and_ball_detours_picks_and_traverses_all_mst_nodes(self):
+        self.build("--sim")
+        # Small 120 x 180 arena with a central obstacle so the whole MST + detour finishes fast
+        wall = [(42.0, 75.0), (78.0, 75.0), (78.0, 105.0), (42.0, 105.0)]
+        graph = build_graph(120, 180, [wall], spacing=30, clearance=11)
+        path = self.folder / "obstacle-between.json"
+        path.write_text(json.dumps(export(graph, 120, 180, 30, 11, 8, [wall])), encoding="utf-8")
+        self.assertTrue(self.app.load_arena_graph(path))
+        self.app.set_goal(Goal(-30.0, 120.0, 12.0))
+        # Ball placed just past the right corner of the obstacle: visible from the bottom-right,
+        # but with the obstacle sitting near the straight line from the bottom-left/middle approach.
+        self.app.sim.balls = [[25.0, 95.0]]
+        self.app.collect_window.mode_var.set("auto")
+        self.app.collect_window.home_var.set(False)
+        self.assertTrue(self.app.collect_window.collect(self.now))
+        self.assertTrue(self.step_until(lambda: not self.app.collect_window.active, 240.0))
+        cw = self.app.collect_window
+        self.assertEqual(cw.delivered, 1, cw.status_var.get())
+        self.assertEqual(len(cw._mst_visited), cw._mst_total)
+        self.assertFalse(self.app.sim.touched)
+
 
 if __name__ == "__main__":
     unittest.main()

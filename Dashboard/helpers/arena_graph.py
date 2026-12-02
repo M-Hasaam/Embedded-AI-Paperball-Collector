@@ -4,6 +4,7 @@ No screen or Bluetooth code. Places are (x, y) in cm, as in arena.py.
 
 The clearance is how far the car's turning point must stay from an obstacle and from the arena's border: half the car's width
 plus a spare. It covers driving along an edge, not the longer body swinging round on a turn."""
+import heapq
 import json
 import math
 from dataclasses import dataclass
@@ -194,3 +195,196 @@ def map_arena(loaded, area):
     obstacles = [[to_map(x, y) for x, y in poly] for poly in loaded.obstacles]
     nodes = [to_map(x, y) for x, y in loaded.nodes]
     return obstacles, Graph(nodes, list(loaded.edges), [])
+
+
+def _adjacency(graph):
+    """Build deterministic undirected adjacency {node_id: [(neighbour_id, length_cm)]}."""
+    adj = {i: [] for i in range(len(graph.nodes))}
+    for a, b, length in graph.edges:
+        adj[a].append((b, float(length)))
+        adj[b].append((a, float(length)))
+    for i in adj:
+        adj[i].sort()
+    return adj
+
+
+def corner_start_node(graph, corner=None):
+    """Return the node id closest to `corner`, or the near-left corner node when None."""
+    if not graph.nodes:
+        return None
+    if corner is not None:
+        return min(range(len(graph.nodes)), key=lambda i: math.dist(graph.nodes[i], corner))
+    return min(range(len(graph.nodes)), key=lambda i: (round(graph.nodes[i][1], 3), round(graph.nodes[i][0], 3)))
+
+
+def nearest_node(graph, place, obstacles=()):
+    """Return the nearest node id to `place`, preferring unobstructed straight lines."""
+    if not graph.nodes:
+        return None
+    p = np.array(place, dtype=float)
+    polys = [np.asarray(poly, dtype=float) for poly in obstacles]
+
+    def clear(node):
+        q = np.array(node, dtype=float)
+        return all(_gap(p, q, poly) > 0 for poly in polys)
+
+    clear_ids = [i for i, node in enumerate(graph.nodes) if clear(node)] if polys else list(range(len(graph.nodes)))
+    candidates = clear_ids or list(range(len(graph.nodes)))
+    return min(candidates, key=lambda i: math.dist(place, graph.nodes[i]))
+
+
+def _mark_segment(mark, wide_cm=20.0):
+    x, y, heading = mark[:3]
+    rad = math.radians(heading)
+    fx, fy = -math.sin(rad), math.cos(rad)
+    half = wide_cm / 2.0
+    return (x - fy * half, y + fx * half), (x + fy * half, y - fx * half)
+
+
+def _segment_distance(a, b, c, d):
+    if _cross(a, b, c, d):
+        return 0.0
+    pa, pb, pc, pd = (np.array(pt, dtype=float) for pt in (a, b, c, d))
+    return float(min(_to_segment(pa, pc, pd), _to_segment(pb, pc, pd),
+                     _to_segment(pc, pa, pb), _to_segment(pd, pa, pb)))
+
+
+def _segment_clear(a, b, polys, mark_segs, clear_cm):
+    pa, pb = np.array(a, dtype=float), np.array(b, dtype=float)
+    if any(_gap(pa, pb, poly) <= 0 for poly in polys):
+        return False
+    return all(_segment_distance(a, b, *seg) >= clear_cm for seg in mark_segs)
+
+
+def astar(graph, start_id, goal_id, blocked_edges=(), marks=(), car_width_cm=16.0):
+    """Shortest path [start_id, ..., goal_id] on `graph` using A* with Euclidean heuristic; None if unreachable."""
+    if start_id is None or goal_id is None or not (0 <= start_id < len(graph.nodes) and 0 <= goal_id < len(graph.nodes)):
+        return None
+    if start_id == goal_id:
+        return [start_id]
+    blocked = {(min(a, b), max(a, b)) for a, b in blocked_edges}
+    mark_segs = [_mark_segment(m) for m in marks]
+    clear_cm = car_width_cm / 2.0 + SPARE_CM
+    adj = _adjacency(graph)
+    nodes = graph.nodes
+    goal = nodes[goal_id]
+    g_score = {start_id: 0.0}
+    came_from = {}
+    heap = [(math.dist(nodes[start_id], goal), 0.0, start_id)]
+    closed = set()
+    while heap:
+        _, g, u = heapq.heappop(heap)
+        if u in closed:
+            continue
+        if u == goal_id:
+            path = [u]
+            while u in came_from:
+                u = came_from[u]
+                path.append(u)
+            return list(reversed(path))
+        closed.add(u)
+        for v, cost in adj[u]:
+            if v in closed or (min(u, v), max(u, v)) in blocked:
+                continue
+            if mark_segs and any(_segment_distance(nodes[u], nodes[v], *seg) < clear_cm for seg in mark_segs):
+                continue
+            ng = g + cost
+            if ng < g_score.get(v, float("inf")):
+                g_score[v] = ng
+                came_from[v] = u
+                heapq.heappush(heap, (ng + math.dist(nodes[v], goal), ng, v))
+    return None
+
+
+def mst_tour(graph, start_id=0):
+    """Build Prim's Minimum Spanning Tree from `start_id` and return (mst_edges, obstacle-free preorder walk)."""
+    if not graph.nodes or start_id is None:
+        return [], []
+    adj = _adjacency(graph)
+    visited = {start_id}
+    children = {i: [] for i in range(len(graph.nodes))}
+    mst_edges = []
+    heap = [(cost, start_id, v) for v, cost in adj[start_id]]
+    heapq.heapify(heap)
+    while heap:
+        _, u, v = heapq.heappop(heap)
+        if v in visited:
+            continue
+        visited.add(v)
+        children[u].append(v)
+        mst_edges.append((u, v))
+        for nxt, cost in adj[v]:
+            if nxt not in visited:
+                heapq.heappush(heap, (cost, v, nxt))
+    order = []
+
+    def dfs(node):
+        order.append(node)
+        for child in children[node]:
+            dfs(child)
+
+    dfs(start_id)
+    direct = {u: {v for v, _ in adj[u]} for u in adj}
+    walk = [order[0]]
+    for nxt in order[1:]:
+        prev = walk[-1]
+        if nxt in direct[prev]:
+            walk.append(nxt)
+        else:
+            bridge = astar(graph, prev, nxt)
+            walk.extend(bridge[1:] if bridge else [nxt])
+    return mst_edges, walk
+
+
+def astar_waypoints(graph, start_place, end_place, obstacles=(), marks=(), blocked_edges=(), car_width_cm=16.0):
+    """Compute best A* node ids and intermediate (x, y) waypoints from `start_place` to `end_place`."""
+    if not graph.nodes:
+        return None, []
+    polys = [np.asarray(poly, dtype=float) for poly in obstacles]
+    mark_segs = [_mark_segment(m) for m in marks]
+    clear_cm = car_width_cm / 2.0 + SPARE_CM
+    nodes = graph.nodes
+
+    def candidates(place):
+        ordered = sorted(range(len(nodes)), key=lambda i: math.dist(place, nodes[i]))
+        clear = [i for i in ordered if _segment_clear(place, nodes[i], polys, mark_segs, clear_cm)]
+        if clear:
+            return clear[:4]
+        no_marks = [i for i in ordered if _segment_clear(place, nodes[i], (), mark_segs, clear_cm)] if mark_segs else []
+        return (no_marks or ordered)[:4]
+
+    best_cost, best_ids = float("inf"), None
+    for start_id in candidates(start_place):
+        for goal_id in candidates(end_place):
+            ids = astar(graph, start_id, goal_id, blocked_edges=blocked_edges, marks=marks, car_width_cm=car_width_cm)
+            if not ids:
+                continue
+            edge_cost = sum(math.dist(nodes[a], nodes[b]) for a, b in zip(ids, ids[1:]))
+            total = math.dist(start_place, nodes[ids[0]]) + edge_cost + math.dist(nodes[ids[-1]], end_place)
+            if total < best_cost:
+                best_cost, best_ids = total, ids
+    if not best_ids:
+        return None, []
+    pts = [nodes[i] for i in best_ids]
+    if pts and math.dist(start_place, pts[0]) < 8.0:
+        pts = pts[1:]
+    if pts and math.dist(pts[-1], end_place) < 8.0:
+        pts = pts[:-1]
+    return best_ids, pts
+
+
+def point_clear(place, obstacles, clearance):
+    """True when `place` keeps at least `clearance` cm away from every obstacle polygon."""
+    p = np.array(place, dtype=float)
+    return all(_gap(p, p, np.asarray(poly, dtype=float)) >= clearance for poly in obstacles)
+
+
+def path_clear(a, b, obstacles=(), marks=(), car_width_cm=16.0):
+    """True when driving straight from `a` to `b` clears every obstacle polygon and red mark."""
+    polys = [np.asarray(poly, dtype=float) for poly in obstacles]
+    mark_segs = [_mark_segment(m) for m in marks]
+    clear_cm = car_width_cm / 2.0 + SPARE_CM
+    pa, pb = np.array(a, dtype=float), np.array(b, dtype=float)
+    if any(_gap(pa, pb, poly) < clear_cm for poly in polys):
+        return False
+    return all(_segment_distance(a, b, *seg) >= clear_cm for seg in mark_segs)

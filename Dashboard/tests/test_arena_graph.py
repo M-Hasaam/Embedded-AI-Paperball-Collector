@@ -8,7 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from helpers.arena_graph import ArenaError, build_graph, export, load_graph, map_arena  # noqa: E402
+from helpers.arena_graph import (ArenaError, astar, astar_waypoints, build_graph, corner_start_node, export, load_graph,
+                                 map_arena, mst_tour, nearest_node)  # noqa: E402
 from helpers.work_area import WorkArea  # noqa: E402
 
 
@@ -118,6 +119,49 @@ class LoadAndMap(unittest.TestCase):
                 load_graph(bad)
             with self.assertRaises(ArenaError):
                 load_graph(Path(tmp) / "missing.json")
+
+
+class SearchAndPathfinding(unittest.TestCase):
+    def test_mst_starts_from_corner_and_visits_every_node(self):
+        wall = box(60, 100, 120, 180)
+        graph = build_graph(180, 300, [wall], spacing=30, clearance=5)
+        start = corner_start_node(graph, (0.0, 0.0))
+        self.assertEqual(start, 0)
+        mst_edges, walk = mst_tour(graph, start)
+        self.assertEqual(walk[0], start)
+        self.assertEqual(len(mst_edges), len(graph.nodes) - 1)
+        self.assertEqual(set(walk), set(range(len(graph.nodes))))
+        edge_set = {(a, b) for a, b, _ in graph.edges} | {(b, a) for a, b, _ in graph.edges}
+        for u, v in zip(walk, walk[1:]):
+            self.assertIn((u, v), edge_set)
+
+    def test_astar_routes_around_obstacle(self):
+        wall = box(60, 100, 120, 200)
+        graph = build_graph(180, 300, [wall], spacing=30, clearance=5)
+        area = WorkArea(length=300, width=180)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "astar.json"
+            path.write_text(json.dumps(export(graph, 180, 300, 30, 5, 8, [wall])), encoding="utf-8")
+            obstacles_map, mapped = map_arena(load_graph(path), area)
+        self.assertEqual(astar(mapped, 0, 0), [0])
+        path_ids, waypoints = astar_waypoints(mapped, (0.0, 20.0), (0.0, 220.0), obstacles_map)
+        self.assertIsNotNone(path_ids)
+        self.assertTrue(len(waypoints) >= 2)
+        self.assertEqual(nearest_node(mapped, (-75.0, -15.0), obstacles_map), 0)
+
+    def test_astar_finds_alternative_path_when_edge_or_mark_blocks_first_route(self):
+        graph = build_graph(180, 300, [], spacing=30, clearance=5)
+        first_ids, _ = astar_waypoints(graph, (90.0, 15.0), (90.0, 165.0))
+        self.assertIsNotNone(first_ids)
+        blocked_edge = (first_ids[0], first_ids[1])
+        alt_ids, _ = astar_waypoints(graph, (90.0, 15.0), (90.0, 165.0), blocked_edges=[blocked_edge])
+        self.assertIsNotNone(alt_ids)
+        self.assertNotIn(blocked_edge, list(zip(alt_ids, alt_ids[1:])))
+        self.assertNotIn((blocked_edge[1], blocked_edge[0]), list(zip(alt_ids, alt_ids[1:])))
+        mid = graph.nodes[first_ids[1]]
+        marked_ids, _ = astar_waypoints(graph, (90.0, 15.0), (90.0, 165.0), marks=[[mid[0], mid[1], 0.0]])
+        self.assertIsNotNone(marked_ids)
+        self.assertNotIn(first_ids[1], marked_ids)
 
 
 if __name__ == "__main__":

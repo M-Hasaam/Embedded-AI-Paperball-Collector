@@ -527,7 +527,8 @@ class ApproachTest(unittest.TestCase):
         self.world.ball_value = None
         self.approach.start(self.now)
         self.advance(3.5)
-        self.assertEqual(self.searches(), [30.0])                     # it looks around instead
+        self.assertEqual(self.searches(), [])
+        self.assertEqual(self.approach.status, "Stopped: no more balls")
         self.assertEqual(self.player.started, [])
 
     def test_something_closer_than_the_ball_stops(self):
@@ -889,19 +890,20 @@ class ApproachTest(unittest.TestCase):
         self.look_until_it_ends()
         self.assertIn("no more balls", self.approach.status)
         self.assertEqual(sum(1 for d in self.drives() if d[1] < 0), 3)
-        self.assertEqual(self.searches(), [30.0] * 12)                 # then it looked all the way round
+        self.assertEqual(self.searches(), [])
 
     def test_it_does_not_back_up_for_a_ball_it_has_not_driven_toward(self):
         self.see(30.0)
         self.world.ball_value = None                                  # nothing close and no drive yet: just lost
         self.approach.start(self.now)
         self.advance(4.0)
-        self.assertEqual(self.searches(), [30.0])
+        self.assertEqual(self.searches(), [])
         self.assertEqual(self.drives(), [])
+        self.assertEqual(self.approach.status, "Stopped: no more balls")
 
-    # -- searching: with no ball in view the car turns a step and looks, all the way round --
+    # -- no 360 search rotation: with no ball in view the approach ends at once --
     def searches(self):
-        return [c[1] for c in self.car.calls if c[0] == "start_turn" and c[1] == Approach.SEARCH_STEP_DEG]
+        return [c[1] for c in self.car.calls if c[0] == "start_turn"]
 
     def look_until_it_ends(self, rounds=20):
         for _ in range(rounds):
@@ -916,67 +918,15 @@ class ApproachTest(unittest.TestCase):
         self.world.ball_value = None
         self.assertTrue(self.approach.start(self.now))
 
-    def test_it_looks_before_it_turns(self):
+    def test_it_ends_without_rotating_when_no_ball_is_seen(self):
         self.start_blind()
         self.advance(2.5)
         self.assertEqual(self.car.calls, [])
         self.advance(1.0)
-        self.assertEqual(self.searches(), [30.0])
-        self.assertIn("turn 1 of 12", self.approach.status)
-
-    def test_a_full_turn_with_nothing_ends_it_without_driving_anywhere(self):
-        self.start_blind()
-        self.look_until_it_ends()
+        self.assertEqual(self.searches(), [])
+        self.assertEqual(self.drives(), [])
         self.assertEqual(self.approach.status, "Stopped: no more balls")
         self.assertIs(self.approach.ok, False)
-        self.assertEqual(self.searches(), [30.0] * 12)
-        self.assertEqual(self.drives(), [])
-        self.assertIn("looking for a ball", self.text())
-
-    def test_every_search_turn_gets_the_time_limit_afresh(self):
-        self.approach.MAX_TIME_S = 10.0
-        self.start_blind()
-        self.look_until_it_ends()
-        self.assertIn("no more balls", self.approach.status)
-
-    def look(self, times):
-        for _ in range(times):
-            self.advance(4.5)
-            self.car.finish_motion()
-
-    def test_once_it_drives_at_a_ball_it_found_the_count_starts_again(self):
-        self.start_blind()
-        self.look(3)
-        self.assertEqual(len(self.searches()), 3)
-        self.see(40.0)
-        self.advance(1.5)
-        self.assertEqual(len(self.drives()), 1)                       # straight at it
-        self.world.ball_value = None
-        self.car.finish_motion()
-        self.look_until_it_ends()
-        self.assertEqual(len(self.searches()), 15)
-
-    def test_a_ball_only_glimpsed_does_not_keep_it_looking_for_ever(self):
-        # seen in a run: a ball at the edge of the camera's range showed from one direction, vanished once turned to, and every
-        # glimpse started the search over: 147 search turns
-        self.start_blind()
-        for _ in range(40):
-            if not self.approach.active:
-                break
-            self.look(1)
-            self.see(40.0, x=0.2)
-            self.advance(1.0)                                         # it turns to the glimpse ...
-            self.world.ball_value = None                              # ... and sees nothing there
-            self.car.finish_motion()
-        self.assertEqual(self.approach.status, "Stopped: no more balls")
-        self.assertEqual(len(self.searches()), 12)
-
-    def test_the_looks_overlap_enough_for_a_ball_40_cm_off(self):
-        # the camera sits 18 cm ahead of the point the car turns about and sees 55 degrees: how far the car may be turned
-        # either way from a ball 40 cm away with the ball still in the picture
-        half = 27.5 - math.degrees(math.asin(18.0 / 40.0 * math.sin(math.radians(27.5))))
-        self.assertLessEqual(Approach.SEARCH_STEP_DEG, 2 * half)
-        self.assertGreaterEqual(Approach.SEARCH_STEP_DEG * Approach.SEARCH_TURNS, 360)
 
     def test_waits_for_fresh_data_after_a_motion(self):
         self.see(40, at=0.0)

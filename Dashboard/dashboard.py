@@ -40,7 +40,8 @@ from helpers.goal_area import (Goal, drop_inside_cm, forward, heading_to, in_fra
                                release_pose, way_round)
 from helpers.goal_guard import GoalGuardCar, GoalGuardPlayer
 from helpers.travel import RoundingCar
-from helpers.arena_graph import ArenaError, Graph, load_graph, map_arena
+from helpers.arena_graph import (ArenaError, Graph, astar_waypoints, clearance_for, corner_start_node, load_graph,
+                                 map_arena, mst_tour, path_clear, point_clear)
 from helpers.fence import fence_of
 from helpers.work_area import LENGTH_CM, WIDTH_CM, WorkArea, inset, load_area_settings, save_area_settings
 from helpers.sim_camera import SimCamera, SimDetector
@@ -50,8 +51,8 @@ from helpers.gripper_warmup import GripperWarmup
 from helpers.front_distance import ARM_REACHED_SHOULDER, GRIPPER_AHEAD_CM, front_distance
 from helpers.ball_approach import Approach, BallTracker, Reading, Telemetry
 from helpers.camera_calibration import Calibration
-from helpers.ball_distance import (CALIB_FILE, CalibrationError, DistanceModel, draw_guides, draw_spot_marker, load_model,
-                                   save_model, ball_position)
+from helpers.ball_distance import (CALIB_FILE, CalibrationError, DistanceModel, ball_angle_deg, ball_position,
+                                   draw_guides, draw_spot_marker, load_model, save_model)
 from helpers.elbow_limit import elbow_window
 from helpers.floor import Floor, dot_offset, load_zero, save_zero, tilt_words
 from helpers.grab_spot import SPOT_FILE, GrabSpot, GrabSpotError, load_spot, save_spot
@@ -1246,6 +1247,10 @@ class PathWindow:
         self.sim.obstacles.clear()
         self.sim.touched = False
         self.app.arena_graph = None
+        self.app.mst_edges = []
+        self.app.astar_path = []
+        self.app.blocked_graph_edges = set()
+        self.app.active_graph_nodes = []
         self.refresh(force=True)
 
     def _lands_text(self):
@@ -1607,9 +1612,15 @@ class PathWindow:
         if graph is not None:                    # imported arena-graph/1 nodes and edges
             for a, b, _ in graph.edges:
                 c.create_line(*px(*graph.nodes[a]), *px(*graph.nodes[b]), fill="#1f6f5b", width=1, tags=("arena_graph",))
+            for a, b in getattr(self.app, "mst_edges", ()):
+                c.create_line(*px(*graph.nodes[a]), *px(*graph.nodes[b]), fill="#38bdf8", width=2, tags=("arena_graph", "mst_edge"))
             for gx_, gy_ in graph.nodes:
                 X, Y = px(gx_, gy_)
                 c.create_oval(X - 2.5, Y - 2.5, X + 2.5, Y + 2.5, fill="#2fb38c", outline="", tags=("arena_graph",))
+        astar_pts = getattr(self.app, "astar_path", ())
+        if len(astar_pts) >= 2:
+            c.create_line(*[v for p in astar_pts for v in px(*p)], fill="#f59e0b", width=3, dash=(6, 3),
+                          tags=("arena_graph", "astar_path"))
         if goal is not None:
             c.create_oval(*px(goal.x - goal.radius, goal.y + goal.radius), *px(goal.x + goal.radius, goal.y - goal.radius),
                           outline=GOOD, fill="#12301e", width=2, tags=("goal",))
@@ -2933,6 +2944,10 @@ class CollectWindow:
         self._come_home = self._returning = False    # come back to the start when done; on the way there now
         self._start_place, self._result = None, ""   # where Collect was pressed, and how the run had ended before that way
         self._to_spot, self._visited, self._spots = False, set(), 0     # driving to a search spot; which have had their look
+        self._to_mst, self._mst_walk, self._mst_visited, self._mst_target, self._mst_total = False, [], set(), None, 0
+        self._mst_at_corner = False
+        self._mst_retries = {}
+        self._to_ball, self._ball_target, self._ball_retries = False, None, 0
         self._in_the_way, self._other_sides, self._first_place = 0, [], None
         self.delivered = 0
         self._final = ""                             # how this run ended, when that is more than the last part's own status
@@ -3268,7 +3283,7 @@ class CollectWindow:
     @property
     def active(self):
         """The car is being driven by Collect: on the way to a ball, picking it up, or bringing it back."""
-        return (self._detour or self._returning or self._to_spot
+        return (self._detour or self._returning or self._to_spot or self._to_mst or self._to_ball
                 or any(part is not None and part.active for part in (self.approach, self.delivery, self.calibration)))
 
     def collect(self, now=None):
@@ -3318,20 +3333,32 @@ class CollectWindow:
         self._come_home, self._returning, self._result = to_goal and self.home_var.get(), False, ""
         self._start_place = self.car.position() if self._come_home else None
         self._to_spot, self._visited, self._in_the_way = False, set(), 0
+        self._to_mst, self._mst_walk, self._mst_visited, self._mst_target, self._mst_total = False, [], set(), None, 0
+        self._mst_at_corner = False
+        self._mst_retries = {}
+        self._to_ball, self._ball_target, self._ball_retries = False, None, 0
         self.travel = self._new_travel()
         sim = getattr(self.app, "sim", None)
         if sim is not None:                               # a new run: what the last one ran into is forgotten
             sim.touched = sim.left_area = False
         self.delivered, self._final, self._detour, self._blocks, self._tried = 0, "", False, 0, []
         self.world.skipped = []
-        if not self._new_approach(time.monotonic() if now is None else now):
+        now_t = time.monotonic() if now is None else now
+        if self._using_mst_graph():
+            if not self._new_approach(now_t):
+                self._status("Could not start.")
+                return False
+            self.approach.active = False
+            if not self._start_mst_collect(now_t):
+                return False
+        elif not self._new_approach(now_t):
             self._status("Could not start.")
             return False
         self._log(f"Collect started: move '{self.move_var.get()}' ({len(self.move['steps'])} steps, smooth={self.move.get('smooth')}), "
                   f"grab spot {self.app.grab_spot.x_ratio:.3f} across / sensor {self.app.grab_spot.ultrasonic_cm:.1f} cm")
         if self._camera_warning():
             self._log(self._camera_warning())
-        self._status(self.approach.status)
+        self._status(self._current_status() if self._to_mst else self.approach.status)
         return True
 
     def _balls_asked_for(self):
@@ -3343,10 +3370,14 @@ class CollectWindow:
 
     def _abort(self, reason):
         """Stop whatever is driving; returns the status it leaves (None when nothing was)."""
-        if self._detour or self._returning or self._to_spot:
-            self._detour = self._returning = self._to_spot = False    # first: stopping the car calls back
+        if self._detour or self._returning or self._to_spot or self._to_mst or self._to_ball:
+            was_graph = self._to_mst or self._to_ball
+            self._detour = self._returning = self._to_spot = self._to_mst = self._to_ball = False    # first: stopping the car calls back
             self._final = f"Stopped: {reason}"
-            self.travel.stop()
+            if was_graph:
+                self.car.stop()
+            else:
+                self.travel.stop()
             self._log(self._final)
             return self._final
         for part in (self.approach, self.delivery, self.calibration):
@@ -3377,7 +3408,31 @@ class CollectWindow:
         return marks if isinstance(marks, list) else []
 
     def _new_travel(self):
-        return RoundingCar(self.car, self.world, self._fence, self._marks())
+        replan = self._replan_astar if self._using_mst_graph() else None
+        return RoundingCar(self.car, self.world, self._fence, self._marks(), replan=replan)
+
+    def _replan_astar(self):
+        """Record the blocked edge when an obstacle stops an A* leg so the next route avoids it."""
+        graph = getattr(self.app, "arena_graph", None)
+        if graph is None or not graph.nodes:
+            return
+        blocked = getattr(self.app, "blocked_graph_edges", None)
+        if blocked is None:
+            blocked = self.app.blocked_graph_edges = set()
+        target = getattr(getattr(self.app, "runner", None), "target", None)
+        active = getattr(self.app, "active_graph_nodes", ())
+        here = self.car.position()[:2]
+        if target is not None and len(active) >= 2:
+            # find the edge in active_graph_nodes whose destination matches runner.target
+            for u, v in zip(active, active[1:]):
+                if math.dist(graph.nodes[v], target) < 12.0:
+                    blocked.add((min(u, v), max(u, v)))
+                    return
+        if target is not None:
+            u = min(range(len(graph.nodes)), key=lambda i: math.dist(graph.nodes[i], here))
+            v = min(range(len(graph.nodes)), key=lambda i: math.dist(graph.nodes[i], target))
+            if u != v:
+                blocked.add((min(u, v), max(u, v)))
 
     def _obstacle_ahead(self, now):
         """An approach found something nearer than the ball: draw its red line (unless a ball explains it) and look again."""
@@ -3392,6 +3447,20 @@ class CollectWindow:
             else:
                 self._log(f"  obstacle: something {reading.cm:.0f} cm ahead, marked on the map")
         self._in_the_way += 1
+        if self._using_mst_graph():
+            ball = self.world.ball() or (None if self.approach is None else self.approach._last_ball)
+            ball_pos = (self._ball_target if ball is None or ball.bottom_ratio is None else
+                        self.world.place_of(ball.x_ratio, ball.bottom_y, ball.bottom_ratio))
+            if ball_pos is not None and self._ball_retries < 3 and self._route_to_ball(ball_pos, now):
+                self._ball_retries += 1
+                return
+            if ball_pos is not None:
+                self.world.skipped.append(ball_pos)
+            self._ball_retries = 0
+            if self._mst_walk and self._start_mst_step(now):
+                return
+            if self._mst_walk:
+                return self._no_more_balls()
         if self._in_the_way > self.MAX_IN_THE_WAY:
             self._final = "Stopped: cannot get to the remaining balls"
             return self._log(self._final)
@@ -3440,7 +3509,12 @@ class CollectWindow:
         if "closer than the ball" in self.approach.status:
             self._log_progress()
             return self._obstacle_ahead(now)
-        if "no more balls" not in self.approach.status or self._next_spot():
+        if "no more balls" not in self.approach.status:
+            return
+        if self._using_mst_graph() and self._mst_walk:
+            if self._start_mst_step(now):
+                return
+        elif self._next_spot():
             return
         self._no_more_balls()
 
@@ -3460,6 +3534,8 @@ class CollectWindow:
         self._come_back(self._final or self.approach.status)
 
     def _deliver(self, now):
+        if hasattr(self.app, "blocked_graph_edges"):
+            self.app.blocked_graph_edges = set()
         options, place = {}, self._home
         if self._to_goal:
             area = self._area()
@@ -3525,6 +3601,184 @@ class CollectWindow:
         return 0.0 if abs(outward) < 0.3 else round(max(-40.0, min(40.0, short / outward)), 1)
 
     # ---- the work area is searched from spot to spot -----------------------
+    def _using_mst_graph(self):
+        graph = getattr(self.app, "arena_graph", None)
+        return getattr(self.app, "sim", None) is not None and graph is not None and bool(graph.nodes)
+
+    def _route_to_ball(self, ball_pos, now):
+        """Drive along an alternative A* path around obstacles to a clear vantage node facing `ball_pos`."""
+        graph = getattr(self.app, "arena_graph", None)
+        if graph is None or not graph.nodes:
+            return False
+        obstacles = self.app.sim.obstacles if getattr(self.app, "sim", None) is not None else ()
+        path_ids, _ = astar_waypoints(
+            graph, self.car.position()[:2], ball_pos, obstacles,
+            marks=self._marks(), blocked_edges=getattr(self.app, "blocked_graph_edges", ()),
+            car_width_cm=self.app.dims.width,
+        )
+        if not path_ids:
+            return False
+        fence = self._fence()
+        min_view = self.app.dims.camera + 12.0     # keep ball outside camera's near blind zone after clamping
+        target_nodes = list(path_ids)
+        while len(target_nodes) >= 2:
+            end = graph.nodes[target_nodes[-1]]
+            clamped = fence.clamp(end) if fence is not None else end
+            if clamped is not None and math.dist(clamped, ball_pos) >= min_view:
+                break
+            target_nodes.pop()
+        route = [graph.nodes[i] for i in target_nodes]
+        if len(route) >= 2 and math.dist(self.car.position()[:2], route[0]) < 8.0:
+            route = route[1:]
+        if not route:
+            return False
+        self.app.active_graph_nodes = target_nodes
+        end = route[-1]
+        vantage = (fence.clamp(end) if fence is not None else end) or end
+        if not self.app.drive_graph_route(route, label="A* to ball", heading=heading_to(vantage, ball_pos)):
+            return False
+        self._to_mst = False
+        self._to_ball = True
+        self._ball_target = ball_pos
+        msg = f"  astar  : obstacle between car and ball, taking alternative A* path to x {vantage[0]:.0f}, y {vantage[1]:.0f} cm"
+        self._log(msg)
+        if self.approach is not None:
+            self.approach.log.append(msg)
+        return True
+
+    def _tick_to_ball(self, now):
+        if self.app.runner.active:
+            return
+        if not self.app.runner_ok:
+            self._replan_astar()
+            self._ball_retries += 1
+            if self._ball_retries < 3 and self._ball_target is not None and self._route_to_ball(self._ball_target, now):
+                return
+            self._to_ball = False
+            if self._ball_target is not None:
+                self.world.skipped.append(self._ball_target)
+            self._ball_retries = 0
+            if not (self._mst_walk and self._start_mst_step(now)):
+                self._no_more_balls()
+            return
+        self._to_ball = False
+        self._ball_retries = 0
+        self.app.astar_path = []
+        if not self._new_approach(now):
+            self._final = "Stopped: could not start approach"
+
+    def _start_mst_collect(self, now):
+        graph = self.app.arena_graph
+        area = getattr(self.app, "work_area", None)
+        corner = area.to_map(0.0, -area.width / 2.0) if area is not None else None
+        start_id = corner_start_node(graph, corner)
+        mst_edges, mst_walk = mst_tour(graph, start_id)
+        self._mst_walk = mst_walk
+        self._mst_visited = set()
+        self._mst_target = None
+        self._mst_at_corner = False
+        self._mst_retries = {}
+        self._mst_total = len(set(mst_walk))
+        self.app.mst_edges = mst_edges
+        self.app.astar_path = []
+        if not mst_walk:
+            self._status("No reachable graph nodes.")
+            return False
+        self._log(f"  mst    : starting from corner node {start_id} ({self._mst_total} nodes)")
+        return self._start_mst_step(now)
+
+    def _start_mst_step(self, now):
+        graph = self.app.arena_graph
+        fence = self._fence()
+        obstacles = self.app.sim.obstacles if getattr(self.app, "sim", None) is not None else ()
+        for node_id in self._mst_walk:
+            if node_id in self._mst_visited:
+                continue
+            pos = graph.nodes[node_id]
+            if fence is not None and fence._in_goal(pos):
+                self._mst_visited.add(node_id)
+                continue
+            path_ids, bridge = astar_waypoints(
+                graph, self.car.position()[:2], pos, obstacles,
+                marks=self._marks(), blocked_edges=getattr(self.app, "blocked_graph_edges", ()),
+                car_width_cm=self.app.dims.width,
+            )
+            if path_ids is None:
+                self._mst_visited.add(node_id)
+                continue
+            self.app.active_graph_nodes = path_ids
+            route = list(bridge) + [pos]
+            if not self.app.drive_graph_route(route, label="MST search"):
+                self._mst_retries[node_id] = self._mst_retries.get(node_id, 0) + 1
+                if self._mst_retries[node_id] >= 4:
+                    self._mst_visited.add(node_id)
+                continue
+            self._to_mst = True
+            self._mst_target = node_id
+            msg = f"  mst    : moving to node {node_id} at x {pos[0]:.0f}, y {pos[1]:.0f} cm ({len(self._mst_visited)}/{self._mst_total})"
+            self._log(msg)
+            if self.approach is not None:
+                self.approach.log.append(msg)
+            return True
+        self._to_mst = False
+        return False
+
+    def _tick_mst(self, now):
+        graph = self.app.arena_graph
+        here = self.car.position()[:2]
+        if self._mst_at_corner:
+            for node_id in self._mst_walk:
+                if node_id not in self._mst_visited and node_id != self._mst_target and math.dist(graph.nodes[node_id], here) <= 15.0:
+                    self._mst_visited.add(node_id)
+        ball = self.world.ball()
+        if ball is not None:
+            if self.app.runner.active:
+                self.app.runner.abort("ball spotted")
+            self._to_mst = False
+            ball_pos = self.world.place_of(ball.x_ratio, ball.bottom_y, ball.bottom_ratio)
+            obstacles = self.app.sim.obstacles if getattr(self.app, "sim", None) is not None else ()
+            reading = self.world.reading()
+            blocked_ahead = (reading is not None and reading.cm is not None
+                             and reading.cm + self.app.dims.ultrasonic < math.dist(here, ball_pos) - 15.0)
+            if not blocked_ahead and path_clear(here, ball_pos, obstacles, self._marks(), self.app.dims.width):
+                msg = f"  mst    : ball spotted near node {self._mst_target} - picking it up"
+                self._log(msg)
+                if self.approach is not None:
+                    self.approach.log.append(msg)
+                self._ball_retries = 0
+                self._ball_target = ball_pos
+                if not self._new_approach(now):
+                    self._final = "Stopped: could not start approach"
+                return
+            self._ball_retries = 0
+            if self._route_to_ball(ball_pos, now):
+                return
+            self.world.skipped.append(ball_pos)
+            if not self._start_mst_step(now):
+                self._no_more_balls()
+            return
+        if self.app.runner.active:
+            return
+        if not self.app.runner_ok and self.world.ball_ahead():
+            self._to_mst = False
+            if not self._new_approach(now):
+                self._final = "Stopped: could not start approach"
+            return
+        if self.app.runner_ok:
+            if self._mst_target is not None:
+                if self._mst_walk and self._mst_target == self._mst_walk[0]:
+                    self._mst_at_corner = True
+                self._mst_visited.add(self._mst_target)
+        else:
+            self._replan_astar()
+            if self._mst_target is not None:
+                retries = self._mst_retries.get(self._mst_target, 0) + 1
+                self._mst_retries[self._mst_target] = retries
+                if retries >= 4:
+                    self._mst_visited.add(self._mst_target)
+        if not self._start_mst_step(now):
+            self._no_more_balls()
+
     def _next_spot(self):
         """With a work area: drive to the nearest search spot not looked round from yet. False when there is none to go to."""
         area = getattr(self.app, "work_area", None)
@@ -3583,7 +3837,10 @@ class CollectWindow:
         self._blocks, self._tried, self._visited, self._in_the_way = 0, [], set(), 0
         self._log_progress()
         if self._limit is None or self.delivered < self._limit:
-            if not self._new_approach(now):
+            if self._using_mst_graph() and self._mst_walk:
+                if not self._start_mst_step(now):
+                    self._no_more_balls()
+            elif not self._new_approach(now):
                 self._final = f"Stopped: could not go on after {self.delivered} delivered"
             return
         if self._keep:                                    # several were asked for: say how many, not only the last one's end
@@ -3655,6 +3912,10 @@ class CollectWindow:
     def _current_status(self):
         if self._returning:
             return "Coming back to the start"
+        if self._to_ball:
+            return "Taking alternative A* path to the ball"
+        if self._to_mst:
+            return f"Searching MST graph ({len(self._mst_visited)}/{self._mst_total} nodes)"
         if self._to_spot:
             return f"Driving to search spot {len(self._visited)} of {self._spots}"
         if self._final:
@@ -3680,6 +3941,10 @@ class CollectWindow:
             self._tick_detour(now)
         elif self._returning:
             self._tick_returning()
+        elif self._to_ball:
+            self._tick_to_ball(now)
+        elif self._to_mst:
+            self._tick_mst(now)
         elif self._to_spot:
             self._tick_to_spot(now)
         elif self.approach.active:
@@ -3821,6 +4086,10 @@ class Dashboard:
         if self.sim is not None:
             self.sim.goal = self.goal
         self.arena_graph = None
+        self.mst_edges = []
+        self.astar_path = []
+        self.blocked_graph_edges = set()
+        self.active_graph_nodes = []
         # work_area.WorkArea: the rectangle the car never leaves, placed from where the car starts; None = no limit
         self.work_area_file = data_file("work_area.json")
         self.area_settings = (load_area_settings(self.work_area_file)                  # (on, length, width)
@@ -4104,6 +4373,10 @@ class Dashboard:
         self.set_work_area(True, loaded.length_cm, loaded.width_cm)
         obstacles_map, graph_map = map_arena(loaded, self.work_area)
         self.arena_graph = graph_map
+        self.mst_edges = []
+        self.astar_path = []
+        self.blocked_graph_edges = set()
+        self.active_graph_nodes = []
         if self.sim is not None:
             self.sim.obstacles = obstacles_map
             self.sim.touched = False
@@ -5505,6 +5778,27 @@ class Dashboard:
         self.runner.start(steps, "Return", time.monotonic(), path=True)
         self.runner.via = set(round_goal) - set(places)
 
+    def drive_graph_route(self, waypoints, label="MST search", heading=None):
+        """Drive sequentially through graph waypoints without stopping the camera/ball tracker."""
+        if not self._path_ready() or self.runner.active or not waypoints:
+            return False
+        self._runner_sending = True
+        try:
+            self._send("S")
+        finally:
+            self._runner_sending = False
+        self.tracker.settle_corner()
+        self.tracker.recording, self.tracker.phase = True, "out"
+        around = Dashboard._around_goal(self, (self.tracker.x, self.tracker.y), waypoints)
+        if around is None:
+            self.runner.status = f"{label}: no way inside the work area"
+            return False
+        self.astar_path = [(self.tracker.x, self.tracker.y)] + list(around)
+        steps = [["goto", px, py] for px, py in around]
+        if heading is not None:
+            steps.append(["turn_to", heading])
+        return self.runner.start(steps, label, time.monotonic(), path=True)
+
     def return_to(self, x, y, heading, stage=0.0):
         """Drive to the place (x, y) on the path map, round the goal area if need be, then turn to `heading`: Collect bringing a
         ball back. `stage`: arrive from this far straight behind the place, so that the last drive is a short one."""
@@ -5517,7 +5811,21 @@ class Dashboard:
             self._runner_sending = False
         self.tracker.settle_corner()
         self.tracker.recording, self.tracker.phase = False, "back"
-        t, places = self.tracker, [(x, y)]
+        t = self.tracker
+        graph = getattr(self, "arena_graph", None)
+        if getattr(self, "sim", None) is not None and graph is not None and graph.nodes:
+            path_ids, astar_pts = astar_waypoints(
+                graph, (t.x, t.y), (x, y), self.sim.obstacles,
+                marks=getattr(t, "obstacles", ()), blocked_edges=getattr(self, "blocked_graph_edges", ()),
+                car_width_cm=self.dims.width,
+            )
+            if path_ids is None:
+                self.runner.status = "Bring back stopped: no clear A* path"
+                return False
+            self.active_graph_nodes = path_ids
+            places = list(astar_pts) + [(x, y)]
+        else:
+            places = [(x, y)]
         around = Dashboard._around_goal(self, (t.x, t.y), places)
         far = math.hypot(x - t.x, y - t.y)
         lined_up = around is not None and len(around) == 1 and far > 0 and \
@@ -5526,12 +5834,17 @@ class Dashboard:
             fx, fy = forward(heading)
             before = (x - fx * stage, y - fy * stage)
             work = getattr(self, "work_area", None)
-            if work is None or work.contains(before, inset(self.dims)):
-                places.insert(0, before)
+            clear = True
+            if getattr(self, "sim", None) is not None and graph is not None and self.sim.obstacles:
+                clear = point_clear(before, self.sim.obstacles, clearance_for(self.dims.width))
+            if clear and (work is None or work.contains(before, inset(self.dims))):
+                places.insert(-1, before)
                 around = Dashboard._around_goal(self, (t.x, t.y), places)
         if around is None:
             self.runner.status = "Bring back stopped: no way inside the work area"
             return False
+        if getattr(self, "sim", None) is not None and graph is not None and graph.nodes:
+            self.astar_path = [(t.x, t.y)] + list(around)
         steps = [["goto", px, py] for px, py in around]
         return self.runner.start(steps + [["turn_to", heading]], "Bring back", time.monotonic(), path=True)
 
@@ -5631,6 +5944,7 @@ class Dashboard:
         if self.arena_graph is not None and here is not None:
             self.arena_graph = Graph([in_frame(node, here) for node in self.arena_graph.nodes],
                                      self.arena_graph.edges, self.arena_graph.blocked)
+            self.astar_path = [in_frame(p, here) for p in self.astar_path]
         if self.path_window is not None:
             self.path_window.refresh(force=True)
 

@@ -12,8 +12,8 @@ class RoundingCar:
 
     MAX_AROUND = 4                 # times round on one drive before the place counts as blocked
 
-    def __init__(self, car, world, fence, marks):
-        self.car, self.world, self.fence, self.marks = car, world, fence, marks
+    def __init__(self, car, world, fence, marks, replan=None):
+        self.car, self.world, self.fence, self.marks, self.replan = car, world, fence, marks, replan
         self.blocked = False
         self.log = []
         self._travel, self._state, self._good, self._why = False, "", True, ""
@@ -29,7 +29,7 @@ class RoundingCar:
     def start_return(self, x, y, heading, *stage):
         self._travel, self._to, self._rounds, self.blocked = True, (x, y, heading, *stage), 0, False
         self._good, self._why = True, ""
-        if obstacles.blocks(self.marks, self.car.position()[:2], (x, y), self._dims()):
+        if self.replan is None and obstacles.blocks(self.marks, self.car.position()[:2], (x, y), self._dims()):
             self._state = "blocked"                       # a red line is known to be in the way: step round it first
             return True
         return self._drive_on()
@@ -70,6 +70,13 @@ class RoundingCar:
                 self.blocked = True
                 return self._end(False, NO_WAY)
             self._rounds += 1
+            if self.replan is not None:
+                self.replan()
+                self.log.append("  astar  : obstacle ahead, adopting alternative A* path to goal")
+                if not self._drive_on():
+                    self.blocked = True
+                    return self._end(False, NO_WAY)
+                return
             self._step = Sidestep(self.car, self.world, self.fence, self._to[:2])
             if not self._step.start(now):
                 return self._end(False, "could not start going round")
