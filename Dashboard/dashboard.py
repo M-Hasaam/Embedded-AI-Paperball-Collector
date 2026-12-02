@@ -59,7 +59,7 @@ from helpers.path_settings import (ASSISTS, BRAKE_CM, ROLL_AHEAD_CM, ROLL_LAG_CM
                                    Odometer, PathSettings, load_settings, save_settings, wheels_disagree)
 from helpers.calibration import load_goal, load_rails, load_speed, save_goal, save_speed
 from helpers.paths import DATA_DIR, calibration_file, constants_file, data_file
-from helpers.search_memory import SearchMemory
+from helpers.search_memory import MOVING_NEAR_CM, SearchMemory
 from helpers.recorder import DEFAULT_RATE, RATES, FrameRecorder
 from helpers.sensor_watch import SensorWatch
 from helpers import touchpad
@@ -3657,7 +3657,6 @@ class CollectWindow:
 
     # ---- the memory: where to go next -------------------------------------
     STILL_S = 0.5                    # the car must have stood still this long, and the picture be taken after, to count as a look
-    MOVING_NEAR_CM = 40.0            # from a driving car, a ball nearer than this is not noted: where it is cannot be told well enough
     TURNED_S = 0.6                   # ... and for this long after it has turned, until a picture from the new heading comes
     TURNING_DEG_S = 6.0              # turning faster than this, a picture is too far from where the car is to note a ball from
 
@@ -3682,8 +3681,8 @@ class CollectWindow:
         if picture is None or picture[0] == self._remembered_frame:
             return
         if moving:
-            # Driving: the balls in the picture are noted (the ball picked up is not in the picture, and a ball seen on the way is one
-            # more to come back for), but the floor is not marked and no ball is counted missing: where the car was is less sure.
+            # Driving: the floor in the picture counts as searched and its balls are noted (the ball picked up is not in the picture,
+            # and a ball seen on the way is one more to come back for), but no ball is counted missing: where the car was is less sure.
             if abs(self.app.gz) > self.TURNING_DEG_S or now - self._turned_at < self.TURNED_S:
                 return
             self._remembered_frame = picture[0]
@@ -3701,7 +3700,7 @@ class CollectWindow:
         hides = None if fence is None else (lambda place: fence.hides(place, (t.x, t.y, t.heading)))
         places = self.world.places()
         if moving:                       # a ball right by the claw seen from a driving car is the one being picked or let go: not a new one
-            places = [p for p in places if p[2] >= self.MOVING_NEAR_CM]
+            places = [p for p in places if p[2] >= MOVING_NEAR_CM]
         self.memory.look(pose, self.app.dims, places, hides, moving=moving)
 
     def _memory_text(self):

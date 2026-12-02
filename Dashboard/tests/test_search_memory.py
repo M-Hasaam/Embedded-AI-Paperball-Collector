@@ -21,10 +21,11 @@ class MovingLookTest(unittest.TestCase):
     def setUp(self):
         self.memory = SearchMemory()
 
-    def test_a_picture_from_a_driving_car_notes_the_ball_but_marks_no_floor(self):
+    def test_a_picture_from_a_driving_car_notes_the_ball_and_marks_the_floor_beyond_the_near_part(self):
         self.memory.look((0.0, 0.0, 0.0), D, [(0.0, 100.0, 82.0, True)], moving=True)
         self.assertEqual(len(self.memory.balls), 1)
-        self.assertEqual(len(self.memory.cells), 0)
+        self.assertTrue(cell_at(self.memory, 0.0, 90.0))                  # 72 cm ahead of the camera
+        self.assertFalse(cell_at(self.memory, 0.0, 30.0))                 # 12 cm ahead of it: not from a driving car
 
     def test_its_place_is_less_sure_than_from_a_standing_car(self):
         self.memory.look((0.0, 0.0, 0.0), D, [(0.0, 100.0, 82.0, True)])

@@ -22,6 +22,7 @@ MISSES = 3                      # ... in this many pictures in a row
 MERGE_CM = 15.0                 # a ball this near an old estimate (or as near as the two are unsure together) is that ball
 MIN_SPREAD_CM = 6.0
 SURE_SPREAD, ROUGH_SPREAD = 0.10, 0.20     # how unsure an estimate is, as a share of the distance: calibrated camera, or not
+MOVING_NEAR_CM = 40.0              # from a driving car, nothing nearer than this is noted or marked
 MOVING_SPREAD, MOVING_MIN_SPREAD_CM = 1.6, 12.0     # a picture taken while the car drives: the pose it was taken from is less sure
 PICKED_CM = 40.0                # a pick forgets the ball this near the claw ...
 REOPEN_CM = 35.0                # ... and searches the floor this near it again: a ball that was taken for it is still there
@@ -61,8 +62,9 @@ class SearchMemory:
     def center(self, cell):
         return ((cell[0] + 0.5) * self.cell_cm, (cell[1] + 0.5) * self.cell_cm)
 
-    def _wedge(self, camera, heading, dims):
-        """The cells whose middle is within reach and within the view of a camera at `camera` facing `heading`."""
+    def _wedge(self, camera, heading, dims, least=0.0):
+        """The cells whose middle is within reach (and at least `least` away) and within the view of a camera at `camera` facing
+        `heading`."""
         fx, fy = forward(heading)
         half, reach = math.radians(dims.fov / 2.0), self.look_range_cm
         low, high = self.cell_of(camera[0] - reach, camera[1] - reach), self.cell_of(camera[0] + reach, camera[1] + reach)
@@ -71,7 +73,7 @@ class SearchMemory:
                 cx, cy = self.center((i, j))
                 dx, dy = cx - camera[0], cy - camera[1]
                 away = math.hypot(dx, dy)
-                if away > reach:
+                if away > reach or away < least:
                     continue
                 if away <= self.cell_cm or math.acos(max(-1.0, min(1.0, (dx * fx + dy * fy) / away))) <= half:
                     yield (i, j)
@@ -100,13 +102,13 @@ class SearchMemory:
         """One picture taken with the car standing still at `pose`. places: [(x, y, ahead_cm, sure)], every ball in it: its
         estimated place on the map, how far ahead of the camera it is, and whether that comes from the calibrated camera.
         hides(place): True for a place that is to be left alone (a ball there is forgotten).
-        moving: the car was driving (towards a ball, or with one to the goal): the balls in the picture are noted, with their places
-        less sure, but the floor is not marked searched and a ball that is not in it is not counted as missing."""
+        moving: the car was driving (towards a ball, or with one to the goal): the floor it shows is marked searched except right by
+        the camera (balls that near are not noted from a driving car), the balls in it are noted with their places less sure, and a
+        ball that is not in it is not counted as missing."""
         x, y, heading = pose
         fx, fy = forward(heading)
         camera = (x + fx * dims.camera, y + fy * dims.camera)
-        if not moving:
-            self.cells.update(self._wedge(camera, heading, dims))
+        self.cells.update(self._wedge(camera, heading, dims, MOVING_NEAR_CM if moving else 0.0))
         found = set()
         for bx, by, ahead, sure in places:
             spread = max(MIN_SPREAD_CM, (SURE_SPREAD if sure else ROUGH_SPREAD) * ahead)
