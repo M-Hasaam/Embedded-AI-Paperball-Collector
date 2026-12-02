@@ -548,6 +548,21 @@ class SensorColumnTest(DashboardTest):
         self.assertEqual(dashboard.Dashboard.sim_window(1366, 768), "1350x683+8+10")
 
 
+class LoopErrorTest(DashboardTest):
+    def test_an_error_in_collects_loop_is_written_down_stops_the_run_and_the_loop_goes_on(self):
+        self.build("--sim")
+        window = self.app.collect_window
+        self.app.set_goal(Goal(80.0, 80.0))
+        self.app.sim.balls = [[0.0, 120.0]]
+        self.assertTrue(window.collect(), window.status_var.get())
+        later = []
+        with mock.patch.object(window, "tick", side_effect=ValueError("boom")),                 mock.patch.object(window.win, "after", lambda ms, job: later.append(job)):
+            window._loop()
+        self.assertEqual(len(later), 1)
+        self.assertFalse(window.active)
+        self.assertIn("boom", (self.folder / "errors.log").read_text(encoding="utf-8"))
+
+
 class DefaultGoalTest(DashboardTest):
     def test_without_a_file_there_is_no_goal(self):
         self.build("--sim")

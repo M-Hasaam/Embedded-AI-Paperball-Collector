@@ -22,6 +22,7 @@ import sys
 import textwrap
 import threading
 import time
+import traceback
 import tkinter as tk
 from dataclasses import replace
 from pathlib import Path
@@ -214,6 +215,17 @@ def extract_frames(buf):
             continue
         jpegs.append(jpeg)
     return jpegs, bad
+
+
+def log_error(where):
+    """An error caught in one of the repeating loops: printed, and added to data/errors.log, so that it can be found afterwards."""
+    text = f"{time.strftime('%Y-%m-%d %H:%M:%S')} error in {where}:\n{traceback.format_exc()}\n"
+    print(text, file=sys.stderr)
+    try:
+        with open(data_file("errors.log"), "a", encoding="utf-8") as out:
+            out.write(text)
+    except OSError:
+        pass
 
 
 class CameraWorker(threading.Thread):
@@ -4009,8 +4021,16 @@ class CollectWindow:
     def _loop(self):
         if self.win is None:
             return
-        self.tick(time.monotonic())
-        self.win.after(50, self._loop)
+        try:
+            self.tick(time.monotonic())
+        except Exception:                     # a stopped loop leaves the car driving with nothing watching it: stop the run instead
+            log_error("Collect")
+            try:
+                self._abort("an error in the program (see data/errors.log)")
+            except Exception:
+                log_error("stopping Collect after an error")
+        if self.win is not None:
+            self.win.after(50, self._loop)
 
     def close(self):
         if self.win is None:
@@ -4854,13 +4874,16 @@ class Dashboard:
         if self.interrupted:                  # Ctrl+C in the terminal: close like the window's X button does
             self._close()
             return
-        if getattr(self, "sim", None) is not None:
-            self._sim_frame()
-        else:
-            Dashboard._run_posted(self)
-            self._refresh_camera()
-            self._refresh_badges()
-            Dashboard._run_timers(self)
+        try:
+            if getattr(self, "sim", None) is not None:
+                self._sim_frame()
+            else:
+                Dashboard._run_posted(self)
+                self._refresh_camera()
+                self._refresh_badges()
+                Dashboard._run_timers(self)
+        except Exception:                     # one bad round must not stop every round after it: written down, and on we go
+            log_error("the dashboard's loop")
         if not self.closing:
             clock = getattr(self, "clock", None)      # the simulation, behind its chosen speed, hardly waits between frames
             self.root.after(5 if clock is not None and clock.behind else 30, self._pump)
