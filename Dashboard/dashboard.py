@@ -3538,9 +3538,18 @@ class CollectWindow:
         player = GoalGuardPlayer(MovePlayer(self.car, SERVO_NAMES), self.car, self._fence, self._note_block)
         self.approach = Approach(self.world, car, player, self.move, self.app.grab_spot)
         self.approach.search_turns = turns or Approach.SEARCH_TURNS
+        if turns is None and self.memory is not None:
+            self.approach.leave_search = self._noticed_ball
         self.delivery, self._blocked = None, False
         self._logged, self._end_logged, self._move_tail = 0, False, LogTail()
         return self.approach.start(now)
+
+    def _noticed_ball(self):
+        """Does the memory hold a ball seen more than once? Then turning all the way round first is wasted: it is gone to now."""
+        if self.memory is None or not any(ball.seen >= 2 for ball in self.memory.balls):
+            return False
+        self._log("  memory : a ball has been noticed: going to it instead of turning on")
+        return True
 
     def _after_approach(self, now):
         if self.approach.ok:

@@ -154,6 +154,16 @@ class MemoryRunTest(DashboardTest):
         self.assertIn("memory : no ball at the remembered place", result.log)
         self.assertFalse(any(abs(b.x - 100.0) < 20.0 and abs(b.y - 330.0) < 20.0 for b in window.memory.balls))
 
+    def test_it_stops_turning_once_the_memory_holds_a_ball_seen_twice(self):
+        window = self.start(self.GOAL, [(170.0, 150.0)])                       # far to the right: the turns (leftward) reach it last
+        known = Ball(170.0, 150.0, 8.0)
+        known.seen = 2
+        window.memory.balls.append(known)
+        self.assertTrue(self.step_until(lambda: window._to_spot, 60.0, dt=0.05), window.status_var.get())
+        log = (self.folder / "collect_log.txt").read_text(encoding="utf-8")
+        self.assertIn("going to it instead of turning on", log)
+        self.assertLessEqual(log.count(TURN), 2, log[-1500:])
+
     def test_it_ends_when_the_whole_area_is_searched(self):
         window = self.start(self.GOAL, self.BALLS[:1])
         result = self.finish(window)

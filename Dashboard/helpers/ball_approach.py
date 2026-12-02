@@ -199,6 +199,7 @@ class Approach:
         self._verify_since = 0.0
         self.attempts = 0
         self.search_turns = self.SEARCH_TURNS       # a look for a ball turns this many times at most (fewer where a ball is expected)
+        self.leave_search = None                     # callable: True once a ball is known elsewhere, so there is no need to turn on
         self._ready_since = float("-inf")           # when the last motion ended and the car stood still
         self._last_ball_seen = 0.0
         self._decisions = 0
@@ -504,7 +505,7 @@ class Approach:
     def _search(self, now):
         """Turn a step to the left and look again; after once round there is no ball to be had. The car does not drive off to
         look elsewhere."""
-        if self._searched >= self.search_turns:
+        if self._searched >= self.search_turns or (self._searched and self.leave_search is not None and self.leave_search()):
             return self.abort("no more balls")
         self._searched += 1
         self._log_result()
