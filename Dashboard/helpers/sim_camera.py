@@ -11,6 +11,7 @@ import numpy as np
 
 from helpers.ball_detector import Detection, DetectionResult, DetectorWorker
 from helpers.goal_area import forward
+from helpers.sim_world import BOX_MARKER_CM, BOX_SIDE_CM
 
 WIDTH, HEIGHT = 640, 480
 HORIZON_FRAC, BELOW_CM = 0.25, 7.7           # a ball `ahead` cm away stands 7.7 / ahead of the picture below the floor's far edge
@@ -92,6 +93,53 @@ def block_faces(world, width=WIDTH, height=HEIGHT):
     return sorted(faces, key=lambda face: -face[0])
 
 
+def _face_texture(marker_id, side_px=240):
+    """A side of the goal box seen square on: the marker with its white border."""
+    face = np.full((side_px, side_px), 245, np.uint8)
+    inner = int(round(side_px * BOX_MARKER_CM / BOX_SIDE_CM))
+    edge = (side_px - inner) // 2
+    dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+    face[edge:edge + inner, edge:edge + inner] = cv2.aruco.generateImageMarker(dictionary, marker_id, inner)
+    return cv2.cvtColor(face, cv2.COLOR_GRAY2RGB)
+
+
+def box_sides(world, width=WIDTH, height=HEIGHT):
+    """[(how far ahead, corners in picture pixels: top left, top right, bottom right, bottom left; marker id)] of the goal box's
+    sides the camera sees."""
+    if world.box is None:
+        return []
+    focal = 0.5 / math.tan(math.radians(world.dims.fov) / 2.0)
+    fx, fy = forward(world.h)
+    lx, ly = forward(world.h + 90.0)
+    cx, cy = world.ahead(world.dims.camera)
+    bx, by = world.box[:2]
+    out = []
+    for left, right, marker in world.box_faces():
+        mx, my = (left[0] + right[0]) / 2.0, (left[1] + right[1]) / 2.0
+        if (mx - bx) * (cx - mx) + (my - by) * (cy - my) <= 0:
+            continue                                                  # this side faces away from the camera
+        seen = []
+        for x, y in (left, right):
+            ahead, side = (x - cx) * fx + (y - cy) * fy, (x - cx) * lx + (y - cy) * ly
+            if ahead >= NEAREST_CM:
+                floor = (HORIZON_FRAC + BELOW_CM / ahead) * height
+                seen.append(((0.5 - focal * side / ahead) * width, floor - BOX_SIDE_CM * focal * width / ahead, floor, ahead))
+        if len(seen) == 2:
+            (x1, top1, low1, d1), (x2, top2, low2, d2) = seen
+            out.append(((d1 + d2) / 2.0, [(x1, top1), (x2, top2), (x2, low2), (x1, low1)], marker))
+    return out
+
+
+def _paint_side(picture, corners, marker):
+    texture = _face_texture(marker)
+    s = texture.shape[0] - 1
+    matrix = cv2.getPerspectiveTransform(np.float32([(0, 0), (s, 0), (s, s), (0, s)]), np.float32(corners))
+    size = (picture.shape[1], picture.shape[0])
+    warped = cv2.warpPerspective(texture, matrix, size, flags=cv2.INTER_LINEAR)
+    mask = cv2.warpPerspective(np.full(texture.shape[:2], 255, np.uint8), matrix, size) > 127
+    picture[mask] = warped[mask]
+
+
 def detections(world, rng, width=WIDTH, height=HEIGHT):
     """[Detection] for the balls in view, best first, as the model would report them."""
     found = []
@@ -142,7 +190,11 @@ class SimCamera:
             cv2.fillPoly(painted, corners, GOAL_FILL, cv2.LINE_AA)
             picture = cv2.addWeighted(painted, GOAL_STRENGTH, picture, 1.0 - GOAL_STRENGTH, 0)
             cv2.polylines(picture, corners, True, GOAL_EDGE, 2, cv2.LINE_AA)
-        for _ahead, face in block_faces(self.world):
+        standing = [(ahead, face, None) for ahead, face in block_faces(self.world)] + box_sides(self.world)
+        for _ahead, face, marker in sorted(standing, key=lambda thing: -thing[0]):
+            if marker is not None:
+                _paint_side(picture, face, marker)
+                continue
             corners = [np.array(face, np.int32)]
             cv2.fillPoly(picture, corners, BLOCK_SIDE, cv2.LINE_AA)
             cv2.polylines(picture, corners, True, BLOCK_EDGE, 1, cv2.LINE_AA)
