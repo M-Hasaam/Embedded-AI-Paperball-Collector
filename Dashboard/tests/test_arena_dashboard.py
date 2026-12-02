@@ -118,6 +118,22 @@ class SetUpTest(ArenaTest):
         self.map.refresh(force=True)
         self.assertTrue(self.map.canvas.find_withtag("arena_way"))
 
+    def test_the_picture_the_searched_floor_or_both_can_be_shown(self):
+        self.set_up_arena()
+        self.put_balls((60.0, 45.0))
+        window = self.app.collect_window
+        self.assertTrue(window.collect(), window.status_var.get())
+        self.step(4.0)
+        canvas = self.map.canvas
+        for view, green in (("both", True), ("searched", True), ("picture", False)):
+            self.map.arena_view_var.set(view)
+            self.map.refresh(force=True)
+            self.assertEqual(bool(canvas.find_withtag("searched")), green, view)
+            order = list(canvas.find_all())
+            picture = canvas.find_withtag("arena")[0]
+            self.assertEqual(order.index(picture), 0, view)                   # the floor lies under everything
+            self.assertIn("%", canvas.itemcget(canvas.find_withtag("covered")[0], "text"))
+
     def test_without_a_goal_collect_says_so(self):
         self.assertTrue(self.map.load_arena(self.picture, GRAPH))
         self.assertFalse(self.app.collect_window.collect())

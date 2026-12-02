@@ -1291,10 +1291,42 @@ class PathWindow:
                                           state="readonly")
         self.algorithm_box.pack(side="left", padx=3)
         self.algorithm_box.bind("<<ComboboxSelected>>", lambda e: self.apply_search_choice())
+        shows = row()
+        label(shows, "Show:")
+        self.arena_view_var = tk.StringVar(master=win, value="both")
+        for text, value in (("arena picture", "picture"), ("searched floor", "searched"), ("both", "both")):
+            tk.Radiobutton(shows, text=text, value=value, variable=self.arena_view_var, command=lambda: self.refresh(force=True),
+                           bg=BG, fg=TEXT, selectcolor=CARD_HI, activebackground=BG, activeforeground=TEXT, highlightthickness=0,
+                           bd=0, takefocus=0, font=(FONT, 9), cursor="hand2").pack(side="left", padx=(4, 0))
         self.arena_info_var = tk.StringVar(master=win, value="")
         tk.Label(win, textvariable=self.arena_info_var, bg=BG, fg=MUTED, font=(FONT, 8), anchor="w", justify="left").pack(
             fill="x", padx=12)
         self._show_arena_info()
+
+    def _arena_view(self):
+        var = getattr(self, "arena_view_var", None)
+        return "both" if var is None else var.get()
+
+    def _covered(self, memory):
+        """The share of the arena's own floor (not what stands on it) that the camera has looked at, 0 to 1."""
+        site = self.app.arena_site
+        size, arena = memory.cell_cm, site.arena
+        corners = [site.to_map(p) for p in ((0, 0), (arena.width, 0), (arena.width, arena.length), (0, arena.length))]
+        low = memory.cell_of(min(x for x, _ in corners), min(y for _, y in corners))
+        high = memory.cell_of(max(x for x, _ in corners), max(y for _, y in corners))
+        key = (site.start, low, high, size)
+        if getattr(self, "_floor_cells", (None,))[0] != key:
+            floor = []
+            solid = [np.float32(polygon) for polygon in site.obstacles_map()]
+            for i in range(low[0], high[0] + 1):
+                for j in range(low[1], high[1] + 1):
+                    centre = memory.center((i, j))
+                    if site.contains(centre) and not any(cv2.pointPolygonTest(p, (float(centre[0]), float(centre[1])), False) >= 0
+                                                         for p in solid):
+                        floor.append((i, j))
+            self._floor_cells = (key, floor)
+        floor = self._floor_cells[1]
+        return sum(cell in memory.cells for cell in floor) / len(floor) if floor else 0.0
 
     def _fit_controls(self, in_arena):
         """In an arena the goal, the obstacles and the work area come from the arena: their controls are put away."""
@@ -1460,17 +1492,18 @@ class PathWindow:
         """The arena's picture with the fine graph on it, turned and moved into the map's frame; the search graph and order."""
         site = self.app.arena_site
         arena = site.arena
-        key = (self.tf, site.start, str(site.picture))
+        with_picture = self._arena_view() != "searched"
+        key = (self.tf, site.start, str(site.picture), with_picture)
         if self._arena_cache is None or self._arena_cache[0] != key:
             base = None
-            if site.picture is not None:
+            if site.picture is not None and with_picture:
                 try:
                     with Image.open(site.picture) as image:
                         base = np.array(image.convert("RGB").resize((int(arena.width * 3), int(arena.length * 3))))
                 except OSError:
                     base = None
             if base is None:
-                base = np.full((int(arena.length * 3), int(arena.width * 3), 3), 200, np.uint8)
+                base = np.full((int(arena.length * 3), int(arena.width * 3), 3), 200 if with_picture else 40, np.uint8)
             height = base.shape[0]
             for a, b in arena.edges:
                 ends = [(int(x * 3), int(height - y * 3)) for x, y in (arena.nodes[a], arena.nodes[b])]
@@ -1926,7 +1959,7 @@ class PathWindow:
             c.create_line(0, y0, w, y0, fill="#1c2430" if gy else "#2f3b4d")
             c.create_text(3, y0 - 2, text=f"{gy:g} cm", anchor="sw", fill="#4d5b6e", font=(FONT, 7))
             gy += step
-        if memory is not None:                   # the floor that has been looked at: green, a row of cells in one piece
+        if memory is not None and not (in_arena and self._arena_view() == "picture"):    # the floor looked at: green
             size = memory.cell_cm
             rows = {}
             for i, j in memory.cells:
@@ -1998,6 +2031,9 @@ class PathWindow:
             c.create_line(*run, fill=colour, width=3, capstyle="round", joinstyle="round")
         if in_arena:
             self._draw_way(c, px)
+            if memory is not None:
+                c.create_text(w - 8, 48, anchor="ne", fill=GOOD, font=(FONT, 10, "bold"), tags=("covered",),
+                              text=f"searched: {self._covered(memory):.0%} of the arena floor")
         # obstacles that stopped a path: a red wall across the way, its near side where the sensor saw it
         for wx, wy, heading in tr.obstacles:
             h_ = math.radians(heading)
@@ -2032,6 +2068,7 @@ class PathWindow:
                 c.create_oval(bx - 2, by - 2, bx + 2, by + 2, fill=ACCENT, outline="", tags=("remembered",))
             c.tag_lower("remembered&&area")      # under the car, the balls and the path: the colour never hides them
             c.tag_lower("searched")              # and the green under that
+            c.tag_lower("arena")                 # ... with the arena's picture under all of it
         left = list(getattr(getattr(getattr(self.app, "collect_window", None), "world", None), "skipped", ()))
         for place in left:                       # balls Collect gave up on (out of reach, beside the goal): not to be driven to
             bx, by = px(*place)
