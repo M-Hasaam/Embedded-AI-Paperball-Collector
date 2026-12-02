@@ -81,6 +81,11 @@ class ArenaSite:
 
     # -- placing --
     @property
+    def shown(self):
+        """Is there an arena to draw (its goal may still be missing)?"""
+        return self.arena is not None and self.start is not None
+
+    @property
     def ready(self):
         return self.arena is not None and self.start is not None and self.goal is not None
 

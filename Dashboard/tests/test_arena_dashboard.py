@@ -84,6 +84,15 @@ class SetUpTest(ArenaTest):
         self.assertEqual(site.spacing, 30)
         self.assertIn("while Collect", self.app.runner.status)
 
+    def test_a_loaded_arena_is_drawn_at_once_so_that_the_start_and_goal_can_be_clicked_on_it(self):
+        self.assertTrue(self.map.load_arena(self.picture, GRAPH))
+        self.map.refresh(force=True)
+        self.assertTrue(self.map.canvas.find_withtag("arena"))
+        self.assertTrue(self.map.canvas.find_withtag("arena_search"))
+        self.assertIsNone(self.app.goal)
+        self.assertEqual(len(self.app.sim.obstacles), 3)
+        self.assertEqual(self.app.work_area, self.app.arena_site.work_area())
+
     def test_without_a_goal_collect_says_so(self):
         self.assertTrue(self.map.load_arena(self.picture, GRAPH))
         self.assertFalse(self.app.collect_window.collect())

@@ -1178,7 +1178,7 @@ class PathWindow:
         """Take the work area's tick and sizes from the boxes; a size outside 1 to 20 m is put back as it was. Not while Collect runs:
         the places it has searched are cells of the area as it was."""
         _on, length, width = getattr(self.app, "area_settings", (False, LENGTH_CM, WIDTH_CM))
-        if getattr(self.app, "arena_on", False) and self.app.arena_site.ready:
+        if getattr(self.app, "arena_on", False) and self.app.arena_site.shown:
             self.area_var.set(True)
             self.app.runner.status = "In an arena the work area is the arena itself"
             return self.refresh(force=True)
@@ -1311,6 +1311,7 @@ class PathWindow:
         self.app.runner.status = "Arena loaded: set the start and the goal"
         self.app.arena_on = True
         self.arena_mode_var.set("arena")
+        self.app.apply_arena()
         self.fit()
         self._show_arena_info()
         return True
@@ -1506,7 +1507,7 @@ class PathWindow:
     def _clear_balls(self):
         """Take the balls and the obstacles off the pretend floor (an arena's own obstacles stay)."""
         self.sim.balls.clear()
-        if not (getattr(self.app, "arena_on", False) and self.app.arena_site.ready):
+        if not (getattr(self.app, "arena_on", False) and self.app.arena_site.shown):
             self.sim.obstacles.clear()
         self.sim.touched = False
         self.refresh(force=True)
@@ -1856,7 +1857,7 @@ class PathWindow:
 
         c.delete("all")
         in_arena = getattr(self.app, "arena_on", False) and getattr(self.app, "arena_site", None) is not None \
-            and self.app.arena_site.ready
+            and self.app.arena_site.shown
         if in_arena:
             self._draw_arena(c, px, w, h)
         # grid with cm labels
@@ -4547,7 +4548,7 @@ class Dashboard:
         self.goal = None if place is None else Goal(*place)      # goal_area.Goal: the circle to release balls into, placed on the path map
         self.arena_site = ArenaSite(data_file("arena"))          # a measured arena: its picture, graph, start and goal
         self.arena_site.use_dims(self.dims)
-        self.arena_on = self.arena_site.ready                    # the arena is the way of working once one is set up
+        self.arena_on = self.arena_site.shown                    # the arena is the way of working once one is loaded
         if self.sim is not None:
             self.sim.goal = self.goal
         # work_area.WorkArea: the rectangle the car never leaves, placed from where the car starts; None = no limit
@@ -4840,8 +4841,8 @@ class Dashboard:
 
     def apply_arena(self):
         """The car stands at the arena's start: put the arena round it (work area, goal, and on the pretend floor the obstacles and
-        the goal box)."""
-        if not self.arena_active():
+        the goal box). Also while the goal is still to be set, so that it can be clicked on the arena."""
+        if not (self.arena_on and self.arena_site.shown):
             return
         site = self.arena_site
         site.use_dims(self.dims)
@@ -4854,10 +4855,12 @@ class Dashboard:
         self.work_area = site.work_area()
         if self.sim is not None:
             self.sim.area = self.work_area
-        self.set_goal(Goal(*site.goal_map(), ARENA_GOAL_RADIUS))
+        self.set_goal(None if site.goal is None else Goal(*site.goal_map(), ARENA_GOAL_RADIUS))
         if self.sim is not None:
             self.sim.obstacles = [list(polygon) for polygon in site.obstacles_map()]
-            self.sim.stand_box(*site.goal_map(), site.box_heading())
+            self.sim.box = None
+            if site.goal is not None:
+                self.sim.stand_box(*site.goal_map(), site.box_heading())
         if self.path_window is not None:
             self.path_window.refresh(force=True)
 
@@ -4866,8 +4869,8 @@ class Dashboard:
         if self.collect_window is not None and self.collect_window.active:
             self.runner.status = "The map cannot be changed while Collect is running"
             return False
-        was, self.arena_on = self.arena_active(), bool(on)
-        if self.arena_active():
+        was, self.arena_on = self.arena_on and self.arena_site.shown, bool(on)
+        if self.arena_on and self.arena_site.shown:
             self.apply_arena()
         elif was:
             if self.sim is not None:
@@ -6391,7 +6394,7 @@ class Dashboard:
             self.set_work_area(*self.area_settings)
         if goal is not None:                            # a place on the floor: it stays where it is
             self.set_goal(Goal(*in_frame((goal.x, goal.y), here), goal.radius))
-        if getattr(self, "arena_on", False) and self.arena_active():       # in an arena: the car stands at its start again
+        if getattr(self, "arena_on", False):                    # in an arena: the car stands at its start again
             self.apply_arena()
         if self.path_window is not None:
             self.path_window.refresh(force=True)
