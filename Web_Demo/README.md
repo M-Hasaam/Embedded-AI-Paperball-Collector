@@ -19,5 +19,5 @@ modules to `py/`. To try it from a checkout, serve the repository root (`python 
 `/Web_Demo/arena.html`.
 
 The photos come from the page's own camera or from files. **Try with demo photos** uses `assets/arena-empty.jpg` and
-`assets/arena-obstacles.jpg` (180 x 300 cm; everything outside the taped area is blurred, so no one in the room can be made out).
+`assets/arena-obstacles.jpg` (180 x 300 cm; photos of the lab with the people edited out using Gemini).
 A tab bar at the bottom of both pages switches between them.

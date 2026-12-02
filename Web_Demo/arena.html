@@ -178,6 +178,14 @@
   .tabs a[aria-current] { background:var(--logo-bg); color:var(--logo-fg); }
   .tabs svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
   body main { padding-bottom:calc(112px + env(safe-area-inset-bottom)); }          /* nothing ends up under the tabs */
+  #status { white-space:normal; overflow:visible; }                 /* these messages must be readable in full on a phone */
+  button.busy::before { content:""; width:16px; height:16px; border-radius:50%; border:2px solid currentColor; border-right-color:transparent;
+                        animation:spin .8s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  /* start-up reports no progress: a stripe keeps moving so it does not look frozen (transform runs on while the page is busy) */
+  .bar.starting { position:relative; }
+  .bar.starting::after { content:""; position:absolute; top:0; bottom:0; left:0; width:30%; background:var(--detect); animation:slide 1.2s linear infinite; }
+  @keyframes slide { from { transform:translateX(-100%); } to { transform:translateX(340%); } }
 </style>
 </head>
 <body>
@@ -230,7 +238,8 @@
     <div class="slider"><span>Length cm</span><input type="number" id="length" value="300" min="10" max="1000"></div>
     <p class="note">Width is the near and far edges; length is the left and right edges.</p>
   </div>
-  <div class="row"><button class="primary" id="go" disabled>Find obstacles</button></div>
+  <div class="row"><button class="primary busy" id="go" disabled aria-busy="true">Loading detector…</button></div>
+  <div class="bar" id="bar" role="progressbar" aria-label="Detector download" aria-valuemin="0" aria-valuemax="100"><i id="barFill"></i></div>
   <p id="status" role="status">Loading the detector (a large download the first time)...</p>
 
   <div id="results" hidden>
@@ -263,9 +272,22 @@
 
   function say(text, bad) { $('status').textContent = text; $('status').className = bad ? 'err' : ''; }
   var shots = { empty: null, full: null };                             // the two photos' bytes
+  var queued = false, stage = '';                                      // demo waiting for the detector; what it is doing now
+  function loading(text) {
+    stage = text;
+    say(text + (queued ? ' The demo will run when it is ready.' : ''));
+  }
+  function paint() { return new Promise(function (r) { setTimeout(r, 50); }); }   // let a message show before heavy work
+  async function starting(text, percent) { loading(text); progress(percent); await paint(); }
   var TITLE = { empty: 'Empty floor', full: 'With obstacles' };
   function ready() { $('go').disabled = !(analyse && shots.empty && shots.full); }
+  function busy(text) {                                                  // a spinner in the button; null: back to normal
+    $('go').classList.toggle('busy', !!text);
+    $('go').setAttribute('aria-busy', !!text);
+    $('go').textContent = text || 'Find obstacles';
+  }
   async function keep(slot, blob, how) {
+    queued = false;                                                      // another photo: the demo is no longer wanted
     shots[slot] = new Uint8Array(await blob.arrayBuffer());
     var img = $('thumb-' + slot);
     if (img.src) URL.revokeObjectURL(img.src);
@@ -346,9 +368,44 @@
     throw new Error('missing ' + places[0]);
   }
 
+  // Pyodide reports no download progress, so its big files are fetched here first (counted for the bar); it then finds them
+  // in the browser's cache and still checks them itself. Sizes are the unpacked ones of this version: change them with it.
+  var CDN = 'https://cdn.jsdelivr.net/pyodide/v0.28.3/full/';
+  var FILES = [['pyodide.asm.wasm', 8645967], ['python_stdlib.zip', 2416866],
+               ['numpy-2.2.5-cp313-cp313-pyodide_2025_0_wasm32.whl', 3109648],
+               ['opencv_python-4.11.0.86-cp313-cp313-pyodide_2025_0_wasm32.whl', 11700243]];
+  function progress(percent) {
+    $('barFill').style.width = percent + '%';
+    $('bar').setAttribute('aria-valuenow', percent);
+  }
+  async function download() {
+    var total = FILES.reduce(function (sum, f) { return sum + f[1]; }, 0), got = 0;
+    await Promise.all(FILES.map(async function (f) {
+      try {
+        var res = await fetch(CDN + f[0]);
+        if (!res.ok) return;
+        var reader = res.body.getReader();
+        for (;;) {
+          var r = await reader.read(); if (r.done) break;
+          got += r.value.length;
+          var percent = Math.min(90, Math.round(90 * got / total));     // the last tenth is starting up
+          progress(percent);
+          loading('Downloading the detector... ' + Math.round(percent / 0.9) + '% (about 20 MB the first time)');
+        }
+      } catch (e) { /* Pyodide fetches it again and reports what is wrong */ }
+    }));
+  }
+
   async function load() {
+    await download();
+    $('bar').classList.add('starting');
+    await starting('Starting Python (step 1 of 4)...', 91);
     py = await loadPyodide();
-    await py.loadPackage(['numpy', 'opencv-python']);
+    await starting('Loading NumPy (step 2 of 4)...', 93);
+    await py.loadPackage('numpy');
+    await starting('Loading OpenCV (step 3 of 4)...', 96);
+    await py.loadPackage('opencv-python');
+    await starting('Preparing the detector (step 4 of 4)...', 99);
     py.FS.mkdirTree('/app/helpers');
     for (var name of ['arena.py', 'arena_obstacles.py'])
       py.FS.writeFile('/app/helpers/' + name, await source(['py/' + name, '../Dashboard/helpers/' + name]));
@@ -363,7 +420,7 @@
   }
 
   async function run(empty, full) {
-    $('go').disabled = true; $('results').hidden = true; say('Looking...');
+    $('go').disabled = true; $('results').hidden = true; busy('Finding…'); say('Looking...');
     await new Promise(function (r) { setTimeout(r, 50); });             // let the message show before the work starts
     var proxy = null;
     try {
@@ -385,6 +442,7 @@
       say(found ? found[1] : 'Something went wrong: ' + e.message.trim().split('\n').pop(), true);
     } finally {
       if (proxy) proxy.destroy();
+      busy(null);
       ready();
     }
   }
@@ -399,19 +457,26 @@
       }
     } catch (e) { say('The demo photos could not be loaded: ' + e.message, true); return; }
     $('width').value = 180; $('length').value = 300;                     // the demo area's size
-    if (analyse) { await run(shots.empty, shots.full); $('results').scrollIntoView({ behavior: 'smooth' }); }
-    else say('Demo photos loaded. The detector is still loading.');
+    if (analyse) await runDemo();
+    else { queued = true; loading(stage || 'Loading the detector...'); }
   };
+  async function runDemo() {
+    queued = false;
+    await run(shots.empty, shots.full);
+    $('results').scrollIntoView({ behavior: 'smooth' });
+  }
 
   load().then(async function () {
+    busy(null); $('bar').hidden = true;
     say(next());
     ready();
+    if (queued) return runDemo();
     var q = new URLSearchParams(location.search);                      // ?empty=<url>&image=<url> runs at once
     if (q.get('empty') && q.get('image')) {
       var get = async function (u) { return new Uint8Array(await (await fetch(u)).arrayBuffer()); };
       run(await get(q.get('empty')), await get(q.get('image')));
     }
-  }).catch(function (e) { say('The detector could not be loaded: ' + e.message, true); });
+  }).catch(function (e) { busy(null); $('bar').hidden = true; say('The detector could not be loaded: ' + e.message, true); });
 })();
 </script>
 </body>

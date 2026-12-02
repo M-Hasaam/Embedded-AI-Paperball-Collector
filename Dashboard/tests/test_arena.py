@@ -48,6 +48,12 @@ class TapeCorners(unittest.TestCase):
         cv2.line(image, (500, 800), (460, 755), (20, 20, 20), 10)
         self.check(image)
 
+    def test_far_tape_that_looks_grey_not_black(self):
+        image = tape_picture()
+        far = image[:640]
+        far[far[:, :, 0] < 100] = 95
+        self.check(image)
+
     def test_a_missing_corner_is_an_error(self):
         with self.assertRaises(arena.ArenaNotFound):
             arena.find_tape_corners(tape_picture(skip=(2,)))
