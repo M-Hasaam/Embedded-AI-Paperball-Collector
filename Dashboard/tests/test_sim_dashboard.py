@@ -378,7 +378,8 @@ class OneWindowTest(DashboardTest):
                 "come back": self.collect.home_box, "collect": self.collect.collect_button,
                 "stop": self.collect.stop_button, "log": self.collect.log_box, "settings": self.map.settings_button,
                 "plan": self.map.plan_button, "run": self.map.run_button, "clear path": self.map.clear_path_button,
-                **{f"{name} reading": self.app.sensor_panel.value_labels[name] for name in ("distance", "gripper", "gyro", "encoders", "speed")}}
+                **{f"{name} reading": self.app.sensor_panel.value_labels[name]
+                   for name in ("distance", "gripper", "gyro", "encoders", "moved", "speed")}}
 
     def assert_on_screen(self, widgets, width, height):
         self.win.geometry(f"{width}x{height}+3000+3000")

@@ -2023,8 +2023,10 @@ class PathWindow:
             run += list(px(x, y))
         if len(run) >= 4:
             c.create_line(*run, fill=colour, width=3, capstyle="round", joinstyle="round")
+        collect = getattr(self.app, "collect_window", None)
+        run_cm = None if collect is None or not hasattr(collect, "moved_cm") else collect.moved_cm()
         if in_arena:
-            for hit in getattr(getattr(self.app, "collect_window", None), "temporary", ()):     # not listed: may go again
+            for hit in getattr(collect, "temporary", ()):     # not listed: may go again
                 x, y = px(*hit)
                 c.create_oval(x - 11, y - 11, x + 11, y + 11, outline=WARN, width=3, dash=(4, 3), tags=("temporary",))
                 c.create_text(x, y - 18, text="temporary", fill=WARN, font=(FONT, 8, "bold"), tags=("temporary",))
@@ -2032,6 +2034,12 @@ class PathWindow:
             if memory is not None:
                 c.create_text(w - 8, 48, anchor="ne", fill=GOOD, font=(FONT, 10, "bold"), tags=("covered",),
                               text=f"searched: {self._covered(memory):.0%} of the arena floor")
+        moved = tr.total_cm if run_cm is None else run_cm
+        moved_text = f"moved: {moved / 100:.2f} m ({moved:.0f} cm)"
+        if run_cm is not None and abs(tr.total_cm - run_cm) >= 1.0:
+            moved_text += f"  ·  total: {tr.total_cm / 100:.2f} m"
+        c.create_text(w - 8, 68 if (in_arena and memory is not None) else 48, anchor="ne", fill=ACCENT,
+                      font=(FONT, 10, "bold"), tags=("distance_moved",), text=moved_text)
         # obstacles that stopped a path: a red wall across the way, its near side where the sensor saw it
         for wx, wy, heading in tr.obstacles:
             h_ = math.radians(heading)
@@ -2104,8 +2112,10 @@ class PathWindow:
         X, Y = px(tr.x, tr.y)
         c.create_oval(X - 3, Y - 3, X + 3, Y + 3, fill=colour, outline="")               # the point the map follows
 
+        run_note = f"      Run: {run_cm:.0f} cm ({run_cm / 100:.2f} m)" if run_cm is not None else ""
         self.pos_var.set(f"Position  x {tr.x:+.0f} cm   y {tr.y:+.0f} cm      Heading {wrap180(tr.heading):+.0f}°\n"
-                         f"Driven {tr.total_cm:.0f} cm in total      Corners recorded: {len(straighten(tr.corners)) - 1}"
+                         f"Driven {tr.total_cm:.0f} cm ({tr.total_cm / 100:.2f} m) in total{run_note}      "
+                         f"Corners recorded: {len(straighten(tr.corners)) - 1}"
                          + (f"      Obstacles seen: {len(tr.obstacles)}" if tr.obstacles else ""))
         warnings = [] if sim is None else [text for text, on in (("TOUCHED an obstacle", sim.touched),
                                                                  ("LEFT the work area", sim.left_area)) if on]
@@ -2426,7 +2436,7 @@ class SensorPanel(tk.Frame):
     """The simulation window's narrow column of live readings: distance, gripper, gyro and wheel encoders, as the dashboard has
     them from the car."""
     CARDS = (("distance", "DISTANCE (ULTRASONIC)"), ("gripper", "GRIPPER SENSOR"), ("gyro", "GYRO HEADING"),
-             ("encoders", "WHEEL ENCODERS"), ("speed", "CAR SPEED"))
+             ("encoders", "WHEEL ENCODERS"), ("moved", "DISTANCE MOVED"), ("speed", "CAR SPEED"))
 
     def __init__(self, parent, width):
         super().__init__(parent, bg=BG, width=width)
@@ -2476,6 +2486,12 @@ class SensorPanel(tk.Frame):
         turning = app.gz
         self._put("gyro", f"{app.heading_deg if abs(app.heading_deg) >= 0.05 else 0.0:+.1f}\u00b0",
                   "not turning" if abs(turning) < 2 else f"turning {abs(turning):.0f}\u00b0/s {'left' if turning > 0 else 'right'}")
+        total_cm = getattr(app.tracker, "total_cm", 0.0)
+        collect = getattr(app, "collect_window", None)
+        run_cm = None if collect is None or not hasattr(collect, "moved_cm") else collect.moved_cm()
+        moved_detail = (f"{total_cm / 100:.2f} m total" if run_cm is None
+                        else f"{total_cm / 100:.2f} m total\nrun {run_cm:.0f} cm ({run_cm / 100:.2f} m)")
+        self._put("moved", f"{total_cm:.0f} cm", moved_detail)
         if app.wheel_cm is None:
             self._put("speed", "--", "no readings")
             return self._put("encoders", "--", "no readings")
@@ -3383,6 +3399,7 @@ class CollectWindow:
         self.memory = None            # what a run has searched and seen, from Collect being pressed (see helpers/search_memory.py)
         self._target = None           # the remembered ball it is on its way to, or looking for
         self._still_since, self._still_pose, self._remembered_frame = 0.0, None, None
+        self._start_total_cm, self._run_cm, self._distance_logged = 0.0, None, True
         self.move = None              # the selected pick-up move, validated
         if embedded:
             win = self.win = tk.Frame(host, bg=BG)
@@ -3795,6 +3812,9 @@ class CollectWindow:
         self._probe, self._probe_looking = None, False       # something near being checked: a ball, or an obstacle
         self._probes = 0
         self.temporary, self._arena_later, self._came_back = [], [], False    # things not listed: where; places to try again
+        self._start_total_cm = getattr(self.app.tracker, "total_cm", 0.0)
+        self._run_cm = 0.0
+        self._distance_logged = False
         arena = self._arena()
         if arena is not None:
             arena.struck.clear()
@@ -3851,11 +3871,25 @@ class CollectWindow:
                 return part.status
         return None
 
+    def moved_cm(self):
+        """How far the car has moved (cm) in the current or most recent Collect run, or None before any run."""
+        if self.active and self._run_cm is not None:
+            self._run_cm = max(0.0, getattr(self.app.tracker, "total_cm", 0.0) - self._start_total_cm)
+        return self._run_cm
+
+    def _log_distance(self):
+        if not self._distance_logged and self._run_cm is not None:
+            self._distance_logged = True
+            moved = max(0.0, getattr(self.app.tracker, "total_cm", 0.0) - self._start_total_cm)
+            self._run_cm = moved
+            self._log(f"  distance: moved {moved:.0f} cm ({moved / 100:.2f} m)")
+
     def stop(self):
         status = self._abort("stopped by you")
         if status is not None:
             self._status(status)
             self._log_progress()
+            self._log_distance()
         else:
             self.travel.stop()
             self._status("Stopped")
@@ -4629,6 +4663,8 @@ class CollectWindow:
                 self._after_delivery(now)
         if was_active or self.active:
             self._status(self._current_status())
+        if was_active and not self.active:
+            self._log_distance()
         self._log_progress()
         if show:
             self.show_log()
@@ -5065,6 +5101,10 @@ class Dashboard:
         site.use_dims(self.dims)
         self.tracker.recording = True
         self.tracker.reset()
+        if self.collect_window is not None and not self.collect_window.active:
+            self.collect_window._run_cm = None
+            self.collect_window._start_total_cm = 0.0
+            self.collect_window.temporary = []
         if self.sim is not None:
             self.sim.x = self.sim.y = self.sim.h = self.sim._yaw_zero = 0.0
             self.sim.touched = self.sim.left_area = False
@@ -6606,6 +6646,10 @@ class Dashboard:
             here = (self.tracker.x, self.tracker.y, self.tracker.heading)
         self.tracker.recording = True
         self.tracker.reset()
+        if self.collect_window is not None:
+            self.collect_window._run_cm = None
+            self.collect_window._start_total_cm = 0.0
+            self.collect_window.temporary = []
         if getattr(self, "work_area", None) is not None:          # the car stands at the start of the area again
             self.work_area = None
             self.set_work_area(*self.area_settings)

@@ -146,6 +146,27 @@ class SetUpTest(ArenaTest):
             self.assertTrue(site.contains(ball), ball)
             self.assertIsNone(self.app.sim.obstacle_at(ball))
 
+    def test_distance_counter_tracks_how_much_the_car_moved(self):
+        site = self.set_up_arena()
+        self.map.refresh(force=True)
+        canvas = self.map.canvas
+        self.assertIn("0.00 m (0 cm)", canvas.itemcget(canvas.find_withtag("distance_moved")[0], "text"))
+        self.assertEqual(self.app.sensor_panel.values["moved"].get(), "0 cm")
+        self.app.path_run_plan([site.to_map((15.0, 75.0))])
+        self.assertTrue(self.step_until(lambda: not self.app.runner.active, 20.0))
+        self.map.refresh(force=True)
+        moved = self.app.tracker.total_cm
+        self.assertGreater(moved, 50.0)
+        self.assertIn(f"{moved:.0f} cm", self.map.pos_var.get())
+        self.assertIn(f"{moved / 100:.2f} m", self.map.pos_var.get())
+        self.assertIn(f"{moved:.0f} cm", canvas.itemcget(canvas.find_withtag("distance_moved")[0], "text"))
+        self.assertEqual(self.app.sensor_panel.values["moved"].get(), f"{moved:.0f} cm")
+        self.app.path_clear()
+        self.step(0.3)
+        self.map.refresh(force=True)
+        self.assertAlmostEqual(self.app.tracker.total_cm, 0.0, delta=0.5)
+        self.assertIn("0.00 m (0 cm)", canvas.itemcget(canvas.find_withtag("distance_moved")[0], "text"))
+
 
 class CloseBallTest(ArenaTest):
     def test_a_ball_too_close_to_be_seen_is_found_by_backing_off_not_called_an_obstacle(self):
