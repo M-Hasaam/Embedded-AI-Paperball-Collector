@@ -1,3 +1,4 @@
+import json
 import math
 import subprocess
 import sys
@@ -545,6 +546,43 @@ class SensorColumnTest(DashboardTest):
         self.assertEqual(dashboard.Dashboard.sim_window(1536, 960), "1510x875+13+10")
         self.assertEqual(dashboard.Dashboard.sim_window(1920, 1080), "1510x900+20+10")
         self.assertEqual(dashboard.Dashboard.sim_window(1366, 768), "1350x683+8+10")
+
+
+class DefaultGoalTest(DashboardTest):
+    def test_without_a_file_there_is_no_goal(self):
+        self.build("--sim")
+        self.assertIsNone(self.app.goal)
+
+    def test_the_shipped_goal_is_there_from_the_start_in_the_app_and_the_simulation(self):
+        self.build("--sim", prepare=lambda files: (self.folder / "shipped_goal_area.json").write_text(
+            '{"on": true, "x": 0, "y": 500, "radius": 10}', encoding="utf-8"))
+        self.assertEqual(self.app.goal, Goal(0.0, 500.0, 10.0))
+        self.assertEqual(self.app.sim.goal, Goal(0.0, 500.0, 10.0))
+
+    def test_the_saved_default_wins_over_the_shipped_one(self):
+        self.build("--sim", prepare=lambda files: ((self.folder / "shipped_goal_area.json").write_text(
+            '{"on": true, "x": 0, "y": 500, "radius": 10}', encoding="utf-8"),
+            (self.folder / "goal_area.json").write_text('{"on": true, "x": -50, "y": 300, "radius": 15}', encoding="utf-8")))
+        self.assertEqual(self.app.goal, Goal(-50.0, 300.0, 15.0))
+
+    def test_save_as_default_keeps_the_goal_it_is_now_for_the_next_start(self):
+        self.build("--sim")
+        self.app.set_goal(Goal(80.0, 420.0, 12.0))
+        self.app.path_window.default_goal_button.invoke()
+        self.assertEqual(json.loads((self.folder / "goal_area.json").read_text(encoding="utf-8")),
+                         {"on": True, "x": 80.0, "y": 420.0, "radius": 12.0})
+        self.assertIn("Saved", self.app.runner.status)
+
+    def test_saving_with_no_goal_makes_the_next_start_have_none(self):
+        self.build("--sim", prepare=lambda files: (self.folder / "goal_area.json").write_text(
+            '{"on": true, "x": 0, "y": 500, "radius": 10}', encoding="utf-8"))
+        self.app.set_goal(None)
+        self.app.path_window.default_goal_button.invoke()
+        self.assertEqual(json.loads((self.folder / "goal_area.json").read_text(encoding="utf-8")), {"on": False})
+
+    def test_a_file_that_makes_no_sense_gives_no_goal(self):
+        self.build("--sim", prepare=lambda files: (self.folder / "goal_area.json").write_text('{"x": "far"}', encoding="utf-8"))
+        self.assertIsNone(self.app.goal)
 
 
 class WorkAreaOnTheMapTest(DashboardTest):

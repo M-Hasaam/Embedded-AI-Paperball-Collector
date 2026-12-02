@@ -14,6 +14,7 @@ The simulation (`dashboard.py --sim`) never writes here: the files below that th
 | `car_dims.json` | the car's length and width, where the sensors, the camera and the claw are (cm from the point it turns about), the camera's view angle (default 55 degrees) | the simulation's path map; edit by hand for the real car | the hardware changes |
 | `car_speed.json` | the car's speed at 100%, in cm/s (default 30) | the path map's **Test drive (calibrate)** | the wheels, the battery or the floor change |
 | `servo_rails.json` | the scale of the servo supply voltages the dashboard shows (meter voltage / voltage shown; defaults 1.0 and 0.951) | by hand, from a multimeter | the board changes |
+| `goal_area.json` | the goal area the dashboard starts with: its middle on the path map (`x`, `y` cm from where the car starts, + y ahead) and `radius` (cm); `{"on": false}` = none. Default: 0, 500, radius 10 | the path map's **Save as default goal** (the simulation keeps its own copy in `data/sim/`) | the goal moves |
 | `approach.json` | numbers of Collect's approach that were measured: `size_cm_px` (a ball's box this many pixels wide would be 1 cm away: used when only its size says how far it is; default 3000), `turn_short_deg` (the car stops this much short of a turn; default 1), `camera_margin_cm` (kept from the camera's estimate; default 5) | by hand, from the Collect log | a different ball, camera or floor |
 
 ## In the firmware, not here

@@ -48,6 +48,18 @@ class LoadersTest(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         return path
 
+    def test_the_goal_area_comes_from_the_first_file_that_holds_one(self):
+        mine, shipped = self.dir / "mine.json", self.write("shipped.json", '{"on": true, "x": 0, "y": 500, "radius": 10}')
+        self.assertEqual(calibration.load_goal(mine, shipped), (0.0, 500.0, 10.0))        # only the shipped file is there
+        calibration.save_goal(mine, (-40.04, 310.0, 12.0))
+        self.assertEqual(calibration.load_goal(mine, shipped), (-40.0, 310.0, 12.0))
+        calibration.save_goal(mine, None)
+        self.assertIsNone(calibration.load_goal(mine, shipped))                           # "no goal" is an answer too
+        for bad in ("", "[1]", "nope", '{"x": 1}', '{"on": true, "x": 1, "y": 2, "radius": 0}', '{"on": true, "x": "a", "y": 2, "radius": 5}'):
+            mine.write_text(bad, encoding="utf-8")
+            self.assertEqual(calibration.load_goal(mine, shipped), (0.0, 500.0, 10.0), bad)       # unreadable: the next file
+        self.assertIsNone(calibration.load_goal(self.dir / "none.json"))
+
     def test_the_speed_at_100_percent(self):
         path = self.dir / "car_speed.json"
         self.assertEqual(calibration.load_speed(path), 30.0)                             # no file

@@ -57,8 +57,8 @@ from helpers.grab_spot import SPOT_FILE, GrabSpot, GrabSpotError, load_spot, sav
 from helpers.mpu_log import MpuLog
 from helpers.path_settings import (ASSISTS, BRAKE_CM, ROLL_AHEAD_CM, ROLL_LAG_CM, ROLL_MIN_CM, SPEEDS, SWITCH, TRUSTS,
                                    Odometer, PathSettings, load_settings, save_settings, wheels_disagree)
-from helpers.calibration import load_rails, load_speed, save_speed
-from helpers.paths import DATA_DIR, calibration_file, data_file
+from helpers.calibration import load_goal, load_rails, load_speed, save_goal, save_speed
+from helpers.paths import DATA_DIR, calibration_file, constants_file, data_file
 from helpers.search_memory import SearchMemory
 from helpers.recorder import DEFAULT_RATE, RATES, FrameRecorder
 from helpers.sensor_watch import SensorWatch
@@ -1104,6 +1104,8 @@ class PathWindow:
         label(first, "cm")
         self.remove_goal_button = app._button(first, "Remove goal", lambda: app.set_goal(None))
         self.remove_goal_button.pack(side="left", padx=(8, 0))
+        self.default_goal_button = app._button(first, "Save as default goal", self._save_default_goal)
+        self.default_goal_button.pack(side="left", padx=(8, 0))
 
         def area_row():
             frame = row()
@@ -1226,6 +1228,18 @@ class PathWindow:
         except ValueError:
             return self.GOAL_RADIUS_CM
         return min(max(cm, self.GOAL_LEAST_CM), self.GOAL_MOST_CM) if math.isfinite(cm) else self.GOAL_RADIUS_CM
+
+    def _save_default_goal(self):
+        """The goal as it is now (or none) is the one every new start begins with."""
+        goal = getattr(self.app, "goal", None)
+        try:
+            save_goal(self.app.goal_file, None if goal is None else (goal.x, goal.y, goal.radius))
+        except OSError as error:
+            self.app.runner.status = f"Could not save the default goal: {error}"
+        else:
+            self.app.runner.status = ("Saved: the goal area now starts at x %.0f, y %.0f cm, radius %.0f cm" % (goal.x, goal.y, goal.radius)
+                                      if goal is not None else "Saved: the program now starts without a goal area")
+        self.refresh(force=True)
 
     def apply_radius(self):
         cm, goal = self.radius(), getattr(self.app, "goal", None)
@@ -4043,7 +4057,11 @@ class Dashboard:
         self.dims = load_dims(DIMS_FILE)
         self.sim = SimWorld(self.dims) if "--sim" in sys.argv else None
         self.sim_process = None        # the simulation started with "Run simulation", while it runs
-        self.goal = None               # goal_area.Goal: the circle to release balls into, placed on the path map
+        self.goal_file = calibration_file("goal_area.json")      # "Save as default" keeps the goal here; calibration/goal_area.json is the shipped one
+        place = load_goal(self.goal_file, constants_file("goal_area.json"))
+        self.goal = None if place is None else Goal(*place)      # goal_area.Goal: the circle to release balls into, placed on the path map
+        if self.sim is not None:
+            self.sim.goal = self.goal
         # work_area.WorkArea: the rectangle the car never leaves, placed from where the car starts; None = no limit
         self.work_area_file = data_file("work_area.json")
         self.area_settings = (load_area_settings(self.work_area_file)                  # (on, length, width)
