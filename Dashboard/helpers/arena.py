@@ -10,12 +10,14 @@ import cv2
 import numpy as np
 
 DARK = 80                       # grey below this is tape
+FAINT = 105                     # far-off thin tape can look this light
 SIZE_PART = (1.5e-5, 4e-3)      # a tape corner covers between these parts of the picture
 MOST_FILL = 0.62                # an L leaves much of its outline empty
 RING_BRIGHT = 120               # the floor round a tape corner is lighter than this (median grey)
 ARM_COVER = 0.8                 # this much of each arm's side is tape
 ARM_OFF_DEG = 15.0              # an arm may point this far off the edge to the next corner
 MOST_CANDIDATES = 30
+SAME_PX = 8.0                   # two L shapes with corners this close are the same piece of tape
 MARKER_IDS = (0, 1, 2, 3)       # far left, far right, near right, near left
 MARKER_DICT = cv2.aruco.DICT_4X4_50
 
@@ -76,19 +78,22 @@ def _tape_corner(points, dark, gray):
 
 
 def _tape_candidates(gray):
+    """The L shapes of tape seen, biggest first. Looked for twice: black tape, and up to grey for faint far-off tape."""
     dark = (gray < DARK).astype(np.uint8) * 255
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(dark, 8)
     least, most = (part * gray.size for part in SIZE_PART)
     found = []
-    for i in range(1, count):
-        x, y, w, h, area = stats[i]
-        if not least <= area <= most:
-            continue
-        rows, cols = np.nonzero(labels[y:y + h, x:x + w] == i)
-        points = np.column_stack((cols + x, rows + y)).astype(np.int32)
-        candidate = _tape_corner(points, dark, gray)
-        if candidate is not None:
-            found.append((area, candidate))
+    faint = (gray < FAINT).astype(np.uint8) * 255
+    for mask in (dark, faint):
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+        for i in range(1, count):
+            x, y, w, h, area = stats[i]
+            if not least <= area <= most:
+                continue
+            rows, cols = np.nonzero(labels[y:y + h, x:x + w] == i)
+            points = np.column_stack((cols + x, rows + y)).astype(np.int32)
+            candidate = _tape_corner(points, mask, gray)
+            if candidate is not None and all(np.linalg.norm(candidate[0] - seen[0]) > SAME_PX for _, seen in found):
+                found.append((area, candidate))
     found.sort(key=lambda item: -item[0])
     return [candidate for _, candidate in found[:MOST_CANDIDATES]]
 

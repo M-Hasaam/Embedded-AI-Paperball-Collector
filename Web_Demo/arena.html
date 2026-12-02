@@ -143,15 +143,26 @@
   .slider > span { min-width:8em; }
   input[type=number] { flex:1; min-width:0; min-height:44px; margin:4px 0; font:700 13px 'Geist Mono',monospace; color:var(--fg); background:var(--chip);
                        border:1px solid var(--line2); border-radius:12px; padding:0 12px; }
-  .camera video { display:block; width:100%; max-height:68vh; object-fit:contain; background:#000; }   /* the whole frame: all 4 corners must show */
-  .camera[hidden] { display:none; }
-  .shots { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
-  .shots figure { margin:0; display:flex; flex-direction:column; justify-content:flex-end; gap:8px; min-width:0; }
-  .shots img { margin:0; width:100%; height:160px; object-fit:contain; background:#000; }
-  .shots img[hidden] { display:none; }
-  .shots figcaption { color:var(--muted); font-size:.8rem; text-align:center; }
-  .shots .btn { padding:0 8px; }
-  #flipBtn[hidden] { display:none !important; }
+  .step h2 { display:flex; align-items:center; gap:10px; margin:0; font-size:1.05rem; }
+  .step h2 i { display:flex; align-items:center; justify-content:center; width:28px; height:28px; border-radius:50%; background:var(--logo-bg); color:var(--logo-fg);
+               font:700 13px 'Geist Mono',monospace; }
+  .step.done h2 i { background:var(--detect); color:#000; }
+  .step img { height:220px; width:100%; object-fit:contain; background:#000; }
+  .step img[hidden] { display:none; }
+  .step .state { margin:10px 0 0; color:var(--muted); font:12px 'Geist Mono',monospace; }
+  .step.done .state { color:var(--detect); }
+  .step .row { flex-wrap:nowrap; margin:10px 0 0; }
+  .step .row > * { flex:1 1 0; }
+  /* the camera takes the whole screen, above the tabs */
+  .shutter { position:fixed; inset:0; z-index:100; display:flex; flex-direction:column; background:#000; color:#fff;
+             padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  .shutter[hidden] { display:none; }
+  .shutter p { margin:0; padding:16px 20px; text-align:center; font-weight:600; }
+  .shutter video { flex:1; min-height:0; width:100%; object-fit:contain; }      /* the whole frame: all 4 corners must show */
+  .bar3 { display:grid; grid-template-columns:1fr auto 1fr; align-items:center; justify-items:center; padding:16px 12px 22px; }
+  .bar3 button { color:#fff; border-color:rgba(255,255,255,.4); }
+  .bar3 button:hover:not(:disabled) { background:#27272a; }
+  #shootBtn, #shootBtn:hover:not(:disabled) { width:76px; height:76px; padding:0; border-radius:50%; background:#fff; border:5px solid #71717a; }
   .example { margin:0; }
   .example[hidden] { display:none; }
   .example > img { display:block; width:100%; max-height:52vh; object-fit:contain; }
@@ -167,6 +178,14 @@
   .tabs a[aria-current] { background:var(--logo-bg); color:var(--logo-fg); }
   .tabs svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
   body main { padding-bottom:calc(112px + env(safe-area-inset-bottom)); }          /* nothing ends up under the tabs */
+  #status { white-space:normal; overflow:visible; }                 /* these messages must be readable in full on a phone */
+  button.busy::before { content:""; width:16px; height:16px; border-radius:50%; border:2px solid currentColor; border-right-color:transparent;
+                        animation:spin .8s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  /* start-up reports no progress: a stripe keeps moving so it does not look frozen (transform runs on while the page is busy) */
+  .bar.starting { position:relative; }
+  .bar.starting::after { content:""; position:absolute; top:0; bottom:0; left:0; width:30%; background:var(--detect); animation:slide 1.2s linear infinite; }
+  @keyframes slide { from { transform:translateX(-100%); } to { transform:translateX(340%); } }
 </style>
 </head>
 <body>
@@ -192,29 +211,35 @@
     <img src="assets/arena-result.jpg" alt="Example: two backpacks and a small box on a taped floor area, each in a red rectangle">
     <figcaption><span>Example result</span><button id="demoBtn">Try with demo photos</button></figcaption>
   </figure>
-  <div class="view camera" id="viewBox" hidden><video id="video" playsinline muted></video></div>
-  <div class="row">
-    <button id="startBtn">Start camera</button>
-    <button id="flipBtn" class="only-mobile" hidden>Flip camera</button>
-  </div>
-  <div class="row">
-    <button id="shootEmpty" disabled>1. Capture empty floor</button>
-    <button id="shootFull" disabled>2. Capture obstacles</button>
-  </div>
+  <section class="panel step" id="step-empty">
+    <h2><i>1</i>Empty floor</h2>
+    <p class="note">Nothing inside the tape. All 4 corners in view.</p>
+    <img id="thumb-empty" alt="Empty floor photo" hidden>
+    <p class="state" id="state-empty">No photo yet</p>
+    <div class="row">
+      <button class="primary" id="take-empty">Take photo</button>
+      <label class="btn">Upload<input type="file" id="empty" accept="image/*"></label>
+    </div>
+  </section>
+  <section class="panel step" id="step-full">
+    <h2><i>2</i>With obstacles</h2>
+    <p class="note">Put them inside the tape and photograph from about the same spot.</p>
+    <img id="thumb-full" alt="With obstacles photo" hidden>
+    <p class="state" id="state-full">No photo yet</p>
+    <div class="row">
+      <button class="primary" id="take-full">Take photo</button>
+      <label class="btn">Upload<input type="file" id="full" accept="image/*"></label>
+    </div>
+  </section>
 
   <div class="panel">
-    <div class="shots">
-      <figure><img id="thumbEmpty" alt="Empty floor photo" hidden><figcaption id="nameEmpty">Empty floor: none yet</figcaption>
-        <label class="btn">Choose a photo<input type="file" id="empty" accept="image/*"></label></figure>
-      <figure><img id="thumbFull" alt="Obstacle photo" hidden><figcaption id="nameFull">Obstacles: none yet</figcaption>
-        <label class="btn">Choose a photo<input type="file" id="full" accept="image/*"></label></figure>
-    </div>
-    <p class="note">Take both from about the same spot, with all 4 tape corners in view.</p>
+    <b>Area size</b>
     <div class="slider"><span>Width cm</span><input type="number" id="width" value="180" min="10" max="1000"></div>
     <div class="slider"><span>Length cm</span><input type="number" id="length" value="300" min="10" max="1000"></div>
     <p class="note">Width is the near and far edges; length is the left and right edges.</p>
   </div>
-  <div class="row"><button class="primary" id="go" disabled>Find obstacles</button></div>
+  <div class="row"><button class="primary busy" id="go" disabled aria-busy="true">Loading detector…</button></div>
+  <div class="bar" id="bar" role="progressbar" aria-label="Detector download" aria-valuemin="0" aria-valuemax="100"><i id="barFill"></i></div>
   <p id="status" role="status">Loading the detector (a large download the first time)...</p>
 
   <div id="results" hidden>
@@ -224,6 +249,15 @@
     <div class="panel"><b>Top view</b><img id="viewOut" alt="The floor rectangle seen from above, obstacles marked"></div>
   </div>
 </main>
+<div class="shutter" id="camera" role="dialog" aria-modal="true" aria-labelledby="camTitle" hidden>
+  <p id="camTitle"></p>
+  <video id="video" playsinline muted></video>
+  <div class="bar3">
+    <button id="cancelBtn">Cancel</button>
+    <button id="shootBtn" aria-label="Capture" disabled></button>
+    <button id="flipBtn">Flip</button>
+  </div>
+</div>
 <script src="https://cdn.jsdelivr.net/pyodide/v0.28.3/full/pyodide.js"></script>
 <script>
 (function () {
@@ -238,62 +272,92 @@
 
   function say(text, bad) { $('status').textContent = text; $('status').className = bad ? 'err' : ''; }
   var shots = { empty: null, full: null };                             // the two photos' bytes
-  var SLOT = { empty: ['thumbEmpty', 'nameEmpty', 'Empty floor'], full: ['thumbFull', 'nameFull', 'Obstacles'] };
+  var queued = false, stage = '';                                      // demo waiting for the detector; what it is doing now
+  function loading(text) {
+    stage = text;
+    say(text + (queued ? ' The demo will run when it is ready.' : ''));
+  }
+  function paint() { return new Promise(function (r) { setTimeout(r, 50); }); }   // let a message show before heavy work
+  async function starting(text, percent) { loading(text); progress(percent); await paint(); }
+  var TITLE = { empty: 'Empty floor', full: 'With obstacles' };
   function ready() { $('go').disabled = !(analyse && shots.empty && shots.full); }
+  function busy(text) {                                                  // a spinner in the button; null: back to normal
+    $('go').classList.toggle('busy', !!text);
+    $('go').setAttribute('aria-busy', !!text);
+    $('go').textContent = text || 'Find obstacles';
+  }
   async function keep(slot, blob, how) {
+    queued = false;                                                      // another photo: the demo is no longer wanted
     shots[slot] = new Uint8Array(await blob.arrayBuffer());
-    var img = $(SLOT[slot][0]);
+    var img = $('thumb-' + slot);
     if (img.src) URL.revokeObjectURL(img.src);
     img.src = URL.createObjectURL(blob); img.hidden = false;
-    $(SLOT[slot][1]).textContent = SLOT[slot][2] + ': ' + how;
+    $('state-' + slot).textContent = '\u2713 ' + how;
+    $('step-' + slot).classList.add('done');
+    $('take-' + slot).textContent = 'Retake';
+    $('take-' + slot).classList.remove('primary');
     $('results').hidden = true;                                          // the old result is not about these photos
     ready();
   }
-  ['empty', 'full'].forEach(function (slot) {
-    $(slot).onchange = function () { var f = $(slot).files[0]; if (f) keep(slot, f, 'chosen'); $(slot).value = ''; };
-  });
-
-  // ---- camera ----
-  var video = $('video'), stream = null, facing = 'environment', starting = false;
-  function stopCamera() {
-    if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
-    $('viewBox').hidden = true; $('flipBtn').hidden = true; $('example').hidden = false;
-    $('shootEmpty').disabled = $('shootFull').disabled = true;
-    $('startBtn').textContent = 'Start camera';
+  function next() {
+    if (!analyse) return 'The detector is still loading.';
+    if (shots.empty && shots.full) return 'Both photos ready. Press Find obstacles.';
+    if (shots.empty) return 'Now add the photo with obstacles (step 2).';
+    if (shots.full) return 'Now add the empty floor photo (step 1).';
+    return 'Ready. Start with step 1.';
   }
-  async function startCamera() {
+
+  // ---- camera: opened for one step, closed by the shot or Cancel ----
+  var video = $('video'), stream = null, facing = 'environment', slot = null, asked = 0;
+  function release() {
+    asked++;                                                             // a camera still opening is no longer wanted
+    if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
+    $('shootBtn').disabled = true;
+  }
+  function closeCamera() { release(); slot = null; $('camera').hidden = true; document.body.style.overflow = ''; }
+  async function openCamera(which) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      say('This browser cannot open the camera here. Use https:// and Safari or Chrome.', true); return;
+      say('This browser cannot open the camera here. Use https://, or Upload.', true); return;
     }
-    if (starting) return;
-    stopCamera(); starting = true;
+    release();
+    var mine = asked;
+    slot = which; $('camTitle').textContent = 'Photograph: ' + TITLE[which]; $('camera').hidden = false;
+    document.body.style.overflow = 'hidden';
     try {
       // as large as the camera offers up to this: the tape corners are small in the picture
-      stream = await navigator.mediaDevices.getUserMedia({
+      var got = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false });
-      video.srcObject = stream; $('viewBox').hidden = false; $('example').hidden = true; await video.play();
-    } catch (e) { stopCamera(); say('Camera not allowed: ' + e.message, true); return; }
-    finally { starting = false; }
-    $('startBtn').textContent = 'Stop camera'; $('flipBtn').hidden = false;
-    $('shootEmpty').disabled = $('shootFull').disabled = false;
-    say('Camera running.');
+      if (mine !== asked) { got.getTracks().forEach(function (t) { t.stop(); }); return; }
+      stream = got; video.srcObject = got; await video.play();
+    } catch (e) {
+      if (mine === asked) { closeCamera(); say('Camera not allowed: ' + e.message, true); }
+      return;
+    }
+    $('shootBtn').disabled = false;
   }
-  function shoot(slot) {
+  function shoot() {
     if (!video.videoWidth) return;
-    var c = document.createElement('canvas');
+    var which = slot, c = document.createElement('canvas');
     c.width = video.videoWidth; c.height = video.videoHeight;
     c.getContext('2d').drawImage(video, 0, 0);
+    closeCamera();
     c.toBlob(async function (blob) {
       if (!blob) { say('The photo could not be taken.', true); return; }
-      await keep(slot, blob, 'captured ' + c.width + ' \u00D7 ' + c.height);
-      if (shots.empty && shots.full) { stopCamera(); say(analyse ? 'Both photos taken. Press Find obstacles.' : 'Both photos taken. The detector is still loading.'); }
-      else say(slot === 'empty' ? 'Empty floor taken. Now put the obstacles in and capture again.' : 'Obstacles taken. Now capture the empty floor.');
+      await keep(which, blob, 'Photo taken');
+      say(next());
     }, 'image/jpeg', 0.95);
   }
-  $('startBtn').onclick = function () { if (stream) stopCamera(); else startCamera(); };
-  $('flipBtn').onclick = function () { facing = facing === 'environment' ? 'user' : 'environment'; startCamera(); };
-  $('shootEmpty').onclick = function () { shoot('empty'); };
-  $('shootFull').onclick = function () { shoot('full'); };
+  ['empty', 'full'].forEach(function (which) {
+    $('take-' + which).onclick = function () { openCamera(which); };
+    $(which).onchange = async function () {
+      var f = $(which).files[0]; if (!f) return;
+      await keep(which, f, 'Photo uploaded'); $(which).value = ''; say(next());
+    };
+  });
+  $('shootBtn').onclick = shoot;
+  $('cancelBtn').onclick = closeCamera;
+  $('flipBtn').onclick = function () { facing = facing === 'environment' ? 'user' : 'environment'; openCamera(slot); };
+  document.addEventListener('visibilitychange', function () { if (document.hidden && slot) closeCamera(); });
 
   // the detector: published beside the page; from a checkout of the repository it is read from Dashboard/
   async function source(places) {
@@ -304,9 +368,44 @@
     throw new Error('missing ' + places[0]);
   }
 
+  // Pyodide reports no download progress, so its big files are fetched here first (counted for the bar); it then finds them
+  // in the browser's cache and still checks them itself. Sizes are the unpacked ones of this version: change them with it.
+  var CDN = 'https://cdn.jsdelivr.net/pyodide/v0.28.3/full/';
+  var FILES = [['pyodide.asm.wasm', 8645967], ['python_stdlib.zip', 2416866],
+               ['numpy-2.2.5-cp313-cp313-pyodide_2025_0_wasm32.whl', 3109648],
+               ['opencv_python-4.11.0.86-cp313-cp313-pyodide_2025_0_wasm32.whl', 11700243]];
+  function progress(percent) {
+    $('barFill').style.width = percent + '%';
+    $('bar').setAttribute('aria-valuenow', percent);
+  }
+  async function download() {
+    var total = FILES.reduce(function (sum, f) { return sum + f[1]; }, 0), got = 0;
+    await Promise.all(FILES.map(async function (f) {
+      try {
+        var res = await fetch(CDN + f[0]);
+        if (!res.ok) return;
+        var reader = res.body.getReader();
+        for (;;) {
+          var r = await reader.read(); if (r.done) break;
+          got += r.value.length;
+          var percent = Math.min(90, Math.round(90 * got / total));     // the last tenth is starting up
+          progress(percent);
+          loading('Downloading the detector... ' + Math.round(percent / 0.9) + '% (about 20 MB the first time)');
+        }
+      } catch (e) { /* Pyodide fetches it again and reports what is wrong */ }
+    }));
+  }
+
   async function load() {
+    await download();
+    $('bar').classList.add('starting');
+    await starting('Starting Python (step 1 of 4)...', 91);
     py = await loadPyodide();
-    await py.loadPackage(['numpy', 'opencv-python']);
+    await starting('Loading NumPy (step 2 of 4)...', 93);
+    await py.loadPackage('numpy');
+    await starting('Loading OpenCV (step 3 of 4)...', 96);
+    await py.loadPackage('opencv-python');
+    await starting('Preparing the detector (step 4 of 4)...', 99);
     py.FS.mkdirTree('/app/helpers');
     for (var name of ['arena.py', 'arena_obstacles.py'])
       py.FS.writeFile('/app/helpers/' + name, await source(['py/' + name, '../Dashboard/helpers/' + name]));
@@ -321,7 +420,7 @@
   }
 
   async function run(empty, full) {
-    $('go').disabled = true; $('results').hidden = true; say('Looking...');
+    $('go').disabled = true; $('results').hidden = true; busy('Finding…'); say('Looking...');
     await new Promise(function (r) { setTimeout(r, 50); });             // let the message show before the work starts
     var proxy = null;
     try {
@@ -343,13 +442,13 @@
       say(found ? found[1] : 'Something went wrong: ' + e.message.trim().split('\n').pop(), true);
     } finally {
       if (proxy) proxy.destroy();
+      busy(null);
       ready();
     }
   }
 
-  $('go').onclick = function () { stopCamera(); run(shots.empty, shots.full); };
+  $('go').onclick = function () { run(shots.empty, shots.full); };
   $('demoBtn').onclick = async function () {
-    stopCamera();
     try {
       for (var pair of [['empty', 'assets/arena-empty.jpg'], ['full', 'assets/arena-obstacles.jpg']]) {
         var res = await fetch(pair[1]);
@@ -358,19 +457,26 @@
       }
     } catch (e) { say('The demo photos could not be loaded: ' + e.message, true); return; }
     $('width').value = 180; $('length').value = 300;                     // the demo area's size
-    if (analyse) { await run(shots.empty, shots.full); $('results').scrollIntoView({ behavior: 'smooth' }); }
-    else say('Demo photos loaded. The detector is still loading.');
+    if (analyse) await runDemo();
+    else { queued = true; loading(stage || 'Loading the detector...'); }
   };
+  async function runDemo() {
+    queued = false;
+    await run(shots.empty, shots.full);
+    $('results').scrollIntoView({ behavior: 'smooth' });
+  }
 
   load().then(async function () {
-    if (!stream) say(shots.empty && shots.full ? 'Ready. Press Find obstacles.' : 'Ready. Capture or choose the two photos.');
+    busy(null); $('bar').hidden = true;
+    say(next());
     ready();
+    if (queued) return runDemo();
     var q = new URLSearchParams(location.search);                      // ?empty=<url>&image=<url> runs at once
     if (q.get('empty') && q.get('image')) {
       var get = async function (u) { return new Uint8Array(await (await fetch(u)).arrayBuffer()); };
       run(await get(q.get('empty')), await get(q.get('image')));
     }
-  }).catch(function (e) { say('The detector could not be loaded: ' + e.message, true); });
+  }).catch(function (e) { busy(null); $('bar').hidden = true; say('The detector could not be loaded: ' + e.message, true); });
 })();
 </script>
 </body>
