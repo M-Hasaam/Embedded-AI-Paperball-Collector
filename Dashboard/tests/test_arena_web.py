@@ -34,10 +34,10 @@ class Analyse(unittest.TestCase):
         picture, usual = arena_web.graph()
         usual = json.loads(usual)
         self.assertTrue(picture.startswith(b"\xff\xd8") and usual["edges"] and usual["left_out"])
-        self.assertEqual((usual["format"], len(usual["obstacles"])), ("arena-graph/1", 1))
+        self.assertEqual((usual["format"], len(usual["obstacles"])), ("arena-graph/2", 1))
         self.assertLess(len(json.loads(arena_web.graph(30)[1])["nodes"]), len(usual["nodes"]))
         self.assertLess(len(json.loads(arena_web.graph(directions=4)[1])["edges"]), len(usual["edges"]))
-        self.assertGreater(json.loads(arena_web.graph(clearance_cm=30)[1])["left_out"], usual["left_out"])
+        self.assertLess(len(json.loads(arena_web.graph(car_length_cm=60)[1])["edges"]), len(usual["edges"]))
 
     def test_no_graph_after_photos_that_failed(self):
         self.boxed()
