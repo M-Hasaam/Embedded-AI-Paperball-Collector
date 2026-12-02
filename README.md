@@ -12,7 +12,7 @@ this repository; litter in general is the longer-term goal.
 
 Open it on a phone (Safari or Chrome), tap *Start camera* and point it at a paper ball, then at things that are not paper balls
 (other balls, socks, bags, white walls). The model runs **inside your browser, on your device**; nothing is uploaded. "Pick photo"
-tests a single picture and the slider shows weaker detections. It lets you switch between v2.1 and v2.0. Source: [Web_Demo/](Web_Demo/).
+tests a single picture and the slider shows weaker detections. It lets you switch between v2.1, v2.2 and v2.0. Source: [Web_Demo/](Web_Demo/).
 
 ## Paper-ball detector: results
 
@@ -50,7 +50,11 @@ Collecting real-camera pictures on several floors, including ones without a pape
 **Earlier versions**
 * **v2.0** ([release](https://github.com/M-Hasaam/Embedded-AI-Paperball-Collector/releases/tag/v2.0)): same data without the 120 synthetic pictures (697 training pictures, 80 epochs).
   Tighter boxes on the formal tests (test2 mAP50-95 0.855) and 1 false picture out of 48, but it missed every ball in the real-world test, so it is **superseded by v2.1**
-  (`results/v2.0/`). Both are selectable in the browser test page.
+  (`results/v2.0/`). Selectable in the browser test page.
+* **v2.2** (`roboflow-paperball-v2.2.pt` / `.onnx`, not the current model): v2.1's data plus 87 hand-checked pictures from the car's own camera
+  (`dataset/*/recording_1`, one marble floor). Better than v2.1 on valid, test1, test2 and lowcam_front, worse on agilex_desk
+  (an extra box on a white object) and on test2 recall; `results/v2.2/`. Selectable in the browser test page only, until it is tested on the
+  floor of the demo.
 * **v1.0** ([release](https://github.com/M-Hasaam/Embedded-AI-Paperball-Collector/releases/tag/v1.0)): the Roboflow set only (248 train / 30 valid),
   mAP50 0.995 valid / 0.939 test1 / 0.915 test2 on the original, uncorrected test sets (`results/v1/`). It boxed other white or bright surfaces.
 

@@ -1,0 +1,7 @@
+set           pictures  precision   recall   mAP50  mAP50-95
+valid              129      0.989    0.985   0.999     0.792
+test1               25      0.965    0.999   0.999     0.831
+test2               23      0.947    0.870   0.982     0.808
+lowcam_front        29      0.994    0.966   0.994     0.810
+agilex_desk         11      0.825    1.000   1.000     0.700
+recording_1          6      0.980    1.000   1.000     0.925

@@ -4,3 +4,7 @@ runs/
 !roboflow-paperball*.onnx
 !roboflow-paperball*.pt
 *.zip
+
+# frames cleaned from the dashboard recordings: only recorded_marble/ (the checked training set) is kept; fixes.txt are the hand-made boxes
+cleaned/
+selected/*
