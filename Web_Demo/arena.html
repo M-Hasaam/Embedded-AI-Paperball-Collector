@@ -196,6 +196,9 @@
   #graphSaves[hidden] { display:none; }
   #applyBtn { display:flex; width:100%; margin-top:6px; }
   #graphBar[hidden] { display:none; }
+  .graph .slider { flex-wrap:wrap; gap:4px 14px; }
+  .graph .slider > span { min-width:9em; }
+  .graph .slider > input, .graph .slider > select { flex:1 1 9em; }
 </style>
 </head>
 <body>
@@ -260,12 +263,15 @@
     <div class="panel"><b>Top view</b><img id="viewOut" alt="The floor rectangle seen from above, obstacles marked">
       <a class="btn save" id="saveView" download="arena-top-view.jpg">Download top view</a></div>
     <div class="panel graph"><b>Graph</b>
-      <div class="slider"><span>Spacing cm</span><input type="number" id="spacing" value="20" min="5" max="100" inputmode="numeric"></div>
+      <div class="slider"><span>Spacing cm</span><input type="number" id="spacing" value="10" min="5" max="100" inputmode="numeric"></div>
       <div class="slider"><span>Edges</span><select id="directions">
         <option value="8">8 directions</option><option value="4">4 (no diagonal)</option></select></div>
-      <div class="slider"><span>Clearance cm</span><input type="number" id="clearance" value="11" min="0" max="50" inputmode="numeric"></div>
+      <div class="slider"><span>Car length cm</span><input type="number" id="carLength" value="35" min="5" max="100" inputmode="decimal"></div>
+      <div class="slider"><span>Car width cm</span><input type="number" id="carWidth" value="16" min="5" max="100" inputmode="decimal"></div>
+      <div class="slider"><span>Safety gap around car (cm)</span><input type="number" id="spare" value="3" min="0" max="30" inputmode="decimal"></div>
+      <div class="slider"><span>Free space outside tape (cm)</span><input type="number" id="outside" value="25" min="0" max="100" inputmode="decimal"></div>
       <label class="check"><input type="checkbox" id="crosses" checked> Show left-out points</label>
-      <p class="note">Spacing: distance between nodes. Clearance: how far the graph keeps from obstacles and the border.</p>
+      <p class="note">Spacing: distance between nodes. Safety gap: room kept free all round the car. Free space outside tape: empty floor beyond the tape that the car may stick out into (0 if there are walls). Big green dots: the car can turn there. Small orange dots: it can only drive straight through. Grey crosses: it does not fit.</p>
       <button class="primary" id="applyBtn">Apply settings</button>
       <div class="bar starting" id="graphBar" role="progressbar" aria-label="Making the graph" hidden></div>
       <img id="graphOut" alt="The top view with nodes and edges that keep clear of the obstacles">
@@ -273,7 +279,7 @@
       <div id="graphSaves">
         <a class="btn save" id="saveGraph" download="arena-graph.jpg">Download graph image</a>
         <a class="btn save" id="saveJson" download="arena-graph.json">Download graph JSON</a>
-        <p class="note">The JSON holds the area size, the obstacles, the nodes (cm) and the edges with their lengths.</p>
+        <p class="note">The JSON holds the area size, the obstacles, the nodes (cm, and whether the car can turn there) and the edges.</p>
       </div></div>
   </div>
 </main>
@@ -492,19 +498,25 @@
   }
   function makeAndShow() {
     var note = $('graphNote'), img = $('graphOut'), proxy = null;
-    var s = Number($('spacing').value), c = $('clearance').value === '' ? NaN : Number($('clearance').value);
+    var s = Number($('spacing').value), long = Number($('carLength').value), wide = Number($('carWidth').value);
+    var spare = $('spare').value === '' ? NaN : Number($('spare').value);
+    var outside = $('outside').value === '' ? NaN : Number($('outside').value);
     note.className = 'note';
     try {
       if (!(s >= 5 && s <= 100)) throw new Error('ValueError: spacing must be 5 to 100 cm');
-      if (!(c >= 0 && c <= 50)) throw new Error('ValueError: clearance must be 0 to 50 cm');
-      proxy = makeGraph(s, c, Number($('directions').value), $('crosses').checked);
+      if (!(long >= 5 && long <= 100 && wide >= 5 && wide <= 100)) throw new Error('ValueError: car length and width must be 5 to 100 cm');
+      if (!(spare >= 0 && spare <= 30)) throw new Error('ValueError: safety gap must be 0 to 30 cm');
+      if (!(outside >= 0 && outside <= 100)) throw new Error('ValueError: free space outside tape must be 0 to 100 cm');
+      proxy = makeGraph(s, long, wide, spare, Number($('directions').value), $('crosses').checked, outside);
       var out = proxy.toJs(), graph = JSON.parse(out[1]);
       graphUrls.forEach(URL.revokeObjectURL);
       graphUrls = [URL.createObjectURL(new Blob([out[0]], { type: 'image/jpeg' })),
                    URL.createObjectURL(new Blob([out[1]], { type: 'application/json' }))];
       img.src = graphUrls[0]; img.hidden = false;
       $('saveGraph').href = graphUrls[0]; $('saveJson').href = graphUrls[1]; $('graphSaves').hidden = false;
-      note.textContent = graph.nodes.length + ' nodes and ' + graph.edges.length + ' edges; ' + graph.left_out + ' points left out.';
+      var turning = graph.nodes.filter(function (n) { return n.turn; }).length;
+      note.textContent = graph.nodes.length + ' nodes (' + turning + ' to turn on) and ' + graph.edges.length + ' edges; '
+        + graph.left_out + ' points left out.';
     } catch (e) {
       var why = /ValueError: (.*)/.exec(e.message);
       img.hidden = true; $('graphSaves').hidden = true; note.className = 'note bad';                    // never leave a graph that is not these settings'
@@ -514,7 +526,7 @@
     }
   }
   $('applyBtn').onclick = drawGraph;
-  ['spacing', 'directions', 'clearance', 'crosses'].forEach(function (id) {
+  ['spacing', 'directions', 'carLength', 'carWidth', 'spare', 'outside', 'crosses'].forEach(function (id) {
     $(id).oninput = function () {                                        // the graph shown is no longer these settings'
       $('graphSaves').hidden = true;
       $('graphNote').className = 'note bad';

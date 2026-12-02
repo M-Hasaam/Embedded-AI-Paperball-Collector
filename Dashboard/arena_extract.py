@@ -14,7 +14,6 @@ import cv2
 import numpy as np
 
 from helpers import arena, arena_graph, arena_obstacles
-from helpers.car_dims import DIMS_FILE, load_dims
 
 FINDERS = {"tape": arena.find_tape_corners, "aruco": arena.find_aruco_corners}
 
@@ -24,7 +23,7 @@ def read(path):
     return cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR) if Path(path).is_file() else None
 
 
-def mark_obstacles(found, empty_view, image, out, spacing, clearance, directions):
+def mark_obstacles(found, empty_view, image, out, settings):
     """Writes the photo and the top view with a red rectangle on each obstacle, and obstacles.json."""
     view = found.top_view(image, arena_obstacles.PX_PER_CM)
     things = arena_obstacles.find_obstacles(empty_view, view)
@@ -39,12 +38,13 @@ def mark_obstacles(found, empty_view, image, out, spacing, clearance, directions
           "corners_cm": np.round(t.corners_cm, 1).tolist()} for t in things], indent=2))
     print(f"{len(things)} obstacles; wrote obstacles_top_view.png, obstacles_photo.png, obstacles.json to {out}")
 
-    graph = arena_graph.build_graph(found.width_cm, found.length_cm, [t.corners_cm for t in things], spacing, clearance,
-                                    directions)
+    corners = [t.corners_cm for t in things]
+    graph = arena_graph.build_graph(found.width_cm, found.length_cm, corners, **settings)
     cv2.imwrite(str(out / "graph_top_view.png"), arena_graph.draw(view, graph, arena_obstacles.PX_PER_CM))
-    (out / "graph.json").write_text(json.dumps(arena_graph.export(
-        graph, found.width_cm, found.length_cm, spacing, clearance, directions, [t.corners_cm for t in things])))
-    print(f"graph: {len(graph.nodes)} nodes, {len(graph.edges)} edges ({len(graph.blocked)} nodes left out); "
+    (out / "graph.json").write_text(json.dumps(
+        arena_graph.export(graph, found.width_cm, found.length_cm, settings, corners)))
+    print(f"graph: {len(graph.nodes)} nodes ({sum(graph.turns)} to turn on), {len(graph.edges)} edges, "
+          f"{len(graph.blocked)} places left out; "
           f"wrote graph_top_view.png, graph.json")
 
 
@@ -53,7 +53,11 @@ def main(argv=None):
     parser.add_argument("photo", nargs="?")
     parser.add_argument("--empty", help="a photo of the same floor with nothing on it: marks the obstacles")
     parser.add_argument("--spacing", type=float, default=arena_graph.SPACING_CM, help="cm between graph nodes")
-    parser.add_argument("--clearance", type=float, help="cm the graph keeps from obstacles (default: half the car's width + 3)")
+    parser.add_argument("--car-length", type=float, default=arena_graph.CAR_LENGTH_CM)
+    parser.add_argument("--car-width", type=float, default=arena_graph.CAR_WIDTH_CM)
+    parser.add_argument("--spare", type=float, default=arena_graph.SPARE_CM, help="cm kept free all round the car")
+    parser.add_argument("--outside", type=float, default=arena_graph.OUTSIDE_CM,
+                        help="cm of free floor round the tape that the car may stick out into (0: walls)")
     parser.add_argument("--directions", type=int, choices=sorted(arena_graph.STEPS), default=8,
                         help="neighbours each node is joined to: 4 leaves out the diagonals")
     parser.add_argument("--method", choices=FINDERS, default="tape")
@@ -62,11 +66,12 @@ def main(argv=None):
     parser.add_argument("--out", default=str(Path(__file__).parent / "data" / "arena"))
     parser.add_argument("--make-markers", action="store_true", help="write the 4 ArUco markers to print")
     args = parser.parse_args(argv)
-    clearance = args.clearance
-    if clearance is None:
-        clearance = arena_graph.clearance_for(load_dims(DIMS_FILE).width)
-    if not (args.spacing >= arena_graph.LEAST_SPACING_CM and clearance >= 0):
-        parser.error(f"--spacing must be at least {arena_graph.LEAST_SPACING_CM:.0f} and --clearance not negative")
+    settings = {"spacing": args.spacing, "car_length": args.car_length, "car_width": args.car_width,
+                "spare": args.spare, "directions": args.directions, "outside": args.outside}
+    if not (args.spacing >= arena_graph.LEAST_SPACING_CM and args.car_length > 0 and args.car_width > 0
+            and args.spare >= 0 and args.outside >= 0):
+        parser.error(f"--spacing must be at least {arena_graph.LEAST_SPACING_CM:.0f}, the car's sizes above 0, "
+                     "--spare and --outside not negative")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
@@ -115,7 +120,7 @@ def main(argv=None):
     print(f"corners (FL, FR, NR, NL): {found.corners.round().astype(int).tolist()}")
     print(f"wrote outlined.png, top_view.png, arena.json to {out}")
     if empty_view is not None:
-        mark_obstacles(found, empty_view, image, out, args.spacing, clearance, args.directions)
+        mark_obstacles(found, empty_view, image, out, settings)
     return 0
 
 

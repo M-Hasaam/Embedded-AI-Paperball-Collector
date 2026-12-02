@@ -7,7 +7,6 @@ import numpy as np
 from helpers import arena, arena_graph, arena_obstacles
 
 LONGEST_PX = 1280       # the detector's sizes were tried on photos this big
-CAR_WIDTH_CM = 16.0     # the car's body, as in helpers/car_dims.py
 
 _last = None            # what the graph is laid over: (marked top view, obstacle corners, width, length)
 
@@ -47,13 +46,16 @@ def analyse(empty_data, photo_data, width_cm=180.0, length_cm=300.0):
     return _jpg(marked), _jpg(marked_view), json.dumps(listed)
 
 
-def graph(spacing_cm=arena_graph.SPACING_CM, clearance_cm=arena_graph.clearance_for(CAR_WIDTH_CM), directions=8,
-          crosses=True):
+def graph(spacing_cm=arena_graph.SPACING_CM, car_length_cm=arena_graph.CAR_LENGTH_CM,
+          car_width_cm=arena_graph.CAR_WIDTH_CM, spare_cm=arena_graph.SPARE_CM, directions=8, crosses=True,
+          outside_cm=arena_graph.OUTSIDE_CM):
     """(graph jpg, graph as JSON) over the last photos analysed; quick, so settings can be tried one after another."""
     if _last is None:
         raise ValueError("find the obstacles first")
     view, polygons, width_cm, length_cm = _last
-    made = arena_graph.build_graph(width_cm, length_cm, polygons, spacing_cm, clearance_cm, int(directions))
-    summary = arena_graph.export(made, width_cm, length_cm, spacing_cm, clearance_cm, int(directions), polygons)
+    settings = {"spacing": spacing_cm, "car_length": car_length_cm, "car_width": car_width_cm, "spare": spare_cm,
+                "directions": int(directions), "outside": outside_cm}
+    made = arena_graph.build_graph(width_cm, length_cm, polygons, **settings)
+    summary = arena_graph.export(made, width_cm, length_cm, settings, polygons)
     summary["left_out"] = len(made.blocked)
     return _jpg(arena_graph.draw(view, made, arena_obstacles.PX_PER_CM, crosses)), json.dumps(summary)
