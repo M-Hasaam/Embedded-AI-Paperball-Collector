@@ -1916,8 +1916,9 @@ class PathWindow:
             c.create_text(gx_, gy_ - 9, text="goal area", fill=GOOD, font=(FONT, 8, "bold"), tags=("goal",))
         if sim is not None:                      # the obstacles on the pretend floor, and one being drawn
             for block in sim.obstacles:
-                c.create_polygon(*[v for corner in block for v in px(*corner)], fill="#6b3726", outline="#d2825a", width=2,
-                                 tags=("block",))
+                c.create_polygon(*[v for corner in block for v in px(*corner)], fill="" if in_arena else "#6b3726",
+                                 outline=BAD if in_arena else "#d2825a", width=2, tags=("block",))       # (in an arena the
+                                 #                                                          picture shows what stands there)
             if getattr(self, "_drawing", None) is not None:
                 (a, b) = self._drawing
                 c.create_rectangle(*px(*a), *px(*b), outline="#d2825a", dash=(4, 3), tags=("drawing",))
