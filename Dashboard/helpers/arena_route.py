@@ -27,9 +27,9 @@ def _line(degrees):
     return round(degrees % 180.0) % 180
 
 
-def astar(graph, start, goals, heading=None, banned_nodes=(), banned_edges=()):
+def astar(graph, start, goals, heading=None, banned_nodes=(), banned_edges=(), forward_only=False):
     """The cheapest route from node `start` to the nearest of the nodes `goals`; None when there is none. heading: the way the
-    car faces now (None: it may set off any way, forward)."""
+    car faces now (None: it may set off any way, forward). forward_only: never back up."""
     goals = set(goals) - set(banned_nodes)
     if start in goals:
         return Route([start], [], 0.0)
@@ -75,6 +75,8 @@ def astar(graph, start, goals, heading=None, banned_nodes=(), banned_edges=()):
                     if not (same_line and ahead):
                         choices.append((way, False, TURN_CM))
             for faces, backwards, turning in choices:
+                if backwards and forward_only:
+                    continue
                 following = (other, faces)
                 total = cost + cm * (BACK_FACTOR if backwards else 1.0) + turning
                 if total < best.get(following, math.inf) - 1e-9:
