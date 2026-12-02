@@ -186,6 +186,16 @@
   .bar.starting { position:relative; }
   .bar.starting::after { content:""; position:absolute; top:0; bottom:0; left:0; width:30%; background:var(--detect); animation:slide 1.2s linear infinite; }
   @keyframes slide { from { transform:translateX(-100%); } to { transform:translateX(340%); } }
+  .graph .slider { margin-top:8px; }
+  .graph select { min-width:0; }
+  .graph img[hidden] { display:none; }
+  .check { display:flex; align-items:center; gap:10px; min-height:44px; font-size:.9rem; }
+  .check input { width:20px; height:20px; accent-color:var(--detect); }
+  .note.bad { color:var(--warn); }
+  a.save { display:flex; margin-top:10px; text-decoration:none; }
+  #graphSaves[hidden] { display:none; }
+  #applyBtn { display:flex; width:100%; margin-top:6px; }
+  #graphBar[hidden] { display:none; }
 </style>
 </head>
 <body>
@@ -245,8 +255,26 @@
   <div id="results" hidden>
     <div class="panel"><b>Obstacles</b><div id="list"></div>
       <p class="note">x is to the right from the near left corner, y away from the camera. Tall things come out longer than the floor they stand on.</p></div>
-    <div class="panel"><b>Photo</b><img id="photoOut" alt="Your photo with a red rectangle on each obstacle"></div>
-    <div class="panel"><b>Top view</b><img id="viewOut" alt="The floor rectangle seen from above, obstacles marked"></div>
+    <div class="panel"><b>Photo</b><img id="photoOut" alt="Your photo with a red rectangle on each obstacle">
+      <a class="btn save" id="savePhoto" download="arena-photo.jpg">Download photo</a></div>
+    <div class="panel"><b>Top view</b><img id="viewOut" alt="The floor rectangle seen from above, obstacles marked">
+      <a class="btn save" id="saveView" download="arena-top-view.jpg">Download top view</a></div>
+    <div class="panel graph"><b>Graph</b>
+      <div class="slider"><span>Spacing cm</span><input type="number" id="spacing" value="20" min="5" max="100" inputmode="numeric"></div>
+      <div class="slider"><span>Edges</span><select id="directions">
+        <option value="8">8 directions</option><option value="4">4 (no diagonal)</option></select></div>
+      <div class="slider"><span>Clearance cm</span><input type="number" id="clearance" value="11" min="0" max="50" inputmode="numeric"></div>
+      <label class="check"><input type="checkbox" id="crosses" checked> Show left-out points</label>
+      <p class="note">Spacing: distance between nodes. Clearance: how far the graph keeps from obstacles and the border.</p>
+      <button class="primary" id="applyBtn">Apply settings</button>
+      <div class="bar starting" id="graphBar" role="progressbar" aria-label="Making the graph" hidden></div>
+      <img id="graphOut" alt="The top view with nodes and edges that keep clear of the obstacles">
+      <p class="note" id="graphNote" role="status"></p>
+      <div id="graphSaves">
+        <a class="btn save" id="saveGraph" download="arena-graph.jpg">Download graph image</a>
+        <a class="btn save" id="saveJson" download="arena-graph.json">Download graph JSON</a>
+        <p class="note">The JSON holds the area size, the obstacles, the nodes (cm) and the edges with their lengths.</p>
+      </div></div>
   </div>
 </main>
 <div class="shutter" id="camera" role="dialog" aria-modal="true" aria-labelledby="camTitle" hidden>
@@ -262,7 +290,7 @@
 <script>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
-  var py = null, analyse = null, urls = [];
+  var py = null, analyse = null, makeGraph = null, urls = [], graphUrls = [];
 
   $('themeBtn').textContent = '◐';
   $('themeBtn').onclick = function () {
@@ -407,11 +435,12 @@
     await py.loadPackage('opencv-python');
     await starting('Preparing the detector (step 4 of 4)...', 99);
     py.FS.mkdirTree('/app/helpers');
-    for (var name of ['arena.py', 'arena_obstacles.py'])
+    for (var name of ['arena.py', 'arena_obstacles.py', 'arena_graph.py'])
       py.FS.writeFile('/app/helpers/' + name, await source(['py/' + name, '../Dashboard/helpers/' + name]));
     py.FS.writeFile('/app/arena_web.py', await source(['arena_web.py']));
     py.runPython("import sys; sys.path.insert(0, '/app')");
-    analyse = py.pyimport('arena_web').analyse;
+    var web = py.pyimport('arena_web');
+    analyse = web.analyse; makeGraph = web.graph;
   }
 
   function show(img, bytes) {
@@ -431,11 +460,13 @@
       var out = proxy.toJs();
       urls.forEach(URL.revokeObjectURL); urls = [];
       show($('photoOut'), out[0]); show($('viewOut'), out[1]);
+      $('savePhoto').href = $('photoOut').src; $('saveView').href = $('viewOut').src;
       var things = JSON.parse(out[2]);
       $('list').innerHTML = things.length ? '<ul>' + things.map(function (t, i) {
         return '<li>' + (i + 1) + ': centre x ' + Math.round(t.x) + ', y ' + Math.round(t.y) + ' cm; size ' + Math.round(t.long) + ' × ' + Math.round(t.short) + ' cm</li>';
       }).join('') + '</ul>' : '<p class="note">None found.</p>';
       $('results').hidden = false;
+      drawGraph();
       say(things.length + (things.length === 1 ? ' obstacle found.' : ' obstacles found.'));
     } catch (e) {
       var found = /ValueError: (.*)/.exec(e.message);
@@ -446,6 +477,51 @@
       ready();
     }
   }
+
+  function working(on) {
+    $('applyBtn').disabled = on;
+    $('applyBtn').classList.toggle('busy', on);
+    $('applyBtn').textContent = on ? 'Making the graph\u2026' : 'Apply settings';
+    $('graphBar').hidden = !on;
+  }
+  async function drawGraph() {                                           // Apply was pressed, or there are new obstacles
+    working(true); $('graphSaves').hidden = true;
+    $('graphNote').className = 'note'; $('graphNote').textContent = 'Making the graph...';
+    await paint();                                                       // show that before the page is busy
+    try { makeAndShow(); } finally { working(false); }
+  }
+  function makeAndShow() {
+    var note = $('graphNote'), img = $('graphOut'), proxy = null;
+    var s = Number($('spacing').value), c = $('clearance').value === '' ? NaN : Number($('clearance').value);
+    note.className = 'note';
+    try {
+      if (!(s >= 5 && s <= 100)) throw new Error('ValueError: spacing must be 5 to 100 cm');
+      if (!(c >= 0 && c <= 50)) throw new Error('ValueError: clearance must be 0 to 50 cm');
+      proxy = makeGraph(s, c, Number($('directions').value), $('crosses').checked);
+      var out = proxy.toJs(), graph = JSON.parse(out[1]);
+      graphUrls.forEach(URL.revokeObjectURL);
+      graphUrls = [URL.createObjectURL(new Blob([out[0]], { type: 'image/jpeg' })),
+                   URL.createObjectURL(new Blob([out[1]], { type: 'application/json' }))];
+      img.src = graphUrls[0]; img.hidden = false;
+      $('saveGraph').href = graphUrls[0]; $('saveJson').href = graphUrls[1]; $('graphSaves').hidden = false;
+      note.textContent = graph.nodes.length + ' nodes and ' + graph.edges.length + ' edges; ' + graph.left_out + ' points left out.';
+    } catch (e) {
+      var why = /ValueError: (.*)/.exec(e.message);
+      img.hidden = true; $('graphSaves').hidden = true; note.className = 'note bad';                    // never leave a graph that is not these settings'
+      note.textContent = why ? why[1] : 'The graph could not be made: ' + e.message.trim().split('\n').pop();
+    } finally {
+      if (proxy) proxy.destroy();
+    }
+  }
+  $('applyBtn').onclick = drawGraph;
+  ['spacing', 'directions', 'clearance', 'crosses'].forEach(function (id) {
+    $(id).oninput = function () {                                        // the graph shown is no longer these settings'
+      $('graphSaves').hidden = true;
+      $('graphNote').className = 'note bad';
+      $('graphNote').textContent = 'Settings changed. Press Apply settings.';
+    };
+    $(id).onkeydown = function (e) { if (e.key === 'Enter') drawGraph(); };
+  });
 
   $('go').onclick = function () { run(shots.empty, shots.full); };
   $('demoBtn').onclick = async function () {
