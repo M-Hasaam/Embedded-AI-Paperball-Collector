@@ -181,6 +181,7 @@ MUTED = "#8b949e"
 ACCENT = "#2f81f7"
 GOOD = "#3fb950"
 WARN = "#d29922"
+TEMP_COLOUR = "#f0883e"
 BAD = "#f85149"
 FONT = "Segoe UI"
 
@@ -1100,7 +1101,8 @@ class PathWindow:
         app = self.app
         self.ball_button = self.random_button = self.clear_balls_button = self.perfect_button = self.lands_var = None
         self.plan_button = None                          # made with the path buttons, under the simulation's map
-        self.obstacle_button = self.random_blocks_button = None
+        self.obstacle_button = self.temp_obstacle_button = self.random_blocks_button = None
+        self._controls_for = None
         self._drawing = None                             # (corner, corner) of an obstacle being dragged out
         self.dim_vars, self.dim_boxes = {}, []
 
@@ -1125,6 +1127,8 @@ class PathWindow:
         if self.sim is not None:
             self.ball_button = app._button(first, "Add ball", self._toggle_ball_mode)
             self.ball_button.pack(side="left", padx=(0, 6))
+            self.temp_obstacle_button = app._button(first, "Add temp obstacle", self._toggle_temp_obstacle_mode)
+            self.temp_obstacle_button.pack(side="left", padx=(0, 6))
         self.goal_button = app._button(first, "Place goal", self._choose_goal_place)
         self.goal_button.pack(side="left")
         label(first, "radius", padx=(8, 0))
@@ -1179,6 +1183,7 @@ class PathWindow:
         self.lands_var = tk.StringVar(master=win, value=self._lands_text())
         tk.Label(drawer, textvariable=self.lands_var, bg=BG, fg=ACCENT, font=(FONT, 9, "bold")).pack(anchor="w", padx=12, pady=(0, 8))
         self._show_mode()
+        self._fit_controls(bool(getattr(app, "arena_on", False) and getattr(getattr(app, "arena_site", None), "shown", False)))
 
     def build_perfect(self, parent):
         """The tick that takes the pretend car's and camera's imperfections away, in a row of the simulation's window."""
@@ -1229,8 +1234,8 @@ class PathWindow:
 
     def _show_mode(self):
         for button, mode in ((self.ball_button, "ball"), (self.plan_button, "path"), (self.goal_button, "goal"),
-                             (self.obstacle_button, "obstacle"), (self.arena_start_button, "arena_start"),
-                             (self.arena_goal_button, "arena_goal")):
+                             (self.obstacle_button, "obstacle"), (self.temp_obstacle_button, "temp_obstacle"),
+                             (self.arena_start_button, "arena_start"), (self.arena_goal_button, "arena_goal")):
             if button is not None:
                 on = self.click_mode == mode
                 button.configure(bg=ACCENT if on else CARD_HI, fg=BG if on else TEXT)
@@ -1242,6 +1247,13 @@ class PathWindow:
     def _toggle_obstacle_mode(self):
         self.click_mode = "ball" if self.click_mode == "obstacle" else "obstacle"
         self._show_mode()
+
+    def _toggle_temp_obstacle_mode(self):
+        self.click_mode = "ball" if self.click_mode == "temp_obstacle" else "temp_obstacle"
+        if self.click_mode == "temp_obstacle":
+            self.app.runner.status = "Drag on the map to draw a temporary obstacle (right-click removes it)"
+        self._show_mode()
+        self.refresh(force=True)
 
     def _random_blocks(self):
         self.sim.place_random_obstacles(3)
@@ -1331,10 +1343,24 @@ class PathWindow:
     def _fit_controls(self, in_arena):
         """In an arena the goal, the obstacles and the work area come from the arena: their controls are put away."""
         goal_row = self.goal_button.master
-        show_only(goal_row, [self.ball_button] if in_arena else None)
+        if not hasattr(goal_row, "all_packed"):
+            goal_row.all_packed = [(widget, widget.pack_info()) for widget in goal_row.pack_slaves()]
+        open_goal = [widget for widget, _ in goal_row.all_packed if widget is not self.temp_obstacle_button]
+        arena_goal = [widget for widget in (self.ball_button, self.temp_obstacle_button) if widget is not None]
+        show_only(goal_row, arena_goal if in_arena else open_goal)
         if self.random_button is not None:
             show_only(self.random_button.master, [self.random_button, self.clear_balls_button] if in_arena else None)
         show_only(self.area_box.master, [] if in_arena else None)
+        if self.sim is not None:
+            if not in_arena and self.click_mode == "temp_obstacle":
+                self.click_mode = "ball"
+                self._show_mode()
+            if hasattr(self, "hint_label"):
+                self.hint_label.configure(text=(
+                    "Click to add a ball (Add ball) or a path point (Plan path); drag to draw a temporary obstacle (Add temp "
+                    "obstacle). Right-click removes a ball or temporary obstacle, else the last point." if in_arena else
+                    "Click to add a ball (Add ball) or a path point (Plan path); drag to draw an obstacle (Add obstacle). Right-click "
+                    "removes a ball or obstacle, else the last point."))
 
     def _draw_way(self, c, px):
         """The way being driven, as the chosen algorithm found it: from the car through the points still to come."""
@@ -1385,6 +1411,8 @@ class PathWindow:
             self.refresh(force=True)
             return False
         self._arena_cache = None
+        if self.sim is not None:
+            self.sim.temp_obstacles.clear()
         self.app.runner.status = "Arena loaded: set the start and the goal"
         self.app.arena_on = True
         self.arena_mode_var.set("arena")
@@ -1574,7 +1602,8 @@ class PathWindow:
             spot = (sim.random.uniform(12.0, site.arena.width - 12.0), sim.random.uniform(12.0, site.arena.length - 12.0))
             ball = list(site.to_map(spot))
             near = [corner for dx, dy in ((12, 0), (-12, 0), (0, 12), (0, -12), (0, 0)) for corner in [(ball[0] + dx, ball[1] + dy)]]
-            if (any(sim.obstacle_at(p) is not None for p in near) or math.dist(ball, site.goal_map()) < 40.0
+            if (any(sim.obstacle_at(p) is not None or sim.temp_obstacle_at(p) is not None for p in near)
+                    or math.dist(ball, site.goal_map()) < 40.0
                     or math.dist(ball, (sim.x, sim.y)) < 35.0 or any(math.dist(ball, other) < 15.0 for other in sim.balls)):
                 continue
             sim.balls.append(ball)
@@ -1583,6 +1612,7 @@ class PathWindow:
     def _clear_balls(self):
         """Take the balls and the obstacles off the pretend floor (an arena's own obstacles stay)."""
         self.sim.balls.clear()
+        self.sim.temp_obstacles.clear()
         if not (getattr(self.app, "arena_on", False) and self.app.arena_site.shown):
             self.sim.obstacles.clear()
         self.sim.touched = False
@@ -1793,16 +1823,27 @@ class PathWindow:
         return min(there, key=lambda ball: math.dist(ball, place), default=None)
 
     def _right_click(self, event):
-        """On a ball or an obstacle: remove it. Anywhere else: remove the last planned point."""
-        ball = None if self.tf is None else self._ball_at(self._place_at(event))
-        if ball is None:
-            block = None if self.tf is None or self.sim is None else self.sim.obstacle_at(self._place_at(event))
-            if block is None:
-                return self._undo_waypoint()
-            self.sim.obstacles.pop(block)
+        """On a ball or a removable obstacle: remove it. Anywhere else: remove the last planned point."""
+        if self.tf is None:
+            return self._undo_waypoint()
+        place = self._place_at(event)
+        ball = self._ball_at(place)
+        if ball is not None:
+            self.sim.balls.remove(ball)
             return self.refresh(force=True)
-        self.sim.balls.remove(ball)
-        self.refresh(force=True)
+        if self.sim is not None:
+            temp = self.sim.temp_obstacle_at(place)
+            if temp is not None:
+                self.sim.temp_obstacles.pop(temp)
+                return self.refresh(force=True)
+            in_arena = getattr(self.app, "arena_on", False) and getattr(self.app, "arena_site", None) is not None \
+                and self.app.arena_site.shown
+            if not in_arena:
+                block = self.sim.obstacle_at(place)
+                if block is not None:
+                    self.sim.obstacles.pop(block)
+                    return self.refresh(force=True)
+        self._undo_waypoint()
 
     def _click(self, event):
         if self.tf is None:
@@ -1845,7 +1886,7 @@ class PathWindow:
         if self.click_mode == "arena_start" and self.tf is not None:    # a drag from the start says the way the car faces
             self._start_drag, self._held = self._place_at(event), None
             return
-        if self.click_mode == "obstacle" and self.tf is not None:       # a drag draws an obstacle, it does not move the map
+        if self.click_mode in ("obstacle", "temp_obstacle") and self.tf is not None:
             place = self._place_at(event)
             self._drawing, self._held = (place, place), None
             return
@@ -1869,9 +1910,13 @@ class PathWindow:
             a, self._start_drag = self._start_drag, None
             return self.set_arena_start(a, self._place_at(event))
         if self._drawing is not None:
+            mode = self.click_mode
             (a, b), self._drawing = (self._drawing[0], self._place_at(event)), None
             if abs(a[0] - b[0]) >= 5.0 and abs(a[1] - b[1]) >= 5.0:
-                self.sim.add_obstacle(a, b)
+                if mode == "temp_obstacle":
+                    self.sim.add_temp_obstacle(a, b)
+                else:
+                    self.sim.add_obstacle(a, b)
             return self.refresh(force=True)
         held, self._held = self._held, None
         if held is not None and not held[3]:             # it never became a drag: a click, which places a point
@@ -1919,8 +1964,9 @@ class PathWindow:
         xs += [p[0] for p in left_places]
         ys += [p[1] for p in left_places]
         if sim is not None:
-            xs += [ball[0] for ball in sim.balls] + [x for block in sim.obstacles for x, _ in block]
-            ys += [ball[1] for ball in sim.balls] + [y for block in sim.obstacles for _, y in block]
+            blocks = sim.obstacles + sim.temp_obstacles
+            xs += [ball[0] for ball in sim.balls] + [x for block in blocks for x, _ in block]
+            ys += [ball[1] for ball in sim.balls] + [y for block in blocks for _, y in block]
         cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
         half = max((max(max(xs) - min(xs), max(ys) - min(ys))) / 2 * 1.2, 60.0)
         if self.view is not None:                        # zoomed or dragged: it stays where it was put
@@ -1934,7 +1980,7 @@ class PathWindow:
         c.delete("all")
         in_arena = getattr(self.app, "arena_on", False) and getattr(self.app, "arena_site", None) is not None \
             and self.app.arena_site.shown
-        if getattr(self, "_controls_for", False) != bool(in_arena) and getattr(self, "goal_button", None) is not None:
+        if getattr(self, "_controls_for", None) != bool(in_arena) and getattr(self, "goal_button", None) is not None:
             self._controls_for = bool(in_arena)
             self._fit_controls(bool(in_arena))
         if in_arena:
@@ -1998,9 +2044,13 @@ class PathWindow:
                 c.create_polygon(*[v for corner in block for v in px(*corner)], fill="" if in_arena else "#6b3726",
                                  outline=BAD if in_arena else "#d2825a", width=2, tags=("block",))       # (in an arena the
                                  #                                                          picture shows what stands there)
+            for block in sim.temp_obstacles:
+                c.create_polygon(*[v for corner in block for v in px(*corner)], fill=WARN, stipple="gray50",
+                                 outline=TEMP_COLOUR, width=2, tags=("temp_block",))
             if getattr(self, "_drawing", None) is not None:
                 (a, b) = self._drawing
-                c.create_rectangle(*px(*a), *px(*b), outline="#d2825a", dash=(4, 3), tags=("drawing",))
+                outline = TEMP_COLOUR if self.click_mode == "temp_obstacle" else "#d2825a"
+                c.create_rectangle(*px(*a), *px(*b), outline=outline, dash=(4, 3), tags=("drawing",))
         # plan (dashed grey) from the car through the waypoints
         if self.waypoints:
             line = [px(tr.x, tr.y)] + [px(x, y) for x, y in self.waypoints]
@@ -5131,8 +5181,11 @@ class Dashboard:
             self.apply_arena()
         elif was:
             if self.sim is not None:
-                self.sim.obstacles, self.sim.box = [], None
+                self.sim.obstacles, self.sim.temp_obstacles, self.sim.box = [], [], None
                 self.sim.balls.clear()
+            if self.path_window is not None and self.path_window.click_mode == "temp_obstacle":
+                self.path_window.click_mode = "ball"
+                self.path_window._show_mode()
             self.work_area = None
             self.set_work_area(*self.area_settings)
             place = load_goal(self.goal_file, constants_file("goal_area.json"))
@@ -6638,9 +6691,14 @@ class Dashboard:
             self.collect_window.stop()                  # the place it would drive back to is about to be forgotten
         self.runner.abort("path cleared")
         goal, sim, here = getattr(self, "goal", None), getattr(self, "sim", None), None
+        in_arena = bool(getattr(self, "arena_on", False) and getattr(getattr(self, "arena_site", None), "shown", False))
         if sim is not None:
-            here = (sim.x, sim.y, sim.h)                # the pretend floor, goal and all, keeps to the map
-            sim.rebase()
+            if in_arena:
+                sim.x = sim.y = sim.h = sim._yaw_zero = 0.0
+                sim.touched = sim.left_area = False
+            else:
+                here = (sim.x, sim.y, sim.h)                # the pretend floor, goal and all, keeps to the map
+                sim.rebase()
             self._yaw_resync = True
         elif goal is not None:
             here = (self.tracker.x, self.tracker.y, self.tracker.heading)
@@ -6653,7 +6711,7 @@ class Dashboard:
         if getattr(self, "work_area", None) is not None:          # the car stands at the start of the area again
             self.work_area = None
             self.set_work_area(*self.area_settings)
-        if goal is not None:                            # a place on the floor: it stays where it is
+        if goal is not None and here is not None:       # a place on the floor: it stays where it is
             self.set_goal(Goal(*in_frame((goal.x, goal.y), here), goal.radius))
         if getattr(self, "arena_on", False):                    # in an arena: the car stands at its start again
             self.apply_arena()

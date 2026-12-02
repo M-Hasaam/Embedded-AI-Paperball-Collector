@@ -22,6 +22,7 @@ FRAME_S, RESULT_S = 0.1, 0.2
 FAR_DOT_PX = 3                               # a ball is never drawn smaller than this in radius
 BLOCK_PX_CM = 5000.0                         # an obstacle's side is drawn this many pixels / ahead high
 BLOCK_SIDE, BLOCK_EDGE = (150, 78, 52), (210, 130, 90)
+TEMP_SIDE, TEMP_EDGE = (210, 150, 34), (245, 195, 65)
 GOAL_CORNERS = 72                            # the goal circle in the picture is drawn with this many
 GOAL_FILL, GOAL_EDGE, GOAL_STRENGTH = (40, 150, 70), (63, 185, 80), 0.6       # RGB, as on the map; the floor shows through
 
@@ -70,14 +71,14 @@ def goal_outline(world, width=WIDTH, height=HEIGHT):
             for ahead, left in seen]
 
 
-def block_faces(world, width=WIDTH, height=HEIGHT):
-    """[(how far ahead, corners in picture pixels)] of the upright sides of every obstacle in front of the camera, farthest first."""
+def _faces_for(world, blocks, width=WIDTH, height=HEIGHT):
+    """[(how far ahead, corners in picture pixels)] of the upright sides of `blocks` in front of the camera."""
     focal = 0.5 / math.tan(math.radians(world.dims.fov) / 2.0)
     fx, fy = forward(world.h)
     lx, ly = forward(world.h + 90.0)
     cx, cy = world.ahead(world.dims.camera)
     faces = []
-    for corners in list(world.obstacles):
+    for corners in list(blocks):
         seen = [((x - cx) * fx + (y - cy) * fy, (x - cx) * lx + (y - cy) * ly) for x, y in corners]
         for (a1, l1), (a2, l2) in zip(seen, seen[1:] + seen[:1]):
             if a1 < NEAREST_CM and a2 < NEAREST_CM:
@@ -90,7 +91,12 @@ def block_faces(world, width=WIDTH, height=HEIGHT):
                      for ahead, left in ((a1, l1), (a2, l2))]
             (x1, y1, d1), (x2, y2, d2) = floor
             faces.append(((a1 + a2) / 2.0, [(x1, y1), (x2, y2), (x2, y2 - int(BLOCK_PX_CM / d2)), (x1, y1 - int(BLOCK_PX_CM / d1))]))
-    return sorted(faces, key=lambda face: -face[0])
+    return faces
+
+
+def block_faces(world, width=WIDTH, height=HEIGHT):
+    """[(how far ahead, corners in picture pixels)] of the upright sides of every obstacle in front of the camera, farthest first."""
+    return sorted(_faces_for(world, world.obstacles, width, height), key=lambda face: -face[0])
 
 
 def _face_texture(marker_id, side_px=240):
@@ -190,14 +196,16 @@ class SimCamera:
             cv2.fillPoly(painted, corners, GOAL_FILL, cv2.LINE_AA)
             picture = cv2.addWeighted(painted, GOAL_STRENGTH, picture, 1.0 - GOAL_STRENGTH, 0)
             cv2.polylines(picture, corners, True, GOAL_EDGE, 2, cv2.LINE_AA)
-        standing = [(ahead, face, None) for ahead, face in block_faces(self.world)] + box_sides(self.world)
-        for _ahead, face, marker in sorted(standing, key=lambda thing: -thing[0]):
+        standing = ([(ahead, face, None, False) for ahead, face in _faces_for(self.world, self.world.obstacles)]
+                    + [(ahead, face, None, True) for ahead, face in _faces_for(self.world, getattr(self.world, "temp_obstacles", ()))]
+                    + [(ahead, face, marker, False) for ahead, face, marker in box_sides(self.world)])
+        for _ahead, face, marker, temp in sorted(standing, key=lambda thing: -thing[0]):
             if marker is not None:
                 _paint_side(picture, face, marker)
                 continue
             corners = [np.array(face, np.int32)]
-            cv2.fillPoly(picture, corners, BLOCK_SIDE, cv2.LINE_AA)
-            cv2.polylines(picture, corners, True, BLOCK_EDGE, 1, cv2.LINE_AA)
+            cv2.fillPoly(picture, corners, TEMP_SIDE if temp else BLOCK_SIDE, cv2.LINE_AA)
+            cv2.polylines(picture, corners, True, TEMP_EDGE if temp else BLOCK_EDGE, 1, cv2.LINE_AA)
         # every ball in view is in the picture, also those too far off for the detector: it just puts no box round them
         for ahead, across, bottom in _places(self.world, math.inf):
             radius = max(int(SIDE_PX_CM / ahead / 2.0), FAR_DOT_PX)

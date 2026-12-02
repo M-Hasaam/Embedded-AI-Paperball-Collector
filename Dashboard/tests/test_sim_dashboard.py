@@ -842,7 +842,8 @@ class RealMapTest(DashboardTest):
     def test_the_real_cars_map_has_the_goal_area_but_no_pretend_balls(self):
         self.assertEqual(self.map.click_mode, "path")
         self.assertIsNotNone(self.map.goal_button)
-        for name in ("ball_button", "random_button", "perfect_button", "settings_button", "plan_button", "obstacle_button"):
+        for name in ("ball_button", "random_button", "perfect_button", "settings_button", "plan_button",
+                     "obstacle_button", "temp_obstacle_button"):
             self.assertIsNone(getattr(self.map, name), name)
         self.assertEqual(self.map.dim_vars, {})
         self.map.goal_button.invoke()

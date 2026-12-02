@@ -50,6 +50,22 @@ class SimObstacleTest(unittest.TestCase):
         self.w.step(3.0)
         self.assertTrue(self.w.touched)
 
+    def test_temporary_obstacles_are_sensed_and_removed_separately(self):
+        w = SimWorld(perfect=True)
+        w.add_temp_obstacle((-15.0, 54.0), (15.0, 70.0))               # 40 cm past the ultrasonic sensor
+        self.assertEqual(w.obstacles, [])
+        self.assertEqual(len(w.temp_obstacles), 1)
+        self.assertEqual(w.distance_text(), "40.0")
+        self.assertEqual(w.temp_obstacle_at((0.0, 60.0)), 0)
+        self.assertIsNone(w.obstacle_at((0.0, 60.0)))
+        w.balls = [[0.0, 90.0]]
+        self.assertEqual(detections(w, random.Random(1)), [])           # hidden behind the temp obstacle
+        w.command("M45 100 3")
+        w.step(3.0)
+        self.assertTrue(w.touched)
+        picture = SimCamera(w).snapshot()[1]
+        self.assertGreater(picture.shape[0], 0)                         # rendered cleanly without error
+
     def test_leaving_the_area_is_noticed(self):
         w = SimWorld(perfect=True)
         w.area = WorkArea()

@@ -10,6 +10,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import dashboard  # noqa: E402
 from helpers.goal_area import body_inside, in_goal  # noqa: E402
 from sim_support import DashboardTest, tearDownModule  # noqa: E402,F401
 
@@ -101,12 +102,14 @@ class SetUpTest(ArenaTest):
                 self.map.area_box)
         for widget in gone:
             self.assertEqual(widget.winfo_manager(), "", str(widget))
-        for widget in (self.map.ball_button, self.map.random_button, self.app.collect_window.forget_button):
+        for widget in (self.map.ball_button, self.map.temp_obstacle_button, self.map.random_button,
+                       self.app.collect_window.forget_button):
             self.assertEqual(widget.winfo_manager(), "pack", str(widget))
         self.app.set_arena_mode(False)
         self.map.refresh(force=True)
         for widget in gone:
             self.assertEqual(widget.winfo_manager(), "pack", str(widget))
+        self.assertEqual(self.map.temp_obstacle_button.winfo_manager(), "")
 
     def test_the_way_finding_algorithm_can_be_chosen_and_the_way_is_drawn(self):
         site = self.set_up_arena()
@@ -146,6 +149,46 @@ class SetUpTest(ArenaTest):
             self.assertTrue(site.contains(ball), ball)
             self.assertIsNone(self.app.sim.obstacle_at(ball))
 
+    def test_temp_obstacles_can_be_drawn_in_orange_yellow_and_removed(self):
+        site = self.set_up_arena()
+        self.win.update()
+        self.map.refresh(force=True)
+        c = self.map.canvas
+        permanent = c.find_withtag("block")
+        self.assertEqual(len(permanent), 3)
+        self.assertEqual(c.itemcget(permanent[0], "outline"), dashboard.BAD)
+        self.map.temp_obstacle_button.invoke()
+        self.assertEqual(self.map.click_mode, "temp_obstacle")
+
+        def px_at(place):
+            cx, cy, scale, w, h = self.map.tf
+            return dict(x=int(round(w / 2 + (place[0] - cx) * scale)), y=int(round(h / 2 - (place[1] - cy) * scale)))
+
+        a, b = site.to_map((50.0, 20.0)), site.to_map((70.0, 40.0))
+        c.event_generate("<ButtonPress-1>", **px_at(a))
+        c.event_generate("<B1-Motion>", state=256, **px_at(b))
+        c.event_generate("<ButtonRelease-1>", **px_at(b))
+        self.map.refresh(force=True)
+        self.assertEqual(len(self.app.sim.temp_obstacles), 1)
+        temp_boxes = c.find_withtag("temp_block")
+        self.assertEqual(len(temp_boxes), 1)
+        self.assertEqual(c.itemcget(temp_boxes[0], "fill"), dashboard.WARN)
+        self.assertEqual(c.itemcget(temp_boxes[0], "outline"), dashboard.TEMP_COLOUR)
+        # right-clicking a permanent obstacle does not remove it; right-clicking the temp obstacle removes only it
+        perm_centre = tuple(sum(pt[k] for pt in self.app.sim.obstacles[0]) / 4 for k in (0, 1))
+        c.event_generate("<Button-3>", **px_at(perm_centre))
+        self.assertEqual(len(self.app.sim.obstacles), 3)
+        mid = site.to_map((60.0, 30.0))
+        c.event_generate("<Button-3>", **px_at(mid))
+        self.map.refresh(force=True)
+        self.assertEqual(self.app.sim.temp_obstacles, [])
+        self.assertEqual(c.find_withtag("temp_block"), ())
+        # Clear removes temp obstacles too, while keeping permanent arena obstacles
+        self.app.sim.add_temp_obstacle(a, b)
+        self.map.clear_balls_button.invoke()
+        self.assertEqual(self.app.sim.temp_obstacles, [])
+        self.assertEqual(len(self.app.sim.obstacles), 3)
+
     def test_distance_counter_tracks_how_much_the_car_moved(self):
         site = self.set_up_arena()
         self.map.refresh(force=True)
@@ -161,10 +204,14 @@ class SetUpTest(ArenaTest):
         self.assertIn(f"{moved / 100:.2f} m", self.map.pos_var.get())
         self.assertIn(f"{moved:.0f} cm", canvas.itemcget(canvas.find_withtag("distance_moved")[0], "text"))
         self.assertEqual(self.app.sensor_panel.values["moved"].get(), f"{moved:.0f} cm")
+        # Clear path resets distance moved and keeps temp obstacles in place on the arena
+        temp = site.to_map((50.0, 20.0)), site.to_map((70.0, 40.0))
+        self.app.sim.add_temp_obstacle(*temp)
         self.app.path_clear()
         self.step(0.3)
         self.map.refresh(force=True)
         self.assertAlmostEqual(self.app.tracker.total_cm, 0.0, delta=0.5)
+        self.assertEqual(len(self.app.sim.temp_obstacles), 1)
         self.assertIn("0.00 m (0 cm)", canvas.itemcget(canvas.find_withtag("distance_moved")[0], "text"))
 
 
@@ -214,6 +261,28 @@ class TemporaryObstacleTest(ArenaTest):
         self.assertIn("coming back to", log)
         self.assertEqual(site.struck, set())                  # the stretch is used again
         self.assertEqual(list(window.temporary), [])
+
+    def test_added_temp_obstacle_box_is_noted_avoided_and_logged_with_distance(self):
+        site = self.set_up_arena()
+        self.put_balls()
+        sim, window = self.app.sim, self.app.collect_window
+        sim.add_temp_obstacle(site.to_map((55.0, 5.0)), site.to_map((65.0, 35.0)))
+        self.assertTrue(window.collect(), window.status_var.get())
+        removed = []
+
+        def watch():
+            if window.temporary and not removed:
+                self.map.refresh(force=True)
+                self.assertEqual(len(self.map.canvas.find_withtag("temp_block")), 1)
+                sim.temp_obstacles.clear()
+                removed.append(1)
+        finished = self.step_until(lambda: not window.active, 1200.0, dt=0.05, watch=watch)
+        log = (self.folder / "collect_log.txt").read_text(encoding="utf-8")
+        self.assertTrue(finished, window.status_var.get())
+        self.assertTrue(removed)
+        self.assertIn("something temporary at", log)
+        self.assertIn("distance: moved", log)
+        self.assertGreater(window.moved_cm(), 100.0)
 
 
 class RunTest(ArenaTest):
