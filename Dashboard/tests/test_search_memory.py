@@ -17,6 +17,29 @@ def cell_at(memory, x, y):
     return memory.cell_of(x, y) in memory.cells
 
 
+class MovingLookTest(unittest.TestCase):
+    def setUp(self):
+        self.memory = SearchMemory()
+
+    def test_a_picture_from_a_driving_car_notes_the_ball_but_marks_no_floor(self):
+        self.memory.look((0.0, 0.0, 0.0), D, [(0.0, 100.0, 82.0, True)], moving=True)
+        self.assertEqual(len(self.memory.balls), 1)
+        self.assertEqual(len(self.memory.cells), 0)
+
+    def test_its_place_is_less_sure_than_from_a_standing_car(self):
+        self.memory.look((0.0, 0.0, 0.0), D, [(0.0, 100.0, 82.0, True)])
+        still = self.memory.balls[0].spread
+        other = SearchMemory()
+        other.look((0.0, 0.0, 0.0), D, [(0.0, 100.0, 82.0, True)], moving=True)
+        self.assertGreater(other.balls[0].spread, still)
+
+    def test_a_ball_not_in_a_driving_picture_is_not_counted_missing(self):
+        self.memory.look((0.0, 0.0, 0.0), D, [(0.0, 70.0, 52.0, True)])
+        for _ in range(5):
+            self.memory.look((0.0, 0.0, 0.0), D, [], moving=True)
+        self.assertEqual(len(self.memory.balls), 1)
+
+
 class CoverageTest(unittest.TestCase):
     def setUp(self):
         self.memory = SearchMemory()
@@ -24,7 +47,8 @@ class CoverageTest(unittest.TestCase):
     def test_a_look_marks_the_wedge_in_front_of_the_camera(self):
         self.memory.look((0.0, 0.0, 0.0), D, [])
         self.assertTrue(cell_at(self.memory, 0.0, 60.0))
-        self.assertTrue(cell_at(self.memory, 0.0, 130.0))                 # 18 + 120 = 138 cm ahead of the car is the farthest
+        self.assertTrue(cell_at(self.memory, 0.0, 110.0))                 # 18 + 100 = 118 cm ahead of the car is the farthest
+        self.assertFalse(cell_at(self.memory, 0.0, 130.0))
         self.assertTrue(cell_at(self.memory, 30.0, 100.0))                # 17 degrees to the right
         self.assertFalse(cell_at(self.memory, 0.0, 150.0))
         self.assertFalse(cell_at(self.memory, 0.0, -40.0))                # behind

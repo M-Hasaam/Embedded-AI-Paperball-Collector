@@ -81,9 +81,9 @@ class LoadersTest(unittest.TestCase):
 
     def test_the_numbers_of_the_approach(self):
         self.assertEqual(calibration.load_approach(self.dir / "none.json"),
-                         {"size_cm_px": 3000.0, "turn_short_deg": 1.0, "camera_margin_cm": 5.0, "look_range_cm": 120.0})
+                         {"size_cm_px": 3000.0, "turn_short_deg": 1.0, "camera_margin_cm": 5.0, "look_range_cm": 100.0})
         path = self.write("approach.json", '{"size_cm_px": 3500, "turn_short_deg": 1.5, "camera_margin_cm": 3, "other": 1}')
-        self.assertEqual(calibration.load_approach(path), {"size_cm_px": 3500.0, "turn_short_deg": 1.5, "camera_margin_cm": 3.0, "look_range_cm": 120.0})
+        self.assertEqual(calibration.load_approach(path), {"size_cm_px": 3500.0, "turn_short_deg": 1.5, "camera_margin_cm": 3.0, "look_range_cm": 100.0})
         path = self.write("approach.json", '{"size_cm_px": -1, "turn_short_deg": "a"}')
         self.assertEqual(calibration.load_approach(path)["size_cm_px"], 3000.0)
 

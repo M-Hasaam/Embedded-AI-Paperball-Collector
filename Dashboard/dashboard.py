@@ -961,7 +961,7 @@ class PathWindow:
     DRAG_PX = 5                 # the pointer must move this far for a press to be a drag instead of a click
     GOAL_RADIUS_CM, GOAL_LEAST_CM, GOAL_MOST_CM = 10.0, 8.0, 100.0
     BALL_DRAWN_CM = 2.5         # a paper ball's radius on the map
-    BALL_AREA_CM = 20.0         # the least radius of the blue area drawn round a ball that was seen
+    BALL_AREA_CM, BALL_AREA_MOST_CM = 12.0, 30.0       # the radius of the light blue area drawn round a ball that was seen: least, most
     BALL_CLICK_PX = 10          # a click this near a ball (or within 6 cm) takes it away
     DIM_FIELDS = ((("length", "Body length"), ("width", "width"), ("claw", "claw ahead"), ("ultrasonic", "ultrasonic")),
                   (("gripper_sensor", "Gripper sensor"), ("camera", "camera"), ("fov", "view \u00b0"), ("camera_range", "sees to")))
@@ -1701,12 +1701,14 @@ class PathWindow:
             for ball in memory.balls:
                 bx, by = px(ball.x, ball.y)
                 size = max(ball.spread * scale, 5.0)
-                area = max(ball.spread * scale, self.BALL_AREA_CM * scale)      # the floor the ball was seen on, in blue
-                c.create_oval(bx - area, by - area, bx + area, by + area, fill=ACCENT, outline="", stipple="gray50",
+                area = min(max(ball.spread, self.BALL_AREA_CM), self.BALL_AREA_MOST_CM) * scale      # the floor it was seen on, in light blue
+                c.create_oval(bx - area, by - area, bx + area, by + area, fill=ACCENT, outline="", stipple="gray12",
                               tags=("remembered", "area"))
-                c.create_oval(bx - size, by - size, bx + size, by + size, outline=ACCENT, width=3 if ball is target else 2,
+                c.create_oval(bx - size, by - size, bx + size, by + size, outline=ACCENT, width=2 if ball is target else 1,
                               tags=("remembered", "ring"))
                 c.create_oval(bx - 2, by - 2, bx + 2, by + 2, fill=ACCENT, outline="", tags=("remembered",))
+            c.tag_lower("remembered&&area")      # under the car, the balls and the path: the colour never hides them
+            c.tag_lower("searched")              # and the green under that
         left = list(getattr(getattr(getattr(self.app, "collect_window", None), "world", None), "skipped", ()))
         for place in left:                       # balls Collect gave up on (out of reach, beside the goal): not to be driven to
             bx, by = px(*place)
@@ -3412,6 +3414,7 @@ class CollectWindow:
         self.memory = SearchMemory() if self.memory_var.get() else None
         self._target, self._still_pose, self._remembered_frame = None, None, None
         self._still_since = (time.monotonic() if now is None else now) - 1.0       # the car stands still as Collect is pressed
+        self._last_heading, self._turned_at = None, -1e9
         if self._drive_back_inside():
             pass                                              # the approach starts when the car is back inside
         elif not self._new_approach(time.monotonic() if now is None else now):
@@ -3654,29 +3657,52 @@ class CollectWindow:
 
     # ---- the memory: where to go next -------------------------------------
     STILL_S = 0.5                    # the car must have stood still this long, and the picture be taken after, to count as a look
+    MOVING_NEAR_CM = 40.0            # from a driving car, a ball nearer than this is not noted: where it is cannot be told well enough
+    TURNED_S = 0.6                   # ... and for this long after it has turned, until a picture from the new heading comes
+    TURNING_DEG_S = 6.0              # turning faster than this, a picture is too far from where the car is to note a ball from
 
     def _remember(self, now):
         """While the car stands still looking, every new picture marks the floor it shows and the balls in it."""
         memory, approach = self.memory, self.approach
-        if memory is None or approach is None:
+        carrying = self.delivery is not None or self._to_spot       # driving with a ball to the goal, or to a spot
+        if memory is None or (approach is None and not carrying):
             return
         pose = self.car.position()
-        still = self._still_pose
+        if self._last_heading is not None and abs(wrap180(pose[2] - self._last_heading)) > 0.5:
+            self._turned_at = now                                  # the car is turning: the newest picture is from another heading
+        self._last_heading = pose[2]
+        still, moving = self._still_pose, False
         if still is None:
             self._still_pose = pose                           # as Collect is pressed the car stands still
         elif (self.car.motion_active() or math.hypot(pose[0] - still[0], pose[1] - still[1]) > 0.8
                 or abs(wrap180(pose[2] - still[2])) > 0.8):
             self._still_pose, self._still_since = pose, now
-            return
+            moving = True
         picture = self.world.picture()
-        if (not approach.looking() or picture is None or picture[0] == self._remembered_frame or now - self._still_since < self.STILL_S
+        if picture is None or picture[0] == self._remembered_frame:
+            return
+        if moving:
+            # Driving: the balls in the picture are noted (the ball picked up is not in the picture, and a ball seen on the way is one
+            # more to come back for), but the floor is not marked and no ball is counted missing: where the car was is less sure.
+            if abs(self.app.gz) > self.TURNING_DEG_S or now - self._turned_at < self.TURNED_S:
+                return
+            self._remembered_frame = picture[0]
+            self._note_balls(pose, moving=True)
+            return
+        if (approach is None or not approach.looking() or now - self._still_since < self.STILL_S
                 or picture[1] < self._still_since + 0.3):
             return
         self._remembered_frame = picture[0]
+        self._note_balls(pose, moving=False)
+
+    def _note_balls(self, pose, moving):
         fence = self._fence()
         t = self.app.tracker
         hides = None if fence is None else (lambda place: fence.hides(place, (t.x, t.y, t.heading)))
-        memory.look(pose, self.app.dims, self.world.places(), hides)
+        places = self.world.places()
+        if moving:                       # a ball right by the claw seen from a driving car is the one being picked or let go: not a new one
+            places = [p for p in places if p[2] >= self.MOVING_NEAR_CM]
+        self.memory.look(pose, self.app.dims, places, hides, moving=moving)
 
     def _memory_text(self):
         area = getattr(self.app, "work_area", None)

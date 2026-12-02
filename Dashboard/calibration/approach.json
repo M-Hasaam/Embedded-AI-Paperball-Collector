@@ -2,5 +2,5 @@
   "size_cm_px": 3000.0,
   "turn_short_deg": 1.0,
   "camera_margin_cm": 5.0,
-  "look_range_cm": 120.0
+  "look_range_cm": 100.0
 }
