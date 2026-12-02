@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import dashboard  # noqa: E402
 from helpers.car_dims import CarDims  # noqa: E402
-from helpers.fence import Fence, fence_of  # noqa: E402
+from helpers.fence import CLAMP_SPARE_CM, Fence, fence_of  # noqa: E402
 from helpers.goal_area import Goal, crosses, keepout, way_round  # noqa: E402
 from helpers.goal_guard import GoalGuardCar  # noqa: E402
 from helpers.work_area import WorkArea, inset, load_area_settings  # noqa: E402
@@ -45,7 +45,7 @@ class FenceTest(unittest.TestCase):
     def test_places_are_brought_where_the_car_may_stand(self):
         fence = Fence(D, goal=Goal(0.0, 100.0, 20.0), area=A)
         self.assertAlmostEqual(fence.clamp((500, 100))[0], 200 - inset(D))
-        self.assertAlmostEqual(math.dist(fence.clamp((0, 110)), (0, 100)), keepout(fence.goal, D))
+        self.assertAlmostEqual(math.dist(fence.clamp((0, 110)), (0, 100)), keepout(fence.goal, D) + CLAMP_SPARE_CM)     # a little beyond it
         self.assertEqual(fence.clamp((100, 300)), (100, 300))
 
     def test_a_place_by_a_goal_against_the_edge_is_never_pulled_back_into_it(self):

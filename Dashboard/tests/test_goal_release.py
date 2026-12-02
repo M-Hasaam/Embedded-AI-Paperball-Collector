@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dashboard  # noqa: E402
 from helpers.ball_approach import Reading  # noqa: E402
 from helpers.car_dims import CarDims  # noqa: E402
-from helpers.fence import Fence  # noqa: E402
+from helpers.fence import CLAMP_SPARE_CM, Fence  # noqa: E402
 from helpers.goal_area import Goal, crosses, keepout  # noqa: E402
 from helpers.goal_guard import GoalGuardCar, GoalGuardPlayer  # noqa: E402
 from helpers.moves import arm_step, drive_step, forward_cm, new_move, turn_step  # noqa: E402
@@ -219,7 +219,7 @@ class DashboardKeepsOutTest(DashboardTest):
         self.assert_clear((0.0, 0.0), *points)
         self.assertIn((0.0, 180.0), points)
         last = points[-1]
-        self.assertAlmostEqual(((last[0] - 0) ** 2 + (last[1] - 100) ** 2) ** 0.5, keepout(self.app.goal, self.app.dims))
+        self.assertAlmostEqual(((last[0] - 0) ** 2 + (last[1] - 100) ** 2) ** 0.5, keepout(self.app.goal, self.app.dims) + CLAMP_SPARE_CM)
 
     def test_the_way_back_goes_round_and_keeps_its_corners_straight(self):
         self.at(0.0, 180.0)

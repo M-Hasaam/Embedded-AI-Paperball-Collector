@@ -10,6 +10,7 @@ from helpers.work_area import inset
 GOAL_MARGIN_CM = 8.0          # a ball judged this close outside the goal area counts as in it (the estimate is rough)
 BACK_OFF_CM = 6.0             # the car backs off this far after releasing: the release place must leave room for that
 TRY_EVERY_DEG = 15            # looking for a release place round the goal area
+CLAMP_SPARE_CM = 3.0          # a place moved out of the goal area is put this far beyond its keep-out (the car stops a little off)
 
 
 class Fence:
@@ -48,7 +49,14 @@ class Fence:
         """The nearest place the car may drive to; None when the goal area and the work area leave none by it."""
         wanted = tuple(place)
         if self._in_goal(place):
-            place = release_pose((place[0], place[1], 0.0), self.goal, self.dims)[:2]
+            # out to the keep-out and a little beyond it: a car that stops a centimetre short, or turns on the spot there, must not
+            # reach into the circle with a corner
+            ux, uy = place[0] - self.goal.x, place[1] - self.goal.y
+            away = math.hypot(ux, uy)
+            if away < 1e-6:
+                ux, uy, away = 0.0, -1.0, 1.0
+            radius = keepout(self.goal, self.dims) + CLAMP_SPARE_CM
+            place = (self.goal.x + ux / away * radius, self.goal.y + uy / away * radius)
         if self.area is None:
             return tuple(place)
         place = self.area.clamp(place, self.dims)
