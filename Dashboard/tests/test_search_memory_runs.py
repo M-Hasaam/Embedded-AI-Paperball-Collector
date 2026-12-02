@@ -210,6 +210,24 @@ class OnTheMapTest(DashboardTest):
         width = self.canvas.bbox(widest)[2] - self.canvas.bbox(widest)[0]
         self.assertAlmostEqual(width / 2.0, max(ball.spread * scale, 5.0), delta=3.0)
 
+    def test_a_ball_that_was_left_is_an_orange_x_not_a_blue_circle(self):
+        self.assertTrue(self.window.collect())
+        self.step(3.0)
+        self.window.world.skipped.append((-150.0, 40.0))
+        self.map.refresh(force=True)
+        left = self.canvas.find_withtag("left")
+        self.assertTrue(left)
+        ring = next(i for i in left if self.canvas.type(i) == "oval")
+        self.assertNotEqual(self.canvas.itemcget(ring, "outline"), ACCENT)
+        self.assertNotIn("remembered", self.canvas.gettags(ring))
+        words = " ".join(self.canvas.itemcget(i, "text") for i in self.canvas.find_withtag("legend_left"))
+        self.assertIn("left", words)
+
+    def test_nothing_left_means_no_orange_mark(self):
+        self.assertTrue(self.window.collect())
+        self.step(3.0)
+        self.assertEqual(self.drawn("left"), ())
+
     def test_a_legend_says_what_the_colours_mean(self):
         self.assertTrue(self.window.collect())
         self.step(3.0)

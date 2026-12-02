@@ -1562,6 +1562,9 @@ class PathWindow:
         if memory is not None:
             xs += [b.x for b in memory.balls]
             ys += [b.y for b in memory.balls]
+        left_places = list(getattr(getattr(getattr(self.app, "collect_window", None), "world", None), "skipped", ()))
+        xs += [p[0] for p in left_places]
+        ys += [p[1] for p in left_places]
         if sim is not None:
             xs += [ball[0] for ball in sim.balls] + [x for block in sim.obstacles for x, _ in block]
             ys += [ball[1] for ball in sim.balls] + [y for block in sim.obstacles for _, y in block]
@@ -1686,6 +1689,15 @@ class PathWindow:
                 c.create_oval(bx - size, by - size, bx + size, by + size, outline=ACCENT, width=3 if ball is target else 2,
                               tags=("remembered", "ring"))
                 c.create_oval(bx - 2, by - 2, bx + 2, by + 2, fill=ACCENT, outline="", tags=("remembered",))
+        left = list(getattr(getattr(getattr(self.app, "collect_window", None), "world", None), "skipped", ()))
+        for place in left:                       # balls Collect gave up on (out of reach, beside the goal): not to be driven to
+            bx, by = px(*place)
+            c.create_oval(bx - 8, by - 8, bx + 8, by + 8, outline=WARN, width=2, dash=(3, 2), tags=("left", "ring"))
+            c.create_line(bx - 5, by - 5, bx + 5, by + 5, fill=WARN, width=2, tags=("left",))
+            c.create_line(bx - 5, by + 5, bx + 5, by - 5, fill=WARN, width=2, tags=("left",))
+        if left:
+            c.create_text(w / 2, h - 30, anchor="s", fill=WARN, font=(FONT, 8), tags=("left", "legend_left"),
+                          text="orange x: a ball Collect left where it lay (it could not be reached)")
         seen = getattr(self.app, "balls_seen", None)
         for place in (seen(now) if seen is not None else ()):
             bx, by = px(*place)
