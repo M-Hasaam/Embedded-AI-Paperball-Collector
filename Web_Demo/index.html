@@ -20,8 +20,8 @@
   /* Model download: starts at once (in parallel with the ONNX engine), shows progress, and is kept on the phone so it is only downloaded once.
      Bump REV when a model file changes. Sizes are the exact file sizes (the server sends the file compressed, so Content-Length would be wrong for the progress bar). */
   (function () {
-    var REV = '2026-11-15-w16';
-    var FILES = { 'v2.1': 'models/paperball-v2.1.onnx', 'v2.0': 'models/paperball-v2.0.onnx' };
+    var REV = '2026-12-02-w16';
+    var FILES = { 'v2.1': 'models/paperball-v2.1.onnx', 'v2.0': 'models/paperball-v2.0.onnx', 'v2.2': 'models/paperball-v2.2.onnx' };
     var inflight = {};
     function key(url) { return url + '?rev=' + REV; }
     window.paperballModel = function (url, onProgress) {
@@ -330,6 +330,8 @@ const MODELS = [
     note: 'Trained with extra synthetic "paper ball next to other balls" pictures. Copes better with floors it has not seen.' },
   { id: 'v2.0', file: 'models/paperball-v2.0.onnx', bytes: 5408186,
     note: 'First v2 release. Very few false boxes on plain floors, but it can miss balls on floors it has not seen.' },
+  { id: 'v2.2', file: 'models/paperball-v2.2.onnx', bytes: 5404971,
+    note: 'v2.1 data plus 87 hand-checked pictures from the car's own camera (a marble floor). Newer and still being tested: it may draw boxes on white objects.' },
 ];
 const custom = params.get('model');                       // ?model=v2.0, or ?model=<url of another .onnx>
 if (custom && !MODELS.some(m => m.id === custom) && custom.includes('.onnx')) MODELS.push({ id: 'custom', file: custom, note: 'Model from the address (?model=).' });
