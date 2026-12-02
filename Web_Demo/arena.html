@@ -1,0 +1,571 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Arena obstacle finder | Muhammad Hasaam</title>
+<meta name="description" content="Finds a taped floor rectangle in a photo and marks the obstacles on it, entirely in your browser.">
+<link rel="icon" href="icon.svg" type="image/svg+xml" sizes="any">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;900&family=Geist+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<script>
+  /* same theme key as the portfolio (same origin once deployed): dark unless the visitor chose light there */
+  try { if ((localStorage.getItem('portfolio-theme') || 'dark') !== 'dark') document.documentElement.classList.remove('dark'); } catch (e) {}
+</script>
+<style>
+  /* Colours, fonts and shapes copied from the portfolio (Tailwind zinc / neutral, Geist, 28px cards) */
+  :root {
+    --bg:#ffffff; --fg:#09090b; --muted:#737373; --muted2:#a3a3a3;
+    --card:#ffffff; --line:#e5e5e5; --line2:#d4d4d4; --hover:#f5f5f5; --chip:#fafafa;
+    --btn-bg:#171717; --btn-fg:#ffffff; --btn-line:#262626; --btn-hover:#262626;
+    --head-bg:rgba(255,255,255,.8); --head-line:rgba(0,0,0,.15); --head-shadow:0 10px 30px rgba(0,0,0,.15);
+    --logo-bg:#000; --logo-fg:#fff; --warn:#b36b00; --detect:#0a8f4a;
+  }
+  .dark {
+    --bg:#09090b; --fg:#f4f4f5; --muted:#a1a1aa; --muted2:#71717a;
+    --card:rgba(9,9,11,.45); --line:rgba(39,39,42,.8); --line2:#3f3f46; --hover:#18181b; --chip:#18181b;
+    --btn-bg:#ffffff; --btn-fg:#0a0a0a; --btn-line:rgba(255,255,255,.5); --btn-hover:#f4f4f5;
+    --head-bg:rgba(0,0,0,.7); --head-line:rgba(255,255,255,.4); --head-shadow:0 10px 30px rgba(255,255,255,.15);
+    --logo-bg:#fff; --logo-fg:#000; --warn:#ffb020; --detect:#3ddc84;
+  }
+  * { box-sizing:border-box; }
+  html { scroll-behavior:smooth; }
+  body { margin:0; background:var(--bg); color:var(--fg); font-family:'Geist',-apple-system,system-ui,'Segoe UI',Arial,sans-serif;
+         font-size:16px; line-height:1.5; transition:background-color .3s ease,color .3s ease; -webkit-font-smoothing:antialiased; }
+  ::selection { background:var(--fg); color:var(--bg); }
+  .mono { font-family:'Geist Mono',ui-monospace,Menlo,Consolas,monospace; }
+
+  /* floating capsule header, like the portfolio navbar */
+  header { position:fixed; top:24px; left:50%; transform:translateX(-50%); z-index:50; display:flex; align-items:center; gap:24px;
+           padding:8px 16px 8px 8px; border-radius:9999px; background:var(--head-bg); border:1px solid var(--head-line);
+           backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); box-shadow:var(--head-shadow); transition:all .3s ease; max-width:calc(100vw - 24px); }
+  .logo { width:40px; height:40px; border-radius:50%; background:var(--logo-bg); color:var(--logo-fg); display:flex; align-items:center; justify-content:center;
+          font-family:'Geist Mono',monospace; font-weight:700; font-size:18px; text-decoration:none; flex-shrink:0; transition:transform 1.2s ease; }
+  .logo:hover { transform:rotate(360deg); }
+  header nav { display:flex; align-items:center; gap:4px; }
+  header nav a { font-family:'Geist Mono',monospace; font-weight:700; font-size:12px; letter-spacing:.05em; text-transform:uppercase; text-decoration:none;
+          color:var(--muted); padding:8px 14px; border-radius:9999px; border:1px solid transparent; white-space:nowrap; transition:all .2s ease; }
+  header nav a:hover { color:var(--fg); border-color:var(--head-line); }
+  header nav a.active { background:var(--logo-bg); color:var(--logo-fg); }
+  #themeBtn { appearance:none; border:0; background:transparent; color:var(--muted); width:34px; height:34px; border-radius:50%; cursor:pointer;
+              display:flex; align-items:center; justify-content:center; padding:0; min-height:0; }
+  #themeBtn:hover { color:var(--fg); background:var(--hover); }
+  #themeBtn svg { width:16px; height:16px; stroke:currentColor; fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  @media (max-width:640px) { header nav a.hide-s { display:none; } header { gap:10px; } }
+
+  main { max-width:760px; margin:0 auto; padding:112px 20px calc(48px + env(safe-area-inset-bottom)); }
+  .eyebrow { display:flex; align-items:center; gap:8px; font-family:'Geist Mono',monospace; font-size:12px; font-weight:700; letter-spacing:.15em;
+             text-transform:uppercase; color:var(--muted); margin:0 0 12px; }
+  .eyebrow svg { width:14px; height:14px; stroke:var(--fg); fill:none; stroke-width:2.5; stroke-linecap:round; stroke-linejoin:round; }
+  h1 { font-size:clamp(2rem,7vw,3rem); font-weight:900; letter-spacing:-.02em; line-height:1.05; margin:0; }
+  @media (max-width:640px) { h1 { font-size:clamp(1.15rem,6.2vw,2rem); white-space:nowrap; } }   /* the title stays on one line on a phone */
+  .sub { color:var(--muted); margin:14px 0 20px; max-width:34em; }
+  .links { display:flex; flex-wrap:wrap; gap:10px; margin:0 0 24px; }
+  a { color:var(--fg); text-underline-offset:4px; }
+  .links a { display:inline-flex; align-items:center; gap:10px; min-height:44px; padding:0 18px; border-radius:12px; border:1px solid var(--line2); background:transparent;
+             color:var(--fg); text-decoration:none; font-family:'Geist Mono',monospace; font-size:12px; font-weight:700; letter-spacing:.05em; text-transform:uppercase; transition:all .25s ease; }
+  .links a:hover { background:var(--hover); border-color:var(--muted2); }
+  .links svg { width:16px; height:16px; flex-shrink:0; stroke:currentColor; fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  .links svg.gh { fill:currentColor; stroke:none; }
+  .links .short { display:none; }
+  /* phone: the three buttons share one row, with short labels */
+  @media (max-width:640px) {
+    .links { flex-wrap:nowrap; gap:8px; }
+    .links a { flex:1 1 0; min-width:0; justify-content:center; padding:0 8px; gap:6px; font-size:11px; }
+    .links .long { display:none; }
+    .links .short { display:inline; }
+  }
+
+  .view { position:relative; background:#000; border-radius:28px; overflow:hidden; border:1px solid var(--line); box-shadow:0 1px 2px rgba(0,0,0,.05); }
+  canvas { display:block; width:100%; height:auto; max-height:68vh; object-fit:contain; background:#000; }   /* tall portrait cameras: keep the counts below visible without scrolling */
+  /* idle state: an example result instead of an empty black box, until the camera or a photo starts */
+  .view.idle { aspect-ratio:3/4; }
+  @media (min-width:641px) { .view.idle { aspect-ratio:1/1; } }
+  .view.idle canvas { display:none; }
+  .empty { position:absolute; inset:0; }
+  .slide { position:absolute; inset:0; margin:0; opacity:0; transition:opacity .8s ease; }
+  .slide.on { opacity:1; }
+  .slide img { display:block; width:100%; height:100%; object-fit:cover; filter:brightness(.9); }
+  .cap-row { display:flex; align-items:center; justify-content:space-between; width:100%; }
+  .dots { display:flex; align-items:center; gap:8px; }
+  .dots button { position:relative; appearance:none; min-height:0; width:8px; height:8px; padding:0; border:0; border-radius:9999px; background:rgba(255,255,255,.45); cursor:pointer; transition:all .3s ease; }
+  .dots button::after { content:""; position:absolute; inset:-10px -4px; }
+  .dots button.on { width:22px; background:#fff; }
+  .dots button:hover:not(:disabled) { background:#fff; }
+  .empty-cap { position:absolute; left:0; right:0; bottom:0; padding:56px 20px 18px; display:flex; flex-direction:column; align-items:flex-start; gap:8px;
+               background:linear-gradient(to top, rgba(0,0,0,.88), rgba(0,0,0,0)); color:#e4e4e7; font-size:.92rem; text-align:left; }
+  .chip { font-family:'Geist Mono',monospace; font-size:10px; font-weight:700; letter-spacing:.14em; text-transform:uppercase; padding:4px 10px; border-radius:9999px;
+          border:1px solid rgba(255,255,255,.4); background:rgba(0,0,0,.45); }
+  #status { color:var(--muted); font-family:'Geist Mono',monospace; font-size:12px; margin:12px 4px 0; min-height:1.3em; }
+  @media (max-width:640px) { #status { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } }   /* one line on a phone */
+  #status.err { color:var(--warn); }
+
+  .row { display:flex; flex-wrap:wrap; gap:10px; margin:16px 0; }
+  button, .btn { appearance:none; display:inline-flex; align-items:center; justify-content:center; gap:10px; min-height:46px; padding:0 24px; border-radius:12px;
+                 border:1px solid var(--line2); background:transparent; color:var(--fg); font-family:'Geist Mono',monospace; font-size:12px; font-weight:700;
+                 letter-spacing:.05em; cursor:pointer; transition:all .25s ease; }
+  button:hover:not(:disabled), .btn:hover { background:var(--hover); }
+  button.primary { background:var(--btn-bg); color:var(--btn-fg); border-color:var(--btn-line); box-shadow:0 1px 2px rgba(0,0,0,.08); }
+  button.primary:hover:not(:disabled) { background:var(--btn-hover); }
+  button:disabled { opacity:.45; cursor:default; }
+  input[type=file] { display:none; }
+  .only-mobile { display:none !important; }
+  @media (max-width:640px) { .only-mobile { display:inline-flex !important; } .only-desktop { display:none !important; } .row > button { flex:1 1 0; } }
+  .bar { height:4px; border-radius:4px; background:var(--line); margin:8px 4px 0; overflow:hidden; }
+  .bar[hidden] { display:none; }
+  .bar i { display:block; height:100%; width:0; background:var(--fg); transition:width .15s ease; }
+
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:20px; padding:16px 20px; margin-top:12px; }
+  .panel > b { font-family:'Geist Mono',monospace; font-size:12px; letter-spacing:.1em; text-transform:uppercase; }
+  .slider { display:flex; align-items:center; gap:14px; }
+  .slider > span { font-family:'Geist Mono',monospace; font-size:12px; font-weight:700; letter-spacing:.1em; text-transform:uppercase; color:var(--muted); }
+  .slider input[type=range] { flex:1; min-height:32px; accent-color:var(--fg); }
+  .slider b { font-family:'Geist Mono',monospace; }
+  select { flex:1; min-height:44px; font-family:'Geist Mono',monospace; font-size:13px; font-weight:700; color:var(--fg); background:var(--chip);
+           border:1px solid var(--line2); border-radius:12px; padding:0 12px; }
+  .note { color:var(--muted); font-size:.85rem; margin:10px 0 0; }
+  .stats { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; text-align:center; }
+  .stats b { display:block; font-family:'Geist Mono',monospace; font-size:1.6rem; font-weight:700; }
+  .stats.live { margin-top:12px; padding:12px 16px; }
+  .stats.live b { font-size:1.5rem; line-height:1.2; }
+  .stats span { color:var(--muted); font-family:'Geist Mono',monospace; font-size:11px; letter-spacing:.08em; text-transform:uppercase; }
+  ul { margin:10px 0 0 18px; padding:0; color:var(--muted); font-size:.9rem; }
+  li { margin:4px 0; }
+  footer { color:var(--muted2); font-size:.8rem; margin-top:28px; line-height:1.6; }
+</style>
+<style>
+  .panel img { display:block; max-width:100%; max-height:80vh; margin:12px auto 0; border-radius:12px; }
+  .panel .row { margin-top:0; }
+  .row .btn { flex:1 1 200px; }
+  .slider > span { min-width:8em; }
+  input[type=number] { flex:1; min-width:0; min-height:44px; margin:4px 0; font:700 13px 'Geist Mono',monospace; color:var(--fg); background:var(--chip);
+                       border:1px solid var(--line2); border-radius:12px; padding:0 12px; }
+  .step h2 { display:flex; align-items:center; gap:10px; margin:0; font-size:1.05rem; }
+  .step h2 i { display:flex; align-items:center; justify-content:center; width:28px; height:28px; border-radius:50%; background:var(--logo-bg); color:var(--logo-fg);
+               font:700 13px 'Geist Mono',monospace; }
+  .step.done h2 i { background:var(--detect); color:#000; }
+  .step img { height:220px; width:100%; object-fit:contain; background:#000; }
+  .step img[hidden] { display:none; }
+  .step .state { margin:10px 0 0; color:var(--muted); font:12px 'Geist Mono',monospace; }
+  .step.done .state { color:var(--detect); }
+  .step .row { flex-wrap:nowrap; margin:10px 0 0; }
+  .step .row > * { flex:1 1 0; }
+  /* the camera takes the whole screen, above the tabs */
+  .shutter { position:fixed; inset:0; z-index:100; display:flex; flex-direction:column; background:#000; color:#fff;
+             padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  .shutter[hidden] { display:none; }
+  .shutter p { margin:0; padding:16px 20px; text-align:center; font-weight:600; }
+  .shutter video { flex:1; min-height:0; width:100%; object-fit:contain; }      /* the whole frame: all 4 corners must show */
+  .bar3 { display:grid; grid-template-columns:1fr auto 1fr; align-items:center; justify-items:center; padding:16px 12px 22px; }
+  .bar3 button { color:#fff; border-color:rgba(255,255,255,.4); }
+  .bar3 button:hover:not(:disabled) { background:#27272a; }
+  #shootBtn, #shootBtn:hover:not(:disabled) { width:76px; height:76px; padding:0; border-radius:50%; background:#fff; border:5px solid #71717a; }
+  .example { margin:0; }
+  .example[hidden] { display:none; }
+  .example > img { display:block; width:100%; max-height:52vh; object-fit:contain; }
+  .example figcaption { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; padding:12px 16px; color:#e4e4e7; font-size:.85rem; }
+  .example button { color:#fff; border-color:rgba(255,255,255,.4); }
+  .example button:hover:not(:disabled) { background:#27272a; }
+  /* bottom tab bar: switches between the two pages, within reach of a thumb */
+  .tabs { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(12px + env(safe-area-inset-bottom)); z-index:60; display:grid; grid-template-columns:1fr 1fr; gap:4px;
+          width:min(360px, calc(100vw - 24px)); padding:6px; border-radius:22px; background:var(--head-bg); border:1px solid var(--head-line);
+          backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); box-shadow:var(--head-shadow); }
+  .tabs a { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; min-height:52px; border-radius:16px; text-decoration:none;
+            color:var(--muted); font-family:'Geist Mono',monospace; font-size:11px; font-weight:700; letter-spacing:.05em; text-transform:uppercase; }
+  .tabs a[aria-current] { background:var(--logo-bg); color:var(--logo-fg); }
+  .tabs svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  body main { padding-bottom:calc(112px + env(safe-area-inset-bottom)); }          /* nothing ends up under the tabs */
+  #status { white-space:normal; overflow:visible; }                 /* these messages must be readable in full on a phone */
+  button.busy::before { content:""; width:16px; height:16px; border-radius:50%; border:2px solid currentColor; border-right-color:transparent;
+                        animation:spin .8s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  /* start-up reports no progress: a stripe keeps moving so it does not look frozen (transform runs on while the page is busy) */
+  .bar.starting { position:relative; }
+  .bar.starting::after { content:""; position:absolute; top:0; bottom:0; left:0; width:30%; background:var(--detect); animation:slide 1.2s linear infinite; }
+  @keyframes slide { from { transform:translateX(-100%); } to { transform:translateX(340%); } }
+  .graph .slider { margin-top:8px; }
+  .graph select { min-width:0; }
+  .graph img[hidden] { display:none; }
+  .check { display:flex; align-items:center; gap:10px; min-height:44px; font-size:.9rem; }
+  .check input { width:20px; height:20px; accent-color:var(--detect); }
+  .note.bad { color:var(--warn); }
+  a.save { display:flex; margin-top:10px; text-decoration:none; }
+  #graphSaves[hidden] { display:none; }
+  #applyBtn { display:flex; width:100%; margin-top:6px; }
+  #graphBar[hidden] { display:none; }
+  .graph .slider { flex-wrap:wrap; gap:4px 14px; }
+  .graph .slider > span { min-width:9em; }
+  .graph .slider > input, .graph .slider > select { flex:1 1 9em; }
+</style>
+</head>
+<body>
+<header>
+  <a class="logo" href="https://m-hasaam.github.io/" aria-label="Back to portfolio">&gt;_</a>
+  <nav>
+    <a class="active hide-s" href="https://m-hasaam.github.io/projects">Projects</a>
+    <a href="https://github.com/M-Hasaam/Embedded-AI-Paperball-Collector">GitHub</a>
+  </nav>
+  <button id="themeBtn" aria-label="Toggle theme" title="Toggle theme"></button>
+</header>
+
+<nav class="tabs" aria-label="Detectors">
+  <a href="index.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l6 2 3 6-2 7-6 3-7-3-3-6 3-7z"/><path d="M6 5l5 6 10 0M11 11l-6 7M11 11l2 10"/></svg><span>Paper balls</span></a>
+  <a href="arena.html" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><rect x="8" y="8" width="8" height="8"/></svg><span>Obstacles</span></a>
+</nav>
+
+<main>
+  <span class="eyebrow"><span>// ARENA OBSTACLE FINDER</span></span>
+  <h1>Obstacle Finder</h1>
+  <p class="sub">Finds the floor rectangle marked with tape at its 4 corners, flattens it to a top view and draws a red rectangle on each obstacle. No picture leaves your device.</p>
+  <figure class="view example" id="example">
+    <img src="assets/arena-result.jpg" alt="Example: two backpacks and a small box on a taped floor area, each in a red rectangle">
+    <figcaption><span>Example result</span><button id="demoBtn">Try with demo photos</button></figcaption>
+  </figure>
+  <section class="panel step" id="step-empty">
+    <h2><i>1</i>Empty floor</h2>
+    <p class="note">Nothing inside the tape. All 4 corners in view.</p>
+    <img id="thumb-empty" alt="Empty floor photo" hidden>
+    <p class="state" id="state-empty">No photo yet</p>
+    <div class="row">
+      <button class="primary" id="take-empty">Take photo</button>
+      <label class="btn">Upload<input type="file" id="empty" accept="image/*"></label>
+    </div>
+  </section>
+  <section class="panel step" id="step-full">
+    <h2><i>2</i>With obstacles</h2>
+    <p class="note">Put them inside the tape and photograph from about the same spot.</p>
+    <img id="thumb-full" alt="With obstacles photo" hidden>
+    <p class="state" id="state-full">No photo yet</p>
+    <div class="row">
+      <button class="primary" id="take-full">Take photo</button>
+      <label class="btn">Upload<input type="file" id="full" accept="image/*"></label>
+    </div>
+  </section>
+
+  <div class="panel">
+    <b>Area size</b>
+    <div class="slider"><span>Width cm</span><input type="number" id="width" value="180" min="10" max="1000"></div>
+    <div class="slider"><span>Length cm</span><input type="number" id="length" value="300" min="10" max="1000"></div>
+    <p class="note">Width is the near and far edges; length is the left and right edges.</p>
+  </div>
+  <div class="row"><button class="primary busy" id="go" disabled aria-busy="true">Loading detector…</button></div>
+  <div class="bar" id="bar" role="progressbar" aria-label="Detector download" aria-valuemin="0" aria-valuemax="100"><i id="barFill"></i></div>
+  <p id="status" role="status">Loading the detector (a large download the first time)...</p>
+
+  <div id="results" hidden>
+    <div class="panel"><b>Obstacles</b><div id="list"></div>
+      <p class="note">x is to the right from the near left corner, y away from the camera. Tall things come out longer than the floor they stand on.</p></div>
+    <div class="panel"><b>Photo</b><img id="photoOut" alt="Your photo with a red rectangle on each obstacle">
+      <a class="btn save" id="savePhoto" download="arena-photo.jpg">Download photo</a></div>
+    <div class="panel"><b>Top view</b><img id="viewOut" alt="The floor rectangle seen from above, obstacles marked">
+      <a class="btn save" id="saveView" download="arena-top-view.jpg">Download top view</a></div>
+    <div class="panel graph"><b>Graph</b>
+      <div class="slider"><span>Spacing cm</span><input type="number" id="spacing" value="10" min="5" max="100" inputmode="numeric"></div>
+      <div class="slider"><span>Edges</span><select id="directions">
+        <option value="8">8 directions</option><option value="4">4 (no diagonal)</option></select></div>
+      <div class="slider"><span>Car length cm</span><input type="number" id="carLength" value="35" min="5" max="100" inputmode="decimal"></div>
+      <div class="slider"><span>Car width cm</span><input type="number" id="carWidth" value="16" min="5" max="100" inputmode="decimal"></div>
+      <div class="slider"><span>Safety gap around car (cm)</span><input type="number" id="spare" value="3" min="0" max="30" inputmode="decimal"></div>
+      <div class="slider"><span>Free space outside tape (cm)</span><input type="number" id="outside" value="25" min="0" max="100" inputmode="decimal"></div>
+      <label class="check"><input type="checkbox" id="crosses" checked> Show left-out points</label>
+      <p class="note">Spacing: distance between nodes. Safety gap: room kept free all round the car. Free space outside tape: empty floor beyond the tape that the car may stick out into (0 if there are walls). Big green dots: the car can turn there. Small orange dots: it can only drive straight through. Grey crosses: it does not fit.</p>
+      <button class="primary" id="applyBtn">Apply settings</button>
+      <div class="bar starting" id="graphBar" role="progressbar" aria-label="Making the graph" hidden></div>
+      <img id="graphOut" alt="The top view with nodes and edges that keep clear of the obstacles">
+      <p class="note" id="graphNote" role="status"></p>
+      <div id="graphSaves">
+        <a class="btn save" id="saveGraph" download="arena-graph.jpg">Download graph image</a>
+        <a class="btn save" id="saveJson" download="arena-graph.json">Download graph JSON</a>
+        <p class="note">The JSON holds the area size, the obstacles, the nodes (cm, and whether the car can turn there) and the edges.</p>
+      </div></div>
+  </div>
+</main>
+<div class="shutter" id="camera" role="dialog" aria-modal="true" aria-labelledby="camTitle" hidden>
+  <p id="camTitle"></p>
+  <video id="video" playsinline muted></video>
+  <div class="bar3">
+    <button id="cancelBtn">Cancel</button>
+    <button id="shootBtn" aria-label="Capture" disabled></button>
+    <button id="flipBtn">Flip</button>
+  </div>
+</div>
+<script src="https://cdn.jsdelivr.net/pyodide/v0.28.3/full/pyodide.js"></script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var py = null, analyse = null, makeGraph = null, urls = [], graphUrls = [];
+
+  $('themeBtn').textContent = '◐';
+  $('themeBtn').onclick = function () {
+    var dark = document.documentElement.classList.toggle('dark');
+    try { localStorage.setItem('portfolio-theme', dark ? 'dark' : 'light'); } catch (e) {}
+  };
+
+  function say(text, bad) { $('status').textContent = text; $('status').className = bad ? 'err' : ''; }
+  var shots = { empty: null, full: null };                             // the two photos' bytes
+  var queued = false, stage = '';                                      // demo waiting for the detector; what it is doing now
+  function loading(text) {
+    stage = text;
+    say(text + (queued ? ' The demo will run when it is ready.' : ''));
+  }
+  function paint() { return new Promise(function (r) { setTimeout(r, 50); }); }   // let a message show before heavy work
+  async function starting(text, percent) { loading(text); progress(percent); await paint(); }
+  var TITLE = { empty: 'Empty floor', full: 'With obstacles' };
+  function ready() { $('go').disabled = !(analyse && shots.empty && shots.full); }
+  function busy(text) {                                                  // a spinner in the button; null: back to normal
+    $('go').classList.toggle('busy', !!text);
+    $('go').setAttribute('aria-busy', !!text);
+    $('go').textContent = text || 'Find obstacles';
+  }
+  async function keep(slot, blob, how) {
+    queued = false;                                                      // another photo: the demo is no longer wanted
+    shots[slot] = new Uint8Array(await blob.arrayBuffer());
+    var img = $('thumb-' + slot);
+    if (img.src) URL.revokeObjectURL(img.src);
+    img.src = URL.createObjectURL(blob); img.hidden = false;
+    $('state-' + slot).textContent = '\u2713 ' + how;
+    $('step-' + slot).classList.add('done');
+    $('take-' + slot).textContent = 'Retake';
+    $('take-' + slot).classList.remove('primary');
+    $('results').hidden = true;                                          // the old result is not about these photos
+    ready();
+  }
+  function next() {
+    if (!analyse) return 'The detector is still loading.';
+    if (shots.empty && shots.full) return 'Both photos ready. Press Find obstacles.';
+    if (shots.empty) return 'Now add the photo with obstacles (step 2).';
+    if (shots.full) return 'Now add the empty floor photo (step 1).';
+    return 'Ready. Start with step 1.';
+  }
+
+  // ---- camera: opened for one step, closed by the shot or Cancel ----
+  var video = $('video'), stream = null, facing = 'environment', slot = null, asked = 0;
+  function release() {
+    asked++;                                                             // a camera still opening is no longer wanted
+    if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
+    $('shootBtn').disabled = true;
+  }
+  function closeCamera() { release(); slot = null; $('camera').hidden = true; document.body.style.overflow = ''; }
+  async function openCamera(which) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      say('This browser cannot open the camera here. Use https://, or Upload.', true); return;
+    }
+    release();
+    var mine = asked;
+    slot = which; $('camTitle').textContent = 'Photograph: ' + TITLE[which]; $('camera').hidden = false;
+    document.body.style.overflow = 'hidden';
+    try {
+      // as large as the camera offers up to this: the tape corners are small in the picture
+      var got = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false });
+      if (mine !== asked) { got.getTracks().forEach(function (t) { t.stop(); }); return; }
+      stream = got; video.srcObject = got; await video.play();
+    } catch (e) {
+      if (mine === asked) { closeCamera(); say('Camera not allowed: ' + e.message, true); }
+      return;
+    }
+    $('shootBtn').disabled = false;
+  }
+  function shoot() {
+    if (!video.videoWidth) return;
+    var which = slot, c = document.createElement('canvas');
+    c.width = video.videoWidth; c.height = video.videoHeight;
+    c.getContext('2d').drawImage(video, 0, 0);
+    closeCamera();
+    c.toBlob(async function (blob) {
+      if (!blob) { say('The photo could not be taken.', true); return; }
+      await keep(which, blob, 'Photo taken');
+      say(next());
+    }, 'image/jpeg', 0.95);
+  }
+  ['empty', 'full'].forEach(function (which) {
+    $('take-' + which).onclick = function () { openCamera(which); };
+    $(which).onchange = async function () {
+      var f = $(which).files[0]; if (!f) return;
+      await keep(which, f, 'Photo uploaded'); $(which).value = ''; say(next());
+    };
+  });
+  $('shootBtn').onclick = shoot;
+  $('cancelBtn').onclick = closeCamera;
+  $('flipBtn').onclick = function () { facing = facing === 'environment' ? 'user' : 'environment'; openCamera(slot); };
+  document.addEventListener('visibilitychange', function () { if (document.hidden && slot) closeCamera(); });
+
+  // the detector: published beside the page; from a checkout of the repository it is read from Dashboard/
+  async function source(places) {
+    for (var i = 0; i < places.length; i++) {
+      var res = await fetch(places[i], { cache: 'no-cache' });
+      if (res.ok) return res.text();
+    }
+    throw new Error('missing ' + places[0]);
+  }
+
+  // Pyodide reports no download progress, so its big files are fetched here first (counted for the bar); it then finds them
+  // in the browser's cache and still checks them itself. Sizes are the unpacked ones of this version: change them with it.
+  var CDN = 'https://cdn.jsdelivr.net/pyodide/v0.28.3/full/';
+  var FILES = [['pyodide.asm.wasm', 8645967], ['python_stdlib.zip', 2416866],
+               ['numpy-2.2.5-cp313-cp313-pyodide_2025_0_wasm32.whl', 3109648],
+               ['opencv_python-4.11.0.86-cp313-cp313-pyodide_2025_0_wasm32.whl', 11700243]];
+  function progress(percent) {
+    $('barFill').style.width = percent + '%';
+    $('bar').setAttribute('aria-valuenow', percent);
+  }
+  async function download() {
+    var total = FILES.reduce(function (sum, f) { return sum + f[1]; }, 0), got = 0;
+    await Promise.all(FILES.map(async function (f) {
+      try {
+        var res = await fetch(CDN + f[0]);
+        if (!res.ok) return;
+        var reader = res.body.getReader();
+        for (;;) {
+          var r = await reader.read(); if (r.done) break;
+          got += r.value.length;
+          var percent = Math.min(90, Math.round(90 * got / total));     // the last tenth is starting up
+          progress(percent);
+          loading('Downloading the detector... ' + Math.round(percent / 0.9) + '% (about 20 MB the first time)');
+        }
+      } catch (e) { /* Pyodide fetches it again and reports what is wrong */ }
+    }));
+  }
+
+  async function load() {
+    await download();
+    $('bar').classList.add('starting');
+    await starting('Starting Python (step 1 of 4)...', 91);
+    py = await loadPyodide();
+    await starting('Loading NumPy (step 2 of 4)...', 93);
+    await py.loadPackage('numpy');
+    await starting('Loading OpenCV (step 3 of 4)...', 96);
+    await py.loadPackage('opencv-python');
+    await starting('Preparing the detector (step 4 of 4)...', 99);
+    py.FS.mkdirTree('/app/helpers');
+    for (var name of ['arena.py', 'arena_obstacles.py', 'arena_graph.py'])
+      py.FS.writeFile('/app/helpers/' + name, await source(['py/' + name, '../Dashboard/helpers/' + name]));
+    py.FS.writeFile('/app/arena_web.py', await source(['arena_web.py']));
+    py.runPython("import sys; sys.path.insert(0, '/app')");
+    var web = py.pyimport('arena_web');
+    analyse = web.analyse; makeGraph = web.graph;
+  }
+
+  function show(img, bytes) {
+    var url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+    urls.push(url); img.src = url;
+  }
+
+  async function run(empty, full) {
+    $('go').disabled = true; $('results').hidden = true; busy('Finding…'); say('Looking...');
+    await new Promise(function (r) { setTimeout(r, 50); });             // let the message show before the work starts
+    var proxy = null;
+    try {
+      var w = Number($('width').value), l = Number($('length').value);
+      if (!(w >= 10 && w <= 1000 && l >= 10 && l <= 1000)) throw new Error('ValueError: width and length must be 10 to 1000 cm');
+      var a = py.toPy(empty), b = py.toPy(full);                      // JavaScript bytes -> Python buffers
+      try { proxy = analyse(a, b, w, l); } finally { a.destroy(); b.destroy(); }
+      var out = proxy.toJs();
+      urls.forEach(URL.revokeObjectURL); urls = [];
+      show($('photoOut'), out[0]); show($('viewOut'), out[1]);
+      $('savePhoto').href = $('photoOut').src; $('saveView').href = $('viewOut').src;
+      var things = JSON.parse(out[2]);
+      $('list').innerHTML = things.length ? '<ul>' + things.map(function (t, i) {
+        return '<li>' + (i + 1) + ': centre x ' + Math.round(t.x) + ', y ' + Math.round(t.y) + ' cm; size ' + Math.round(t.long) + ' × ' + Math.round(t.short) + ' cm</li>';
+      }).join('') + '</ul>' : '<p class="note">None found.</p>';
+      $('results').hidden = false;
+      drawGraph();
+      say(things.length + (things.length === 1 ? ' obstacle found.' : ' obstacles found.'));
+    } catch (e) {
+      var found = /ValueError: (.*)/.exec(e.message);
+      say(found ? found[1] : 'Something went wrong: ' + e.message.trim().split('\n').pop(), true);
+    } finally {
+      if (proxy) proxy.destroy();
+      busy(null);
+      ready();
+    }
+  }
+
+  function working(on) {
+    $('applyBtn').disabled = on;
+    $('applyBtn').classList.toggle('busy', on);
+    $('applyBtn').textContent = on ? 'Making the graph\u2026' : 'Apply settings';
+    $('graphBar').hidden = !on;
+  }
+  async function drawGraph() {                                           // Apply was pressed, or there are new obstacles
+    working(true); $('graphSaves').hidden = true;
+    $('graphNote').className = 'note'; $('graphNote').textContent = 'Making the graph...';
+    await paint();                                                       // show that before the page is busy
+    try { makeAndShow(); } finally { working(false); }
+  }
+  function makeAndShow() {
+    var note = $('graphNote'), img = $('graphOut'), proxy = null;
+    var s = Number($('spacing').value), long = Number($('carLength').value), wide = Number($('carWidth').value);
+    var spare = $('spare').value === '' ? NaN : Number($('spare').value);
+    var outside = $('outside').value === '' ? NaN : Number($('outside').value);
+    note.className = 'note';
+    try {
+      if (!(s >= 5 && s <= 100)) throw new Error('ValueError: spacing must be 5 to 100 cm');
+      if (!(long >= 5 && long <= 100 && wide >= 5 && wide <= 100)) throw new Error('ValueError: car length and width must be 5 to 100 cm');
+      if (!(spare >= 0 && spare <= 30)) throw new Error('ValueError: safety gap must be 0 to 30 cm');
+      if (!(outside >= 0 && outside <= 100)) throw new Error('ValueError: free space outside tape must be 0 to 100 cm');
+      proxy = makeGraph(s, long, wide, spare, Number($('directions').value), $('crosses').checked, outside);
+      var out = proxy.toJs(), graph = JSON.parse(out[1]);
+      graphUrls.forEach(URL.revokeObjectURL);
+      graphUrls = [URL.createObjectURL(new Blob([out[0]], { type: 'image/jpeg' })),
+                   URL.createObjectURL(new Blob([out[1]], { type: 'application/json' }))];
+      img.src = graphUrls[0]; img.hidden = false;
+      $('saveGraph').href = graphUrls[0]; $('saveJson').href = graphUrls[1]; $('graphSaves').hidden = false;
+      var turning = graph.nodes.filter(function (n) { return n.turn; }).length;
+      note.textContent = graph.nodes.length + ' nodes (' + turning + ' to turn on) and ' + graph.edges.length + ' edges; '
+        + graph.left_out + ' points left out.';
+    } catch (e) {
+      var why = /ValueError: (.*)/.exec(e.message);
+      img.hidden = true; $('graphSaves').hidden = true; note.className = 'note bad';                    // never leave a graph that is not these settings'
+      note.textContent = why ? why[1] : 'The graph could not be made: ' + e.message.trim().split('\n').pop();
+    } finally {
+      if (proxy) proxy.destroy();
+    }
+  }
+  $('applyBtn').onclick = drawGraph;
+  ['spacing', 'directions', 'carLength', 'carWidth', 'spare', 'outside', 'crosses'].forEach(function (id) {
+    $(id).oninput = function () {                                        // the graph shown is no longer these settings'
+      $('graphSaves').hidden = true;
+      $('graphNote').className = 'note bad';
+      $('graphNote').textContent = 'Settings changed. Press Apply settings.';
+    };
+    $(id).onkeydown = function (e) { if (e.key === 'Enter') drawGraph(); };
+  });
+
+  $('go').onclick = function () { run(shots.empty, shots.full); };
+  $('demoBtn').onclick = async function () {
+    try {
+      for (var pair of [['empty', 'assets/arena-empty.jpg'], ['full', 'assets/arena-obstacles.jpg']]) {
+        var res = await fetch(pair[1]);
+        if (!res.ok) throw new Error('missing ' + pair[1]);
+        await keep(pair[0], await res.blob(), 'demo photo');
+      }
+    } catch (e) { say('The demo photos could not be loaded: ' + e.message, true); return; }
+    $('width').value = 180; $('length').value = 300;                     // the demo area's size
+    if (analyse) await runDemo();
+    else { queued = true; loading(stage || 'Loading the detector...'); }
+  };
+  async function runDemo() {
+    queued = false;
+    await run(shots.empty, shots.full);
+    $('results').scrollIntoView({ behavior: 'smooth' });
+  }
+
+  load().then(async function () {
+    busy(null); $('bar').hidden = true;
+    say(next());
+    ready();
+    if (queued) return runDemo();
+    var q = new URLSearchParams(location.search);                      // ?empty=<url>&image=<url> runs at once
+    if (q.get('empty') && q.get('image')) {
+      var get = async function (u) { return new Uint8Array(await (await fetch(u)).arrayBuffer()); };
+      run(await get(q.get('empty')), await get(q.get('image')));
+    }
+  }).catch(function (e) { busy(null); $('bar').hidden = true; say('The detector could not be loaded: ' + e.message, true); });
+})();
+</script>
+</body>
+</html>
