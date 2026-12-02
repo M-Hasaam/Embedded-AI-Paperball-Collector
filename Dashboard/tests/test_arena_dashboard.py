@@ -174,7 +174,7 @@ class RunTest(ArenaTest):
         return finished, window.status_var.get(), inside, faults, log, story
 
     def test_it_searches_the_arena_and_takes_the_balls_to_the_goal(self):
-        finished, status, inside, faults, log, story = self.run_collect([(60.0, 45.0), (150.0, 140.0), (30.0, 190.0)])
+        finished, status, inside, faults, log, story = self.run_collect([(60.0, 45.0), (150.0, 140.0), (150.0, 60.0)])
         self.assertTrue(finished, status + story)
         self.assertEqual(faults, [], story)
         self.assertEqual(inside, [True, True, True], story)

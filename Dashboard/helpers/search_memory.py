@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from helpers.calibration import load_approach
 from helpers.goal_area import forward, heading_to
+from helpers.obstacles import cross
 from helpers.work_area import inset
 
 CELL_CM = 20.0
@@ -50,6 +51,8 @@ class SearchMemory:
     def __init__(self, cell_cm=CELL_CM, look_range_cm=LOOK_RANGE_CM):
         self.cell_cm, self.look_range_cm = cell_cm, look_range_cm
         self.cells = set()                  # (i, j) of every searched cell
+        self.solids = ()                    # obstacles whose places are known: they hide what is behind them
+        self.floor = None                   # callable(place): only places it is true for are ever marked
         self.balls = []
 
     def forget(self):
@@ -109,8 +112,11 @@ class SearchMemory:
         x, y, heading = pose
         fx, fy = forward(heading)
         camera = (x + fx * dims.camera, y + fy * dims.camera)
+        if self.solids:                     # known obstacles say what is hidden: better than one reading straight ahead
+            sight_cm = None
         reach = self.look_range_cm if sight_cm is None else max(0.0, min(self.look_range_cm, sight_cm))
-        self.cells.update(self._wedge(camera, heading, dims, MOVING_NEAR_CM if moving else 0.0, reach))
+        self.cells.update(cell for cell in self._wedge(camera, heading, dims, MOVING_NEAR_CM if moving else 0.0, reach)
+                          if (self.floor is None or self.floor(self.center(cell))) and self.sees(camera, self.center(cell)))
         found = set()
         for bx, by, ahead, sure in places:
             spread = max(MIN_SPREAD_CM, (SURE_SPREAD if sure else ROUGH_SPREAD) * ahead)
@@ -137,10 +143,21 @@ class SearchMemory:
                 continue
             dx, dy = ball.x - camera[0], ball.y - camera[1]
             away = math.hypot(dx, dy)
-            if 10.0 <= away <= min(SURE_RANGE_CM, reach) and math.acos(max(-1.0, min(1.0, (dx * fx + dy * fy) / away))) <= half * 0.9:
+            if 10.0 <= away <= min(SURE_RANGE_CM, reach) and self.sees(camera, ball.place) and math.acos(max(-1.0, min(1.0, (dx * fx + dy * fy) / away))) <= half * 0.9:
                 ball.missed += 1                       # looked at from near and not there
                 if ball.missed >= MISSES:
                     self.balls.remove(ball)
+
+    def sees(self, camera, place):
+        """Is the straight line from the camera to the place clear of the known obstacles (and the place not under one)?"""
+        for corners in self.solids:
+            sides = list(zip(corners, corners[1:] + corners[:1]))
+            if any(cross(camera, place, a, b) for a, b in sides):
+                return False
+            turns = [(b[0] - a[0]) * (place[1] - a[1]) - (b[1] - a[1]) * (place[0] - a[0]) for a, b in sides]
+            if all(t >= 0 for t in turns) or all(t <= 0 for t in turns):          # inside it (obstacles are convex)
+                return False
+        return True
 
     def _same(self, x, y, spread):
         best = None

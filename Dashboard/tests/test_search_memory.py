@@ -17,6 +17,25 @@ def cell_at(memory, x, y):
     return memory.cell_of(x, y) in memory.cells
 
 
+class KnownObstacleTest(unittest.TestCase):
+    def setUp(self):
+        self.memory = SearchMemory(cell_cm=10.0)
+        self.memory.solids = [[(-8.0, 50.0), (8.0, 50.0), (8.0, 60.0), (-8.0, 60.0)]]   # a small block straight ahead
+
+    def test_only_what_the_block_hides_stays_unsearched_whatever_the_sensor_reads(self):
+        self.memory.look((0.0, 0.0, 0.0), D, [], sight_cm=18.0)
+        self.assertFalse(cell_at(self.memory, 0.0, 95.0))                 # behind the block
+        self.assertFalse(cell_at(self.memory, 0.0, 55.0))                 # under it
+        self.assertTrue(cell_at(self.memory, 35.0, 95.0))                 # past it, to the side: seen
+        self.assertTrue(cell_at(self.memory, 0.0, 35.0))                  # in front of it
+
+    def test_nothing_outside_the_floor_is_marked(self):
+        self.memory.floor = lambda place: place[1] < 60.0
+        self.memory.look((0.0, 0.0, 0.0), D, [])
+        self.assertTrue(self.memory.cells)
+        self.assertTrue(all(self.memory.center(c)[1] < 60.0 for c in self.memory.cells))
+
+
 class SensorSightTest(unittest.TestCase):
     def setUp(self):
         self.memory = SearchMemory()

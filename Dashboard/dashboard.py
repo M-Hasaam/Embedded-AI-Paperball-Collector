@@ -3785,6 +3785,10 @@ class CollectWindow:
         self._moved_on = 0
         self._spot_start = None
         self.memory = SearchMemory() if self.memory_var.get() else None
+        if self.memory is not None and self._arena() is not None:       # finer squares, on the arena only, hidden behind
+            self.memory = SearchMemory(cell_cm=self.ARENA_CELL_CM)      # its known obstacles
+            self.memory.solids = [list(polygon) for polygon in self._arena().obstacles_map()]
+            self.memory.floor = self._arena().contains
         self._target, self._still_pose, self._remembered_frame = None, None, None
         self._still_since = (time.monotonic() if now is None else now) - 1.0       # the car stands still as Collect is pressed
         self._last_heading, self._turned_at = None, -1e9
@@ -4216,7 +4220,8 @@ class CollectWindow:
         return False
 
     # ---- in an arena: from search point to search point along its graph ----
-    ARENA_SEEN_CM = 40.0             # a search point with all the floor this near it already looked at needs no look
+    ARENA_CELL_CM = 10.0             # the searched floor is counted in squares this wide in an arena
+    ARENA_SEEN_CM = 70.0             # a search point with all the floor this near it already looked at needs no look
 
     def _arena(self):
         app = self.app
@@ -4339,7 +4344,7 @@ class CollectWindow:
                 return
         turns = 3 if self._target is not None else None
         if self._arena() is not None:                          # in an arena it looks ahead only: no turning on the spot
-            turns = 0
+            turns = 2 if self._target is not None else 0      # (a remembered ball not quite where noted: a small look round)
         if not self._new_approach(now, turns):
             self._final = "Stopped: could not go on, is the car connected?"
 
