@@ -17,6 +17,27 @@ def cell_at(memory, x, y):
     return memory.cell_of(x, y) in memory.cells
 
 
+class SensorSightTest(unittest.TestCase):
+    def setUp(self):
+        self.memory = SearchMemory()
+
+    def test_floor_beyond_what_the_sensor_reads_is_not_marked(self):
+        self.memory.look((0.0, 0.0, 0.0), D, [], sight_cm=40.0)           # something 40 cm ahead of the camera (y = 58)
+        self.assertTrue(cell_at(self.memory, 0.0, 40.0))
+        self.assertFalse(cell_at(self.memory, 0.0, 90.0))
+        self.assertFalse(cell_at(self.memory, 30.0, 100.0))               # the whole arc is cut, as the sensor says
+
+    def test_no_reading_leaves_the_whole_view(self):
+        self.memory.look((0.0, 0.0, 0.0), D, [], sight_cm=None)
+        self.assertTrue(cell_at(self.memory, 0.0, 90.0))
+
+    def test_a_ball_beyond_the_reading_is_not_counted_missing(self):
+        self.memory.look((0.0, 0.0, 0.0), D, [(0.0, 70.0, 52.0, True)])
+        for _ in range(5):
+            self.memory.look((0.0, 0.0, 0.0), D, [], sight_cm=30.0)
+        self.assertEqual(len(self.memory.balls), 1)
+
+
 class MovingLookTest(unittest.TestCase):
     def setUp(self):
         self.memory = SearchMemory()

@@ -3670,6 +3670,7 @@ class CollectWindow:
     # ---- the memory: where to go next -------------------------------------
     STILL_S = 0.5                    # the car must have stood still this long, and the picture be taken after, to count as a look
     TURNED_S = 0.6                   # ... and for this long after it has turned, until a picture from the new heading comes
+    BALL_ECHO_CM = 15.0              # a distance reading this close to a ball's distance is taken to be that ball
     TURNING_DEG_S = 6.0              # turning faster than this, a picture is too far from where the car is to note a ball from
 
     def _remember(self, now):
@@ -3713,7 +3714,16 @@ class CollectWindow:
         places = self.world.places()
         if moving:                       # a ball right by the claw seen from a driving car is the one being picked or let go: not a new one
             places = [p for p in places if p[2] >= MOVING_NEAR_CM]
-        self.memory.look(pose, self.app.dims, places, hides, moving=moving)
+        self.memory.look(pose, self.app.dims, places, hides, moving=moving, sight_cm=self._sight_cm(places))
+
+    def _sight_cm(self, places):
+        """How far from the camera the floor can be seen: to what the distance sensor reads ahead; None when it reads nothing, or
+        what it reads is a ball in the picture (a ball hides next to nothing)."""
+        reading = self.world.reading()
+        if reading is None or reading.cm is None:
+            return None
+        sight = reading.cm + self.app.dims.ultrasonic - self.app.dims.camera
+        return None if any(abs(p[2] - sight) <= self.BALL_ECHO_CM for p in places) else sight
 
     def _memory_text(self):
         area = getattr(self.app, "work_area", None)

@@ -164,6 +164,12 @@ class MemoryRunTest(DashboardTest):
         self.assertIn("going to it instead of turning on", log)
         self.assertLessEqual(log.count(TURN), 2, log[-1500:])
 
+    def test_the_floor_behind_a_block_is_not_marked_searched(self):
+        window = self.start(self.GOAL, [(150.0, 20.0)], blocks=[((-30.0, 80.0), (30.0, 100.0))])
+        self.step(2.0)                                                        # the first look, facing the block
+        self.assertTrue(window.memory.cell_of(0.0, 50.0) in window.memory.cells)
+        self.assertNotIn(window.memory.cell_of(0.0, 130.0), window.memory.cells)
+
     def test_it_ends_when_the_whole_area_is_searched(self):
         window = self.start(self.GOAL, self.BALLS[:1])
         result = self.finish(window)
