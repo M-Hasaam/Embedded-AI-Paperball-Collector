@@ -49,6 +49,28 @@ def load_approach(path=None):
             "camera_margin_cm": _number(data, "camera_margin_cm", APPROACH["camera_margin_cm"], 0.0, 50.0)}
 
 
+def load_goal(*paths):
+    """The goal area as (x, y, radius) from the first of these files that holds one: the one the program writes, then the one kept in
+    git. {"on": false} says there is none. None when no file says anything (no goal)."""
+    for path in paths:
+        data = _read(path)
+        if not data:
+            continue
+        if data.get("on") is False:
+            return None
+        x, y = _number(data, "x", None, -1e6, 1e6), _number(data, "y", None, -1e6, 1e6)
+        radius = _number(data, "radius", None, 1.0, 1000.0)
+        if None not in (x, y, radius):
+            return (x, y, radius)
+    return None
+
+
+def save_goal(path, goal):
+    """Keep the goal (x, y, radius), or None for no goal, as the one the program starts with."""
+    data = {"on": False} if goal is None else {"on": True, "x": round(goal[0], 1), "y": round(goal[1], 1), "radius": round(goal[2], 1)}
+    Path(path).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
 def load_view(path=None):
     """(view angle, camera ahead) from car_dims.json: the picture's angles and where the camera is."""
     data = _read(constants_file("car_dims.json") if path is None else path)
