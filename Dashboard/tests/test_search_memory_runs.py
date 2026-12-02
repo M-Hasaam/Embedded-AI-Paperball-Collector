@@ -210,6 +210,18 @@ class OnTheMapTest(DashboardTest):
         width = self.canvas.bbox(widest)[2] - self.canvas.bbox(widest)[0]
         self.assertAlmostEqual(width / 2.0, max(ball.spread * scale, 5.0), delta=3.0)
 
+    def test_a_ball_that_was_seen_is_a_blue_area_under_its_circle(self):
+        self.assertTrue(self.window.collect())
+        self.step_until(lambda: self.window.memory.balls, 60.0, dt=0.05)
+        self.map.refresh(force=True)
+        areas = self.canvas.find_withtag("remembered&&area")
+        self.assertEqual(len(areas), len(self.window.memory.balls))
+        self.assertEqual(self.canvas.itemcget(areas[0], "fill"), ACCENT)
+        self.assertTrue(self.canvas.itemcget(areas[0], "stipple"))
+        ring = next(i for i in self.canvas.find_withtag("ring") if "remembered" in self.canvas.gettags(i))
+        self.assertGreaterEqual(self.canvas.bbox(areas[0])[2] - self.canvas.bbox(areas[0])[0],
+                                self.canvas.bbox(ring)[2] - self.canvas.bbox(ring)[0] - 4)
+
     def test_a_ball_that_was_left_is_an_orange_x_not_a_blue_circle(self):
         self.assertTrue(self.window.collect())
         self.step(3.0)

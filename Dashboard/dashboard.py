@@ -961,6 +961,7 @@ class PathWindow:
     DRAG_PX = 5                 # the pointer must move this far for a press to be a drag instead of a click
     GOAL_RADIUS_CM, GOAL_LEAST_CM, GOAL_MOST_CM = 10.0, 8.0, 100.0
     BALL_DRAWN_CM = 2.5         # a paper ball's radius on the map
+    BALL_AREA_CM = 20.0         # the least radius of the blue area drawn round a ball that was seen
     BALL_CLICK_PX = 10          # a click this near a ball (or within 6 cm) takes it away
     DIM_FIELDS = ((("length", "Body length"), ("width", "width"), ("claw", "claw ahead"), ("ultrasonic", "ultrasonic")),
                   (("gripper_sensor", "Gripper sensor"), ("camera", "camera"), ("fov", "view \u00b0"), ("camera_range", "sees to")))
@@ -1609,7 +1610,7 @@ class PathWindow:
                                        stipple="gray50", tags=("searched",))
                     first = last = i
             c.create_text(w / 2, h - 16, anchor="s", fill=MUTED, font=(FONT, 8), tags=("legend",),
-                          text="green: searched      blue circle: a ball seen (its size shows how unsure the place is)")
+                          text="green: searched      blue area and circle: a ball seen (the circle's size shows how unsure the place is)")
         # the car's own directions (heading + = left / counter-clockwise)
         hr = math.radians(tr.heading)
         ahead, side = (-math.sin(hr), math.cos(hr)), (math.cos(hr), math.sin(hr))       # forward and right, in map cm
@@ -1686,6 +1687,9 @@ class PathWindow:
             for ball in memory.balls:
                 bx, by = px(ball.x, ball.y)
                 size = max(ball.spread * scale, 5.0)
+                area = max(ball.spread * scale, self.BALL_AREA_CM * scale)      # the floor the ball was seen on, in blue
+                c.create_oval(bx - area, by - area, bx + area, by + area, fill=ACCENT, outline="", stipple="gray50",
+                              tags=("remembered", "area"))
                 c.create_oval(bx - size, by - size, bx + size, by + size, outline=ACCENT, width=3 if ball is target else 2,
                               tags=("remembered", "ring"))
                 c.create_oval(bx - 2, by - 2, bx + 2, by + 2, fill=ACCENT, outline="", tags=("remembered",))
