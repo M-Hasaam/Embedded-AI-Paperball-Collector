@@ -14,6 +14,7 @@ class RoundingCar:
 
     def __init__(self, car, world, fence, marks):
         self.car, self.world, self.fence, self.marks = car, world, fence, marks
+        self.max_around = self.MAX_AROUND      # 0: never step sideways off the way (an arena: plan again instead)
         self.blocked = False
         self.log = []
         self._travel, self._state, self._good, self._why = False, "", True, ""
@@ -66,7 +67,7 @@ class RoundingCar:
                 self.marks.pop()                          # a ball stopped it: nothing to draw a red line for
             self._state = "blocked"
         if self._state == "blocked":
-            if self._rounds >= self.MAX_AROUND:
+            if self._rounds >= self.max_around:
                 self.blocked = True
                 return self._end(False, NO_WAY)
             self._rounds += 1

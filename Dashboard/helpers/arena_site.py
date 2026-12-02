@@ -8,12 +8,13 @@ import shutil
 from pathlib import Path
 
 from helpers import arena_map, arena_route
+from helpers.fence import CLAMP_SPARE_CM
 from helpers.goal_area import forward, heading_to, in_frame, keepout
 from helpers.work_area import START_IN_CM, WorkArea
 
 SPACINGS = (20, 30, 40)
 SPACING, METHOD = 30, "2opt"
-GOAL_RADIUS = 10.0
+GOAL_RADIUS = 15.0                 # room for the 9.6 cm marker box in the middle and balls released beside it
 
 
 class ArenaSite:
@@ -26,6 +27,7 @@ class ArenaSite:
         self.goal = None                    # (arena x, y)
         self.spacing, self.method = SPACING, METHOD
         self._coarse = {}
+        self.struck = set()                 # fine edges something unexpected stood on, in this run
         self._read()
 
     # -- keeping it --
@@ -72,7 +74,9 @@ class ArenaSite:
         graph = self.folder / "arena-graph.json"
         if Path(graph_path).resolve() != graph.resolve():
             shutil.copyfile(graph_path, graph)
-        self.arena, self.picture, self.start, self.goal, self._coarse = arena, picture, None, None, {}
+        self.arena, self.picture, self.goal, self._coarse = arena, picture, None, {}
+        first = arena.nearest_node((0.0, 0.0), turning=True)     # until it is clicked: the near left corner, facing away
+        self.start = None if first is None else (first, 0.0)
         self.save()
 
     # -- placing --
@@ -147,19 +151,20 @@ class ArenaSite:
         """The nodes the car must not stand at because of the goal."""
         if self.goal is None:
             return set()
-        reach = keepout(_Circle(*self.goal, GOAL_RADIUS), dims) - 0.5
+        reach = keepout(_Circle(*self.goal, GOAL_RADIUS), dims) + CLAMP_SPARE_CM       # a turn there must not dip into it
         return {i for i, node in enumerate(graph.nodes) if math.dist(node, self.goal) < reach}
 
     def search_points(self, method=None):
-        """([map places to search from, in order], [can the car turn round there?], total cm) on the coarse graph."""
+        """([map places to search from, in order], [can the car turn round there?], total cm) on the coarse graph. Only places the
+        car can turn right round at are searched from: at the others it may only drive straight through."""
         graph = self.coarse()
         banned = self.goal_banned(graph, self._dims)
         edges = {e: cm for e, cm in graph.edges.items() if not banned & set(e)}
         graph = arena_map.ArenaMap(graph.width, graph.length, graph.nodes, graph.turns, edges, graph.obstacles, graph.spacing,
                                    graph.outside)
-        start = min((i for i in range(len(graph.nodes)) if i not in banned),
+        start = min((i for i in range(len(graph.nodes)) if i not in banned and graph.turns[i]),
                     key=lambda i: math.dist(graph.nodes[i], self.arena.nodes[self.start[0]]))
-        points = [i for i in range(len(graph.nodes)) if i != start and i not in banned]
+        points = [i for i in range(len(graph.nodes)) if i != start and i not in banned and graph.turns[i]]
         order, cm = arena_route.order(graph, start, points, method or self.method)
         order = [start, *order]
         return [self.to_map(graph.nodes[i]) for i in order], [graph.turns[i] for i in order], cm
@@ -180,7 +185,7 @@ class ArenaSite:
             return [tuple(end)]
         a = min(free, key=lambda i: math.dist(fine.nodes[i], a_place))
         b = min(free, key=lambda i: math.dist(fine.nodes[i], b_place))
-        route = arena_route.astar(fine, a, {b}, banned_nodes=banned, forward_only=True)
+        route = arena_route.astar(fine, a, {b}, banned_nodes=banned, banned_edges=self.struck, forward_only=True)
         if route is None:
             return None
         places = [fine.nodes[i] for i in route.nodes]
@@ -193,6 +198,20 @@ class ArenaSite:
             corners.append(places[-1])
         out = [self.to_map(p) for p in corners if math.dist(p, a_place) > 3.0 and math.dist(p, b_place) > 3.0]
         return out + [tuple(end)]
+
+
+    def strike(self, map_place):
+        """Something stands at this map place that the graph does not know of: leave the nearest edge out from now on."""
+        x, y = self.from_map(map_place)
+
+        def away(edge):
+            (ax, ay), (bx, by) = self.arena.nodes[edge[0]], self.arena.nodes[edge[1]]
+            t = max(0.0, min(1.0, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2)))
+            return math.hypot(x - ax - (bx - ax) * t, y - ay - (by - ay) * t)
+
+        edge = min(self.arena.edges, key=away)
+        self.struck.add(edge)
+        return edge
 
 
 class _Circle:

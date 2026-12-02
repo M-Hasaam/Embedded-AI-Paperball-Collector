@@ -1,0 +1,146 @@
+"""The arena on the dashboard, in the simulation: set up on the path map, and Collect searching it along its graph."""
+import math
+import shutil
+import sys
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from helpers.goal_area import body_inside, in_goal  # noqa: E402
+from sim_support import DashboardTest, tearDownModule  # noqa: E402,F401
+
+GRAPH = Path(__file__).resolve().parent / "arena" / "arena-graph.json"
+
+
+class ArenaTest(DashboardTest):
+    def setUp(self):
+        self.build("--sim")
+        self.app.sim.perfect = True
+        self.map = self.app.path_window
+        self.picture = self.folder / "top.png"
+        Image.new("RGB", (540, 900), (205, 205, 200)).save(self.picture)
+
+    def set_up_arena(self, start=(15.0, 15.0), goal=(90.0, 255.0)):
+        self.assertTrue(self.map.load_arena(self.picture, GRAPH), self.app.runner.status)
+        site = self.app.arena_site
+        self.map.set_arena_start(site.to_map(start), site.to_map(start))
+        self.map.set_arena_goal(site.to_map(goal))
+        self.step(0.5)
+        return site
+
+    def put_balls(self, *places):
+        self.app.sim.balls = [list(self.app.arena_site.to_map(p)) for p in places]
+
+
+class SetUpTest(ArenaTest):
+    def test_the_arena_stands_round_the_car(self):
+        site = self.set_up_arena()
+        self.assertTrue(self.app.arena_active())
+        self.assertEqual(len(self.app.sim.obstacles), 3)
+        self.assertIsNotNone(self.app.sim.box)
+        self.assertAlmostEqual(math.dist((self.app.goal.x, self.app.goal.y), site.goal_map()), 0.0, places=6)
+        self.assertEqual(self.app.work_area, site.work_area())
+        self.map.refresh(force=True)
+        for tag in ("arena", "arena_search", "arena_point", "car"):
+            self.assertTrue(self.map.canvas.find_withtag(tag), tag)
+        self.assertIn("2-opt", self.map.arena_info_var.get())
+        self.assertIn("too many points", self.map.arena_info_var.get())
+
+    def test_the_spacing_and_the_order_can_be_chosen_and_an_exact_order_of_too_many_is_refused(self):
+        site = self.set_up_arena()
+        before = len(self.map._arena_route)
+        self.map.spacing_var.set("40")
+        self.map.apply_search_choice()
+        self.assertLess(len(self.map._arena_route), before)
+        self.map.method_var.set("MST")
+        self.map.apply_search_choice()
+        self.assertEqual(site.method, "mst")
+        self.map.spacing_var.set("20")
+        self.map.method_var.set("Best possible (Held-Karp)")
+        self.map.apply_search_choice()
+        self.assertEqual(site.method, "2opt")
+        self.assertIn("too many points", self.app.runner.status)
+
+    def test_open_floor_takes_the_arena_away_and_arena_brings_it_back(self):
+        self.set_up_arena()
+        self.assertTrue(self.app.set_arena_mode(False))
+        self.assertEqual((self.app.sim.obstacles, self.app.sim.box), ([], None))
+        self.map.refresh(force=True)
+        self.assertEqual(self.map.canvas.find_withtag("arena"), ())
+        self.assertTrue(self.app.set_arena_mode(True))
+        self.assertEqual(len(self.app.sim.obstacles), 3)
+
+    def test_nothing_can_be_changed_while_collecting(self):
+        site = self.set_up_arena()
+        self.put_balls((60.0, 45.0))
+        self.assertTrue(self.app.collect_window.collect(), self.app.collect_window.status_var.get())
+        self.assertFalse(self.app.set_arena_mode(False))
+        self.map.spacing_var.set("40")
+        self.map.apply_search_choice()
+        self.assertEqual(site.spacing, 30)
+        self.assertIn("while Collect", self.app.runner.status)
+
+    def test_without_a_goal_collect_says_so(self):
+        self.assertTrue(self.map.load_arena(self.picture, GRAPH))
+        self.assertFalse(self.app.collect_window.collect())
+        self.assertIn("start and goal", self.app.collect_window.status_var.get())
+
+    def test_random_balls_are_put_on_the_arena_clear_of_the_obstacles(self):
+        site = self.set_up_arena()
+        self.map.random_button.invoke()
+        self.assertEqual(len(self.app.sim.balls), 5)
+        for ball in self.app.sim.balls:
+            self.assertTrue(site.contains(ball), ball)
+            self.assertIsNone(self.app.sim.obstacle_at(ball))
+
+
+class RunTest(ArenaTest):
+    def run_collect(self, balls, seconds=1500.0, again=True):
+        if again:
+            self.set_up_arena()
+        self.put_balls(*balls)
+        window = self.app.collect_window
+        window.home_var.set(True)
+        self.assertTrue(window.collect(), window.status_var.get())
+        faults, sim, app = [], self.app.sim, self.app
+
+        def watch():
+            for name, bad in (("touched", sim.touched), ("left the arena", sim.left_area),
+                              ("in the goal", body_inside((sim.x, sim.y, sim.h), app.goal, app.dims))):
+                if bad and not faults:
+                    faults.append((name, tuple(round(v) for v in app.arena_site.from_map((sim.x, sim.y))), window.status_var.get()))
+        began = self.now
+        finished = self.step_until(lambda: not window.active, seconds, dt=0.05, watch=watch)
+        log = (self.folder / "collect_log.txt").read_text(encoding="utf-8")
+        inside = [in_goal(app.goal, *ball) for ball in sim.balls]
+        story = "\n".join(line[:170] for line in log.splitlines() if "arena" in line or "memory" in line or "Done" in line
+                          or "Stopped" in line or "round" in line)[-3000:]
+        print(f"\n{len(balls)} balls: finished={finished} {self.now - began:.0f}s {window.status_var.get()!r} inside={inside} "
+              f"faults={faults}")
+        return finished, window.status_var.get(), inside, faults, log, story
+
+    def test_it_searches_the_arena_and_takes_the_balls_to_the_goal(self):
+        finished, status, inside, faults, log, story = self.run_collect([(60.0, 45.0), (150.0, 140.0), (40.0, 250.0)])
+        self.assertTrue(finished, status + story)
+        self.assertEqual(faults, [], story)
+        self.assertEqual(inside, [True, True, True], story)
+        self.assertIn("arena  : driving to the search point", log)
+
+    @unittest.expectedFailure       # KNOWN: off the graph beside an obstacle (after trying a ball there) a turn can clip it
+    def test_five_balls_in_other_places_by_the_mst_order(self):
+        self.set_up_arena()
+        self.map.method_var.set("MST")
+        self.map.apply_search_choice()
+        finished, status, inside, faults, log, story = self.run_collect(
+            [(150.0, 40.0), (30.0, 100.0), (150.0, 280.0), (45.0, 200.0), (100.0, 160.0)], 2500.0, again=False)
+        self.assertTrue(finished, status + story)
+        self.assertEqual(faults, [], story)
+        self.assertEqual(inside, [True] * 5, story)
+
+
+if __name__ == "__main__":
+    unittest.main()

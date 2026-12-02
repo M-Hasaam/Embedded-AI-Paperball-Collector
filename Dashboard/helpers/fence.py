@@ -4,16 +4,20 @@ import math
 
 from helpers import obstacles
 
-from helpers.goal_area import allowed_drive, heading_to, in_goal, keepout, release_pose, way_round
+from helpers.goal_area import allowed_drive, forward, heading_to, in_goal, keepout, release_pose, way_round
+from helpers.sim_world import overlap
 from helpers.work_area import inset
 
 GOAL_MARGIN_CM = 8.0          # a ball judged this close outside the goal area counts as in it (the estimate is rough)
 BACK_OFF_CM = 6.0             # the car backs off this far after releasing: the release place must leave room for that
 TRY_EVERY_DEG = 15            # looking for a release place round the goal area
+SOLID_SPARE_CM = 1.0          # the car's body stays this far off a known obstacle
 CLAMP_SPARE_CM = 3.0          # a place moved out of the goal area is put this far beyond its keep-out (the car stops a little off)
 
 
 class Fence:
+    solids = ()                  # obstacles whose places are known (an arena's), each a list of corners on the map
+
     def __init__(self, dims, goal=None, area=None, marks=()):
         self.dims, self.goal, self.area, self.marks = dims, goal, area, marks
 
@@ -26,7 +30,25 @@ class Fence:
             most = min(most, self.area.allowed_drive(pose, cm, self.dims), key=abs)
         if self.marks:
             most = min(most, obstacles.allowed_drive(self.marks, pose, cm, self.dims), key=abs)
+        if self.solids:
+            most = min(most, self._short_of_solids(pose, cm), key=abs)
         return most
+
+    def _short_of_solids(self, pose, cm):
+        """How much of a straight drive keeps the car's body off the known obstacles, checked every 2 cm."""
+        x, y, heading = pose
+        fx, fy = forward(heading)
+        long, wide = self.dims.length / 2.0 + SOLID_SPARE_CM, self.dims.width / 2.0 + SOLID_SPARE_CM
+        sign, gone = (1.0 if cm >= 0 else -1.0), 0.0
+        while gone < abs(cm):
+            ahead = min(gone + 2.0, abs(cm))
+            cx, cy = x + fx * ahead * sign, y + fy * ahead * sign
+            body = [(cx + fx * a * long + fy * s * wide, cy + fy * a * long - fx * s * wide)
+                    for a, s in ((1, 1), (1, -1), (-1, -1), (-1, 1))]
+            if any(overlap(body, solid) for solid in self.solids):
+                return sign * gone
+            gone = ahead
+        return cm
 
     def hides(self, place, pose=None):
         """Is a ball judged to be at this map place one to leave alone: delivered already, outside the work area, or - seen from
@@ -101,4 +123,9 @@ def fence_of(app):
     goal, area = getattr(app, "goal", None), getattr(app, "work_area", None)
     marks = getattr(getattr(app, "tracker", None), "obstacles", None)
     marks = marks if isinstance(marks, list) else []
-    return None if goal is None and area is None and not marks else Fence(app.dims, goal, area, marks)
+    if goal is None and area is None and not marks:
+        return None
+    fence = Fence(app.dims, goal, area, marks)
+    if getattr(app, "arena_on", False) and app.arena_site.ready:
+        fence.solids = app.arena_site.obstacles_map()
+    return fence
