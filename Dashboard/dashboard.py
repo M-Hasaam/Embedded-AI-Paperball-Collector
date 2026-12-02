@@ -1427,7 +1427,9 @@ class PathWindow:
             height = base.shape[0]
             for a, b in arena.edges:
                 ends = [(int(x * 3), int(height - y * 3)) for x, y in (arena.nodes[a], arena.nodes[b])]
-                cv2.line(base, ends[0], ends[1], (150, 190, 150), 1, cv2.LINE_AA)
+                cv2.line(base, ends[0], ends[1], (70, 150, 90), 1, cv2.LINE_AA)
+            for x, y in arena.nodes:
+                cv2.circle(base, (int(x * 3), int(height - y * 3)), 3, (25, 100, 45), -1, cv2.LINE_AA)
             corners = [(0.0, arena.length), (arena.width, arena.length), (0.0, 0.0)]           # top left, top right, bottom left
             source = np.float32([(0, 0), (base.shape[1], 0), (0, base.shape[0])])
             target = np.float32([px(*site.to_map(corner)) for corner in corners])
@@ -1438,11 +1440,11 @@ class PathWindow:
         c.create_image(0, 0, anchor="nw", image=self._arena_cache[1], tags=("arena",))
         coarse = site.coarse()
         for a, b in coarse.edges:
-            c.create_line(*px(*site.to_map(coarse.nodes[a])), *px(*site.to_map(coarse.nodes[b])), fill="#1a7f37", width=1,
+            c.create_line(*px(*site.to_map(coarse.nodes[a])), *px(*site.to_map(coarse.nodes[b])), fill="#0b5d1e", width=2,
                           tags=("arena_search",))
         for place in getattr(self, "_arena_route", []):
             x, y = px(*place)
-            c.create_oval(x - 3, y - 3, x + 3, y + 3, fill="#1a7f37", outline="", tags=("arena_point",))
+            c.create_oval(x - 5, y - 5, x + 5, y + 5, fill="#0b5d1e", outline="#ffffff", tags=("arena_point",))
         queue = getattr(getattr(self.app, "collect_window", None), "_arena_current", None)
         if queue is not None:
             x, y = px(*queue[0])
@@ -3708,7 +3710,7 @@ class CollectWindow:
         if self._drive_back_inside():
             pass                                              # the approach starts when the car is back inside
         elif not self._new_approach(time.monotonic() if now is None else now,
-                                    None if arena is None else Approach.SEARCH_TURNS):
+                                    None if arena is None else 0):
             self._status("Could not start.")
             return False
         self._log(f"Collect started: move '{self.move_var.get()}' ({len(self.move['steps'])} steps, smooth={self.move.get('smooth')}), "
@@ -4191,10 +4193,10 @@ class CollectWindow:
             ball = self._arena_ball(here)
             if ball is None:
                 break
-            sx, sy, heading = memory.view_spot(ball, here)
+            sx, sy, _ = memory.view_spot(ball, here)
             place = stand((sx, sy))
-            if place is not None and self.travel.start_return(place[0], place[1], heading):
-                self._target, self._to_spot = ball, True
+            if place is not None and self.travel.start_return(place[0], place[1], heading_to(place, ball.place)):
+                self._target, self._to_spot = ball, True              # it arrives facing the ball
                 self._log_progress()
                 self._log(f"  memory : driving to a remembered ball at x {ball.x:.0f}, y {ball.y:.0f} cm")
                 return True
@@ -4212,7 +4214,11 @@ class CollectWindow:
                     continue
                 self._arena_done.append(self._arena_current[0])
             place = self._arena_current[0]
-            heading = heading_to(here, place) if math.dist(here, place) > 3.0 else self.car.position()[2]
+            way = self._arena().way(here, place) if math.dist(here, place) > 3.0 else None
+            if way:                                           # arrive facing the way it drove: no turn on the spot
+                heading = heading_to(way[-2] if len(way) > 1 else here, way[-1])
+            else:
+                heading = self.car.position()[2]
             if self.travel.start_return(place[0], place[1], heading):
                 self._target, self._to_spot = None, True
                 self._log_progress()
@@ -4232,8 +4238,8 @@ class CollectWindow:
             if self._arena() is not None and self._replan_arena():
                 return
         turns = 3 if self._target is not None else None
-        if turns is None and self._arena() is not None:        # turn right round where the car can, else only look ahead
-            turns = Approach.SEARCH_TURNS if self._arena_current is None or self._arena_current[1] else 0
+        if self._arena() is not None:                          # in an arena it looks ahead only: no turning on the spot
+            turns = 0
         if not self._new_approach(now, turns):
             self._final = "Stopped: could not go on, is the car connected?"
 
@@ -4317,7 +4323,7 @@ class CollectWindow:
         self._blocked = False
         if ball is None and self._arena() is not None and self.memory is not None:
             self._blocks += 1                                 # in an arena there is a route to go on with: no turning to and fro
-            if self._blocks <= 2:
+            if self._blocks <= 1:
                 self._new_approach(now, 0)
             else:
                 self._blocks, self._target, self._arena_current = 0, None, None
@@ -6289,7 +6295,7 @@ class Dashboard:
         far = math.hypot(x - t.x, y - t.y)
         lined_up = around is not None and len(around) == 1 and far > 0 and \
             abs(wrap180(math.degrees(math.atan2(t.x - x, y - t.y)) - heading)) <= LINED_UP_DEG
-        if stage and far > stage + 1.0 and not lined_up:
+        if stage and far > stage + 1.0 and not lined_up and not getattr(self, "arena_on", False):      # (an arena lines up by its graph)
             fx, fy = forward(heading)
             before = (x - fx * stage, y - fy * stage)
             work = getattr(self, "work_area", None)

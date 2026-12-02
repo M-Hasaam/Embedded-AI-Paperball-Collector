@@ -17,6 +17,7 @@ CLAMP_SPARE_CM = 3.0          # a place moved out of the goal area is put this f
 
 class Fence:
     solids = ()                  # obstacles whose places are known (an arena's), each a list of corners on the map
+    releases = ()                # the only places to release from (an arena's lines into its goal node): (x, y, heading)
 
     def __init__(self, dims, goal=None, area=None, marks=()):
         self.dims, self.goal, self.area, self.marks = dims, goal, area, marks
@@ -102,6 +103,8 @@ class Fence:
         """Where to stand to release into the goal area, coming from `pose`: on the car's side if the work area allows, else the
         nearest place round the circle that it does, with room to back off. None when there is none."""
         goal = self.goal
+        if self.releases:
+            return min(self.releases, key=lambda place: math.dist(place[:2], pose[:2]))
         x, y, heading = release_pose(pose, goal, self.dims)
         first = math.atan2(y - goal.y, x - goal.x)
         radius = keepout(goal, self.dims)
@@ -128,4 +131,5 @@ def fence_of(app):
     fence = Fence(app.dims, goal, area, marks)
     if getattr(app, "arena_on", False) and app.arena_site.ready:
         fence.solids = app.arena_site.obstacles_map()
+        fence.releases = app.arena_site.release_places()
     return fence

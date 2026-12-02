@@ -8,14 +8,16 @@ import shutil
 from pathlib import Path
 
 from helpers import arena_map, arena_route
-from helpers.fence import CLAMP_SPARE_CM
 from helpers.goal_area import forward, heading_to, in_frame, keepout
+from helpers.sim_world import overlap
 from helpers.work_area import START_IN_CM, WorkArea
 
 SPACINGS = (20, 30, 40)
 SPACING, METHOD = 30, "2opt"
-GOAL_RADIUS = 15.0                 # room for the 9.6 cm marker box in the middle and balls released beside it
-
+GOAL_RADIUS = 10.0                 # the goal is a node of the graph; this circle round it covers its neighbours
+PASS_SPARE_CM = 0.5               # the car may drive past the goal circle with this much to spare
+LINE_UP_CM = 11.0                 # a release place is driven onto from at least this far behind it, straight at the goal
+RELEASE_SPARE_CM = 1.0            # the car stops about this much off: a turn after releasing must not dip into the circle
 
 class ArenaSite:
     def __init__(self, folder):
@@ -98,15 +100,60 @@ class ArenaSite:
         self.save()
 
     def set_goal(self, place, dims):
-        """Put the goal here; ValueError when it lies outside the arena or leaves no node to release from."""
+        """The goal is the node nearest to this arena place; ValueError when it lies outside the arena or the car could not
+        release a ball there from any side."""
         x, y = place
         if not (0.0 <= x <= self.arena.width and 0.0 <= y <= self.arena.length):
             raise ValueError("the goal must be inside the arena")
-        reach = keepout(_Circle(x, y, GOAL_RADIUS), dims)
-        if not any(turn and reach <= math.dist(node, place) <= reach + 25.0 for node, turn in zip(self.arena.nodes, self.arena.turns)):
-            raise ValueError("no turning node near enough to release a ball there")
-        self.goal = (float(x), float(y))
+        before = self.goal
+        self.use_dims(dims)
+        self.goal = self.arena.nodes[self.arena.nearest_node(place)]
+        if not self.release_places():
+            self.goal = before
+            raise ValueError("the car cannot get in line to release a ball at that node from any side")
         self.save()
+
+    # -- releasing: the car stops short of the goal node, in line with it, and the claw reaches into the circle --
+    def stop_short(self):
+        """How far from the goal node the car's turning point stops to release."""
+        return keepout(_Circle(*self.goal, GOAL_RADIUS), self._dims) + RELEASE_SPARE_CM
+
+    def _release_spots(self):
+        """[(arena place, the node to drive onto the line from)] on the eight lines into the goal node that the car can use."""
+        if self.goal is None or self._dims is None:
+            return []
+        gx, gy = self.goal
+        short, spacing = self.stop_short(), self.arena.spacing
+        dims = self._dims
+        solid = [[tuple(corner) for corner in polygon] for polygon in self.arena.obstacles]
+        out = []
+        for turn in range(8):
+            ux, uy = forward(45.0 * turn)
+            place = (gx + ux * short, gy + uy * short)
+            behind = [i for i, (x, y) in enumerate(self.arena.nodes)
+                      if self.arena.turns[i] and abs((x - gx) * uy - (y - gy) * ux) < 0.5
+                      and short + LINE_UP_CM <= (x - gx) * ux + (y - gy) * uy <= short + LINE_UP_CM + 3 * spacing]
+            if not behind:
+                continue
+            entry = min(behind, key=lambda i: math.dist(self.arena.nodes[i], self.goal))
+            far = math.dist(self.arena.nodes[entry], self.goal)
+            long, wide = dims.length / 2.0 + 1.0, dims.width / 2.0 + 1.0
+            body = [(gx + ux * d + uy * s * wide, gy + uy * d - ux * s * wide)
+                    for d, s in ((short - long, 1), (short - long, -1), (far + long, -1), (far + long, 1))]
+            low, high = -self.arena.outside, self.arena.outside
+            if any(not (low <= x <= self.arena.width + high and low <= y <= self.arena.length + high) for x, y in body):
+                continue
+            if any(overlap(body, polygon) for polygon in solid):
+                continue
+            out.append((place, entry))
+        return out
+
+    def release_places(self):
+        """[(x, y, heading)] in the map frame: where the car can stand to release, facing the goal node."""
+        if self.start is None:
+            return []
+        goal = None if self.goal is None else self.to_map(self.goal)
+        return [(*self.to_map(place), heading_to(self.to_map(place), goal)) for place, _ in self._release_spots()]
 
     # -- the two frames --
     def _here(self):
@@ -153,43 +200,78 @@ class ArenaSite:
         return self._coarse[self.spacing]
 
     def goal_banned(self, graph, dims):
-        """The nodes the car must not stand at because of the goal."""
+        """The nodes the car must not even drive through because of the goal circle."""
         if self.goal is None:
             return set()
-        reach = keepout(_Circle(*self.goal, GOAL_RADIUS), dims) + CLAMP_SPARE_CM       # a turn there must not dip into it
+        reach = GOAL_RADIUS + dims.width / 2.0 + PASS_SPARE_CM
         return {i for i, node in enumerate(graph.nodes) if math.dist(node, self.goal) < reach}
+
+    def with_goal(self, graph):
+        """The graph as the goal leaves it: edges into or past the goal circle gone, and no turning where a turn would sweep it."""
+        if self.goal is None or self._dims is None:
+            return graph
+        gx, gy = self.goal
+        reach = GOAL_RADIUS + self._dims.width / 2.0 + PASS_SPARE_CM
+
+        def passes(edge):
+            (ax, ay), (bx, by) = graph.nodes[edge[0]], graph.nodes[edge[1]]
+            t = max(0.0, min(1.0, ((gx - ax) * (bx - ax) + (gy - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2)))
+            return math.hypot(gx - ax - (bx - ax) * t, gy - ay - (by - ay) * t) >= reach
+
+        turning = self.stop_short() + 0.5            # (a turn at exactly that distance dips a corner into the circle)
+        return arena_map.ArenaMap(graph.width, graph.length, graph.nodes,
+                                  [turn and math.dist(node, self.goal) >= turning for node, turn in zip(graph.nodes, graph.turns)],
+                                  {e: cm for e, cm in graph.edges.items() if passes(e)}, graph.obstacles, graph.spacing,
+                                  graph.outside)
 
     def search_points(self, method=None):
         """([map places to search from, in order], [can the car turn round there?], total cm) on the coarse graph. Only places the
         car can turn right round at are searched from: at the others it may only drive straight through."""
-        graph = self.coarse()
-        banned = self.goal_banned(graph, self._dims)
-        edges = {e: cm for e, cm in graph.edges.items() if not banned & set(e)}
-        graph = arena_map.ArenaMap(graph.width, graph.length, graph.nodes, graph.turns, edges, graph.obstacles, graph.spacing,
-                                   graph.outside)
-        start = min((i for i in range(len(graph.nodes)) if i not in banned and graph.turns[i]),
-                    key=lambda i: math.dist(graph.nodes[i], self.arena.nodes[self.start[0]]))
-        points = [i for i in range(len(graph.nodes)) if i != start and i not in banned and graph.turns[i]]
-        order, cm = arena_route.order(graph, start, points, method or self.method)
+        graph = self.with_goal(self.coarse())
+        usable = [i for i in range(len(graph.nodes)) if graph.turns[i]]
+        start = min(usable, key=lambda i: math.dist(graph.nodes[i], self.arena.nodes[self.start[0]]))
+        order, cm = arena_route.order(graph, start, [i for i in usable if i != start], method or self.method)
         order = [start, *order]
-        return [self.to_map(graph.nodes[i]) for i in order], [graph.turns[i] for i in order], cm
+        return [self.to_map(graph.nodes[i]) for i in order], [True for _ in order], cm
 
     _dims = None
 
     def use_dims(self, dims):
         self._dims = dims
 
+    def _clear(self, a, b):
+        """Can the car drive straight from arena place a to b without its body meeting an obstacle?"""
+        length = math.dist(a, b)
+        if length < 1e-6:
+            return True
+        dims = self._dims
+        ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+        long, wide = dims.length / 2.0, dims.width / 2.0 + 1.0
+        body = [(a[0] + ux * d + uy * s * wide, a[1] + uy * d - ux * s * wide)
+                for d, s in ((-long, 1), (-long, -1), (length + long, -1), (length + long, 1))]
+        return not any(overlap(body, [tuple(c) for c in polygon]) for polygon in self.arena.obstacles)
+
+    def _entry(self, graph, free, place):
+        """The nearest node with a clear straight line to the place; the nearest one when none has."""
+        near = sorted(free, key=lambda i: math.dist(graph.nodes[i], place))
+        return next((i for i in near[:40] if self._clear(graph.nodes[i], place)), near[0])
+
     def way(self, start, end):
         """The places to drive through, in the map frame, to get from `start` to `end` along the fine graph: only the corners,
         then `end`. None when the graph has no way."""
-        fine = self.arena
-        banned = self.goal_banned(fine, self._dims)
+        fine = self.with_goal(self.arena)
+        banned = set() if self.goal is None else self.goal_banned(fine, self._dims)
         free = [i for i in range(len(fine.nodes)) if i not in banned]
         a_place, b_place = self.from_map(start), self.from_map(end)
-        if math.dist(a_place, b_place) <= fine.spacing * 1.5:
+        for place, entry in self._release_spots():           # a release place: get in line first, then straight at the goal
+            if math.dist(place, b_place) < 1.0 and math.dist(a_place, fine.nodes[entry]) > 3.0 \
+                    and math.dist(a_place, place) > math.dist(place, fine.nodes[entry]) - 3.0:
+                to_line = self.way(start, self.to_map(fine.nodes[entry]))
+                return None if to_line is None else to_line + [tuple(end)]
+        if math.dist(a_place, b_place) <= fine.spacing * 1.5 and self._clear(a_place, b_place):
             return [tuple(end)]
-        a = min(free, key=lambda i: math.dist(fine.nodes[i], a_place))
-        b = min(free, key=lambda i: math.dist(fine.nodes[i], b_place))
+        a = self._entry(fine, free, a_place)                  # nodes it can get to and from straight, without brushing anything
+        b = self._entry(fine, free, b_place)
         route = arena_route.astar(fine, a, {b}, banned_nodes=banned, banned_edges=self.struck, forward_only=True)
         if route is None:
             return None

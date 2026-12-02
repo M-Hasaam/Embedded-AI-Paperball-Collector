@@ -40,7 +40,7 @@ class ArenaSiteTest(unittest.TestCase):
     def test_it_is_kept_and_read_again(self):
         again = ArenaSite(self.dir / "site")
         self.assertTrue(again.ready)
-        self.assertEqual((again.start, again.goal, again.spacing, again.method), (self.site.start, (90.0, 210.0), 30, "2opt"))
+        self.assertEqual((again.start, again.goal, again.spacing, again.method), (self.site.start, self.site.goal, 30, "2opt"))
 
     def test_the_work_area_is_the_picture_with_the_free_floor_round_it(self):
         area = self.site.work_area()
@@ -52,6 +52,21 @@ class ArenaSiteTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.site.load(self.dir / "p.png", GRAPH, (900, 540))
         self.assertTrue(self.site.ready)                          # the old one stays
+
+    def test_the_goal_is_the_nearest_node_and_it_is_released_at_from_short_of_it_in_line(self):
+        dims = CarDims(length=34.0, width=16.0)
+        self.site.use_dims(dims)
+        self.assertIn(self.site.goal, self.site.arena.nodes)
+        self.assertLessEqual(math.dist(self.site.goal, (90.0, 210.0)), 7.1)
+        goal = self.site.to_map(self.site.goal)
+        places = self.site.release_places()
+        self.assertTrue(places)
+        for x, y, heading in places:
+            self.assertAlmostEqual(math.dist((x, y), goal), self.site.stop_short(), places=6)
+            reach = (x - math.sin(math.radians(heading)) * dims.claw, y + math.cos(math.radians(heading)) * dims.claw)
+            self.assertLess(math.dist(reach, goal), 10.0)                 # the ball lands in the circle
+            way = self.site.way((0.0, 0.0), (x, y))
+            self.assertIsNotNone(way)
 
     def test_a_goal_off_the_arena_is_refused(self):
         with self.assertRaises(ValueError):
