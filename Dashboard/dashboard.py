@@ -233,6 +233,9 @@ def log_error(where):
 
 
 WAY_COLOUR = "#ff4fd8"       # the way an arena's algorithm found, on the path map
+# a search point in an arena, once it has had its turn: colour, mark, what the legend says
+POINT_STATES = {"searched": ("#1f6feb", "✓", "searched"), "seen": ("#6e7681", "s", "skipped, floor already seen"),
+                "missed": ("#da3633", "✕", "not reached")}
 
 
 def show_only(frame, keep):
@@ -1545,9 +1548,22 @@ class PathWindow:
         for a, b in coarse.edges:
             c.create_line(*px(*site.to_map(coarse.nodes[a])), *px(*site.to_map(coarse.nodes[b])), fill="#0b5d1e", width=2,
                           tags=("arena_search",))
+        collect = getattr(self.app, "collect_window", None)
+        states = getattr(collect, "point_states", {})
         for place in getattr(self, "_arena_route", []):
             x, y = px(*place)
-            c.create_oval(x - 5, y - 5, x + 5, y + 5, fill="#0b5d1e", outline="#ffffff", tags=("arena_point",))
+            state = states.get(collect.point_key(place)) if states else None
+            if state is None:                                     # not come to yet
+                c.create_oval(x - 5, y - 5, x + 5, y + 5, fill="#0b5d1e", outline="#ffffff", tags=("arena_point",))
+                continue
+            colour, mark, _ = POINT_STATES[state]
+            c.create_oval(x - 8, y - 8, x + 8, y + 8, fill=colour, outline="#ffffff", tags=("arena_point", f"point_{state}"))
+            c.create_text(x, y, text=mark, fill="#ffffff", font=(FONT, 8, "bold"), tags=("arena_point",))
+        if states:
+            counts = [f"{mark} {words}: {sum(1 for s in states.values() if s == name)}"
+                      for name, (_, mark, words) in POINT_STATES.items()]
+            c.create_text(8, h - 8, anchor="sw", fill=TEXT, font=(FONT, 9, "bold"), tags=("point_legend",),
+                          text="search points   " + "    ".join(counts))
         queue = getattr(getattr(self.app, "collect_window", None), "_arena_current", None)
         if queue is not None:
             x, y = px(*queue[0])
@@ -1617,6 +1633,9 @@ class PathWindow:
         if not (getattr(self.app, "arena_on", False) and self.app.arena_site.shown):
             self.sim.obstacles.clear()
         self.sim.touched = False
+        collect = getattr(self.app, "collect_window", None)
+        if collect is not None:
+            collect.point_states = {}
         self.refresh(force=True)
 
     def _lands_text(self):
@@ -3863,6 +3882,7 @@ class CollectWindow:
         self._still_since = (time.monotonic() if now is None else now) - 1.0       # the car stands still as Collect is pressed
         self._last_heading, self._turned_at = None, -1e9
         self._arena_queue, self._arena_current, self._arena_done = [], None, []
+        self.point_states = {}                               # search point -> a key of POINT_STATES
         self._arena_tries = 0
         self._probe, self._probe_looking = None, False       # something near being checked: a ball, or an obstacle
         self._probes = 0
@@ -4328,6 +4348,7 @@ class CollectWindow:
 
     def forget_search(self):
         """The button: what was searched and seen is forgotten."""
+        self.point_states = {}
         if self.memory is None:
             self._status("Nothing is remembered: it starts when Collect is pressed.")
             return
@@ -4341,6 +4362,7 @@ class CollectWindow:
         if self._probe is not None:
             return self._not_a_ball()
         if self._arena() is not None and self._target is None:
+            self._mark_point("searched")
             self._arena_current = None                        # that search point has had its look
         if self.memory is None:
             return self._next_spot()
@@ -4410,6 +4432,20 @@ class CollectWindow:
         return False
 
     # ---- in an arena: from search point to search point along its graph ----
+    point_states = {}
+
+    @staticmethod
+    def point_key(place):
+        return round(place[0], 1), round(place[1], 1)
+
+    def _mark_point(self, state):
+        """What became of the search point being gone to. One already searched stays so."""
+        if self._arena_current is None:
+            return
+        key = self.point_key(self._arena_current[0])
+        if self.point_states.get(key) != "searched":
+            self.point_states[key] = state
+
     ARENA_CELL_CM = 10.0             # the searched floor is counted in squares this wide in an arena
     ARENA_SEEN_CM = 70.0             # a search point with all the floor this near it already looked at needs no look
 
@@ -4536,6 +4572,7 @@ class CollectWindow:
         if not self._next_target():
             self._no_more_balls()
 
+    AT_POINT_CM = 15.0               # this near a search point, it has been got to
     ARENA_TRIES = 3                  # ways planned afresh to one place before it is given up
 
     def _not_a_ball(self):
@@ -4552,6 +4589,7 @@ class CollectWindow:
             if self._target is not None:
                 self.memory.drop(self._target)
             self._try_later()
+            self._mark_point("missed")
             self._target, self._arena_current = None, None
             self._log("  arena  : no ball there, and no way to that place for now")
         else:
@@ -4570,6 +4608,7 @@ class CollectWindow:
             if self._target is not None:
                 self.memory.drop(self._target)
             self._try_later()
+            self._mark_point("missed")
             self._target, self._arena_current = None, None
             return self._next_target()
         x, y, heading = self.car.position()
@@ -4681,6 +4720,9 @@ class CollectWindow:
             if self._arena_current is None:
                 self._arena_current = self._arena_queue.pop(0)
                 if self._arena_looked(self._arena_current[0]):
+                    self._mark_point("seen")
+                    self._log(f"  arena  : the search point at x {self._arena_current[0][0]:.0f}, y "
+                              f"{self._arena_current[0][1]:.0f} cm is skipped: the floor round it has been seen")
                     self._arena_done.append(self._arena_current[0])
                     self._arena_current = None
                     continue
@@ -4699,6 +4741,7 @@ class CollectWindow:
                 return True
             self._log(f"  arena  : no way to the search point at x {place[0]:.0f}, y {place[1]:.0f} cm")
             self._try_later()
+            self._mark_point("missed")
             self._arena_current = None
         if not self._came_back and (self.temporary or self._arena_later):
             return self._come_back_to_temporary(here)
@@ -4787,6 +4830,9 @@ class CollectWindow:
                 self._final = "Stopped: could not go on, is the car connected?"
             return
         self._to_spot = False
+        current = self._arena_current if self._arena() is not None and self._target is None else None
+        if current is not None and math.dist(self.car.position()[:2], current[0]) <= self.AT_POINT_CM:
+            self._mark_point("searched")
         if self.car.connected() and not self.travel.motion_ok():        # look round from where it stopped
             self._log(f"  search : the spot was not reached ({self.travel.failure()})")
             if self._arena() is not None:
@@ -5486,6 +5532,7 @@ class Dashboard:
             self.collect_window._run_cm = None
             self.collect_window._start_total_cm = 0.0
             self.collect_window.temporary = []
+            self.collect_window.point_states = {}
         if self.sim is not None:
             self.sim.x = self.sim.y = self.sim.h = self.sim._yaw_zero = 0.0
             self.sim.touched = self.sim.left_area = False
@@ -7041,6 +7088,7 @@ class Dashboard:
             self.collect_window._run_cm = None
             self.collect_window._start_total_cm = 0.0
             self.collect_window.temporary = []
+            self.collect_window.point_states = {}
         if getattr(self, "work_area", None) is not None:          # the car stands at the start of the area again
             self.work_area = None
             self.set_work_area(*self.area_settings)

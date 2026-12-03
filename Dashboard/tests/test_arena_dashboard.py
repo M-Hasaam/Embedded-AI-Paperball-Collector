@@ -306,6 +306,32 @@ class GoalShutTest(ArenaTest):
         self.assertTrue(all(in_goal(self.app.goal, *ball) for ball in sim.balls), log[-2500:])
 
 
+class SearchPointStatesTest(ArenaTest):
+    def test_each_search_point_is_shown_as_searched_or_skipped(self):
+        self.set_up_arena()
+        self.put_balls()
+        window = self.app.collect_window
+        self.assertTrue(window.collect(), window.status_var.get())
+        self.step_until(lambda: not window.active, 1500.0, dt=0.05)
+        self.map.refresh(force=True)
+        route = {window.point_key(place) for place in self.map._arena_route}
+        states = window.point_states
+        self.assertEqual(route - set(states), set())
+        self.assertIn("searched", states.values())
+        self.assertIn("seen", states.values())
+        canvas = self.map.canvas
+        self.assertEqual(len(canvas.find_withtag("point_searched")), list(states.values()).count("searched"))
+        self.assertEqual(len(canvas.find_withtag("point_legend")), 1)
+        log = (self.folder / "collect_log.txt").read_text(encoding="utf-8")
+        self.assertIn("the floor round it has been seen", log)
+        for press in (self.map._clear_both, self.map._clear_balls, window.forget_search):
+            window.point_states = dict.fromkeys(route, "searched")
+            press()
+            self.map.refresh(force=True)
+            self.assertEqual(window.point_states, {}, press.__name__)
+            self.assertEqual(len(canvas.find_withtag("point_searched")), 0, press.__name__)
+
+
 class GlimpseTest(ArenaTest):
     def glimpse(self, real):
         """A ball shows in one picture while the car turns on its way. real: it is there; else the camera made it up."""
