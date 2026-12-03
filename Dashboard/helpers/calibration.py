@@ -9,6 +9,11 @@ from helpers.paths import constants_file
 SPEED_AT_100_CM_S = 30.0                  # the car's speed at 100% until the Test drive says otherwise
 RAILS = (1.0, 0.951)                      # the servo supply display scale: arm, gripper (meter voltage / voltage shown)
 APPROACH = {"size_cm_px": 3000.0, "turn_short_deg": 1.0, "camera_margin_cm": 5.0, "look_range_cm": 100.0}
+# how fast the car moves and how long it waits: name -> (default, above, below)
+MOTION = {"drive_speed_pct": (100, 19, 101), "turn_speed_pct": (90, 19, 101), "confirm_turn_speed_pct": (40, 19, 101),
+          "turn_quiet_s": (0.15, 0.0, 5.0), "turn_settle_s": (0.2, 0.0, 5.0), "drive_settle_s": (0.25, 0.0, 5.0),
+          "camera_settle_s": (0.25, 0.0, 5.0), "no_ball_s": (1.5, 0.3, 30.0), "goal_wait_s": (10.0, 0.0, 600.0),
+          "goal_waits": (6, -1, 100)}
 VIEW = (55.0, 18.0)                       # the camera's view angle (degrees) and how far ahead of the turning point it sits (cm)
 
 
@@ -48,6 +53,15 @@ def load_approach(path=None):
             "turn_short_deg": _number(data, "turn_short_deg", APPROACH["turn_short_deg"], 0.0, 10.0),
             "camera_margin_cm": _number(data, "camera_margin_cm", APPROACH["camera_margin_cm"], 0.0, 50.0),
             "look_range_cm": _number(data, "look_range_cm", APPROACH["look_range_cm"], 30.0, 400.0)}
+
+
+def load_motion(path=None):
+    data = _read(constants_file("motion.json") if path is None else path)
+    values = {name: _number(data, name, float(default), low, high) for name, (default, low, high) in MOTION.items()}
+    for name in values:
+        if name.endswith("_pct") or name == "goal_waits":
+            values[name] = int(values[name])
+    return values
 
 
 def load_goal(*paths):

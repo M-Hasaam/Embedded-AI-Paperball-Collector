@@ -58,7 +58,7 @@ from helpers.grab_spot import SPOT_FILE, GrabSpot, GrabSpotError, load_spot, sav
 from helpers.mpu_log import MpuLog
 from helpers.path_settings import (ASSISTS, BRAKE_CM, ROLL_AHEAD_CM, ROLL_LAG_CM, ROLL_MIN_CM, SPEEDS, SWITCH, TRUSTS,
                                    Odometer, PathSettings, load_settings, save_settings, wheels_disagree)
-from helpers.calibration import load_goal, load_rails, load_speed, save_goal, save_speed
+from helpers.calibration import load_goal, load_motion, load_rails, load_speed, save_goal, save_speed
 from helpers.paths import DATA_DIR, calibration_file, constants_file, data_file
 from helpers.search_memory import MOVING_NEAR_CM, SearchMemory
 from helpers import arena_route
@@ -125,10 +125,11 @@ SERVO_CLOSED_ANGLES = [180, 135, 40, 90]    # the "All closed" button: gripper s
 SERVO_OPEN_ANGLES = [0, 100, 150, 90]       # the "All open" button: gripper open, the arm reached down to pick something up
 WARMUP_MAX_WAIT_S = 60            # the gripper warm-up: the longest pause between two moves ...
 WARMUP_MAX_TIMES = 100            # ... and the most rounds (0 = until it is stopped)
+MOTION = load_motion()            # speeds and waits: calibration/motion.json
 SERVO_SPEED = 60                  # default deg/s
 SERVO_MEMORY_FILE = data_file("servo_last_angles.json")   # where each servo was left (so a restart starts from there)
-CAR_SPEED_DEFAULT = 100           # wheel speed in percent for driving straight (forward / backward)
-CAR_TURN_SPEED_DEFAULT = 90       # wheel speed in percent for turning on the spot
+CAR_SPEED_DEFAULT = MOTION["drive_speed_pct"]    # wheel speed in percent for driving straight (forward / backward)
+CAR_TURN_SPEED_DEFAULT = MOTION["turn_speed_pct"]    # wheel speed in percent for turning on the spot
 CAR_SPEED_MIN = 20                # below this the wheels usually stall
 
 # Path map (dead reckoning: gyro heading + wheel-encoder distance; falls back to drive time x speed without encoders)
@@ -603,14 +604,14 @@ class PathRunner:
     only as far as the room in front of the stop distance, which depends on the arm's pose (get_pose).
     """
     TURN_TOL_DEG = 2.0          # for a single turn (the buttons, Collect, Moves); a path takes its tolerance from the settings
-    SETTLE_S = 0.20             # wait for the car to stop before judging a turn
-    DRIVE_SETTLE_S = 0.25       # ... and for the last wheel readings after a drive
+    SETTLE_S = MOTION["turn_settle_s"]          # wait for the car to stop before judging a turn
+    DRIVE_SETTLE_S = MOTION["drive_settle_s"]   # ... and for the last wheel readings after a drive
     MAX_CORRECTIONS = 2         # the car already turns to within about 1.5 degrees; this only catches a missed turn
     MAX_DRIVES = 4              # drives towards one point before it is left as it is
     MAX_RE_AIMS = 2             # times Collect's last point, missed to the side, is aimed at again
     TURN_TIMEOUT_S = 15.0
     TURN_MOVING_DPS = 10.0      # the car counts as turning faster than this ...
-    TURN_QUIET_S = 0.15         # ... and as done once it has been slower than that for this long
+    TURN_QUIET_S = MOTION["turn_quiet_s"]       # ... and as done once it has been slower than that for this long
     SAMPLE_S = 0.5              # while a drive runs, the log gets a line this often
     BRAKE_SETTLE_S = 0.9        # after braking for an obstacle: the car needs longer to come to rest
 
@@ -3415,8 +3416,8 @@ class CollectWindow:
     MAX_IN_THE_WAY = 8                # approaches ended by an obstacle, without a delivery, before Collect gives up
     OTHER_SIDES_DEG = (90.0, -90.0)   # where else round the goal area to release from when the way is shut
     DELIVERY_TIME_S = 600.0           # stepping round obstacles takes far longer than a straight drive back
-    GOAL_WAIT_S = 10.0                # in an arena, every way to the goal area shut: wait this long and try again ...
-    GOAL_WAITS = 6                    # ... this many times, in case what is in the way is only passing
+    GOAL_WAIT_S = MOTION["goal_wait_s"]    # in an arena, every way to the goal area shut: wait this long and try again ...
+    GOAL_WAITS = MOTION["goal_waits"]      # ... this many times, in case what is in the way is only passing
     _goal_wait, _goal_waits = None, 0
 
     def __init__(self, app, car=None, moves_dir=MOVES_DIR, log_path=None, host=None):
@@ -4022,7 +4023,7 @@ class CollectWindow:
         self.approach = Approach(self.world, car, player, self.move, self.app.grab_spot)
         self.approach.search_turns = Approach.SEARCH_TURNS if turns is None else turns
         if self._arena() is not None and turns == 0:
-            self.approach.no_ball_s = 1.5                  # looking ahead only: no ball there is soon known
+            self.approach.no_ball_s = MOTION["no_ball_s"]  # looking ahead only: no ball there is soon known
         if turns is None and self.memory is not None:
             self.approach.leave_search = self._noticed_ball
         self.delivery, self._blocked = None, False

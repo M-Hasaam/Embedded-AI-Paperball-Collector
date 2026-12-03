@@ -101,7 +101,7 @@ from typing import NamedTuple, Optional, Protocol          # noqa: E402
 
 from helpers.ball_distance import ball_angle_deg, turn_to_ball   # noqa: E402
 from helpers.moves import front_text                          # noqa: E402
-from helpers.calibration import load_approach              # noqa: E402
+from helpers.calibration import load_motion, load_approach              # noqa: E402
 from helpers.path_settings import BRAKE_CM, ROLL_AHEAD_CM, ROLL_LAG_CM, ROLL_MIN_CM      # noqa: E402
 
 NUMBERS = load_approach()              # the measured numbers of the approach, from calibration/approach.json
@@ -152,7 +152,7 @@ class Approach:
     TURN_SHORT_DEG = NUMBERS["turn_short_deg"]            # the car stops this much short of a turn (median of 106 logged turns): ask for this much more
     SENSOR_SEES_DEG = 10.0          # the sensor's reading is the ball's distance only with the ball this close to straight ahead
     ASSUMED_CM = 40.0               # distance used for a turn when neither the sensor nor the camera can say
-    SETTLE_S = 0.25
+    SETTLE_S = load_motion()["camera_settle_s"]
     FRAME_AFTER_S = 0.3
     READING_AFTER_S = 0.35
     BRAKE_ROLL_S = 0.6              # after stopping a fast drive: the car rolls on this long before it stands still
