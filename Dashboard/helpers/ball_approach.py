@@ -152,7 +152,7 @@ class Approach:
     TURN_SHORT_DEG = NUMBERS["turn_short_deg"]            # the car stops this much short of a turn (median of 106 logged turns): ask for this much more
     SENSOR_SEES_DEG = 10.0          # the sensor's reading is the ball's distance only with the ball this close to straight ahead
     ASSUMED_CM = 40.0               # distance used for a turn when neither the sensor nor the camera can say
-    SETTLE_S = 0.4
+    SETTLE_S = 0.25
     FRAME_AFTER_S = 0.3
     READING_AFTER_S = 0.35
     BRAKE_ROLL_S = 0.6              # after stopping a fast drive: the car rolls on this long before it stands still
@@ -201,6 +201,7 @@ class Approach:
         self.search_turns = self.SEARCH_TURNS       # a look for a ball turns this many times at most (fewer where a ball is expected)
         self.leave_search = None                     # callable: True once a ball is known elsewhere, so there is no need to turn on
         self._ready_since = float("-inf")           # when the last motion ended and the car stood still
+        self.no_ball_s = self.NO_BALL_S
         self._last_ball_seen = 0.0
         self._decisions = 0
         self._recoveries = 0                        # back-ups to find the ball again, in this attempt
@@ -458,7 +459,7 @@ class Approach:
             self._last_ball_seen = now
         elif self._too_close(now, reading):
             return self._back_up_to_look(now, reading.cm)
-        elif now - max(self._last_ball_seen, self._ready_since, self._eyes_since) > self.NO_BALL_S:   # while standing, and seeing
+        elif now - max(self._last_ball_seen, self._ready_since, self._eyes_since) > self.no_ball_s:   # while standing, and seeing
             if self._recoveries and reading is not None and reading.cm is not None \
                     and reading.cm < self.spot.pick_max + self.IN_THE_WAY_CM:
                 return self.abort("something is closer than the ball")     # backed off, no ball, and still something there

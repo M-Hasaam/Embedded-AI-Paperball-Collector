@@ -23,7 +23,7 @@ The real car should stand still for less time at each node and turn 45, 90 and 1
 
 - Default turn power (`CAR_TURN_SPEED_DEFAULT`): 70% to 90%. The slider still overrides it.
 - The braking wait for obstacles (`BRAKE_SETTLE_S`) stays as it is.
-- The simulation keeps its own shorter values.
+- The simulation uses the same values as the real car, so that its results carry over.
 
 ## Floor check
 Run 45, 90 and 180 degree turns, left and right, and one arena run. Read the log's `TURN done: error` and

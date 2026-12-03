@@ -31,6 +31,7 @@ class ArenaSite:
         self.algorithm = "astar"              # how the way to the goal and back (and between points) is found
         self._coarse = {}
         self.struck = set()                 # fine edges something unexpected stood on, in this run
+        self.struck_at = []                 # ... and where it stood, in the arena's frame
         self._read()
 
     # -- keeping it --
@@ -259,6 +260,26 @@ class ArenaSite:
         near = sorted(free, key=lambda i: math.dist(graph.nodes[i], place))
         return next((i for i in near[:40] if self._clear(graph.nodes[i], place)), near[0])
 
+    STRUCK_CM = 28.0                    # keep the car's middle this far from the point seen: its depth is unknown
+
+    def clear_struck(self):
+        """What stood in the way may have gone: use everything again."""
+        self.struck.clear()
+        self.struck_at.clear()
+
+    def _passes_struck(self, start, places):
+        """Would driving from `start` through `places` (arena frame) take the car closer to something unexpected than it may?
+        Driving away from one it already stands by is allowed."""
+        for a, b in zip([start, *places], places):
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            long = dx * dx + dy * dy
+            for x, y in self.struck_at:
+                t = 0.0 if long == 0 else max(0.0, min(1.0, ((x - a[0]) * dx + (y - a[1]) * dy) / long))
+                near = math.hypot(x - a[0] - dx * t, y - a[1] - dy * t)
+                if near < self.STRUCK_CM and near < math.dist(a, (x, y)) - 1.0:
+                    return True
+        return False
+
     def way(self, start, end):
         """The places to drive through, in the map frame, to get from `start` to `end` along the fine graph: only the corners,
         then `end`. None when the graph has no way."""
@@ -271,7 +292,8 @@ class ArenaSite:
                     and math.dist(a_place, place) > math.dist(place, fine.nodes[entry]) - 3.0:
                 to_line = self.way(start, self.to_map(fine.nodes[entry]))
                 return None if to_line is None else to_line + [tuple(end)]
-        if math.dist(a_place, b_place) <= fine.spacing * 1.5 and self._clear(a_place, b_place):
+        if math.dist(a_place, b_place) <= fine.spacing * 1.5 and self._clear(a_place, b_place) \
+                and not self._passes_struck(a_place, [b_place]):
             return [tuple(end)]
         a = self._entry(fine, free, a_place)                  # nodes it can get to and from straight, without brushing anything
         b = self._entry(fine, free, b_place)
@@ -288,11 +310,13 @@ class ArenaSite:
                 corners.insert(0, places[0])
             corners.append(places[-1])
         out = [self.to_map(p) for p in corners if math.dist(p, a_place) > 3.0 and math.dist(p, b_place) > 3.0]
-        return out + [tuple(end)]
+        out += [tuple(end)]
+        return None if self._passes_struck(a_place, [self.from_map(p) for p in out]) else out
 
 
     def strike(self, map_place):
-        """Something stands at this map place that the graph does not know of: leave the nearest edge out from now on."""
+        """Something stands at this map place that the graph does not know of: from now on leave out the nearest edge, and every
+        edge that passes too close for the car's body."""
         x, y = self.from_map(map_place)
 
         def away(edge):
@@ -302,6 +326,8 @@ class ArenaSite:
 
         edge = min(self.arena.edges, key=away)
         self.struck.add(edge)
+        self.struck.update(other for other in self.arena.edges if away(other) < self.STRUCK_CM)
+        self.struck_at.append((x, y))
         return edge
 
 

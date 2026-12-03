@@ -285,6 +285,27 @@ class TemporaryObstacleTest(ArenaTest):
         self.assertGreater(window.moved_cm(), 100.0)
 
 
+class GoalShutTest(ArenaTest):
+    def test_it_waits_with_the_ball_while_the_way_to_the_goal_is_shut_and_delivers_once_it_opens(self):
+        site = self.set_up_arena()
+        self.put_balls((60.0, 45.0))
+        sim, window = self.app.sim, self.app.collect_window
+        self.assertTrue(window.collect(), window.status_var.get())
+        wall = []
+
+        def watch():
+            if not wall and sim.holding:                      # shut the arena across, between the car and the goal
+                corners = [list(site.to_map(p)) for p in ((0.0, 185.0), (180.0, 185.0), (180.0, 195.0), (0.0, 195.0))]
+                sim.temp_obstacles.append(corners)
+                wall.append(1)
+            elif sim.temp_obstacles and "waiting to try again" in window.status_var.get():
+                sim.temp_obstacles.clear()                    # it goes away while the car waits
+        self.step_until(lambda: not window.active, 1500.0, dt=0.05, watch=watch)
+        log = (self.folder / "collect_log.txt").read_text(encoding="utf-8")
+        self.assertIn("trying again in", log)
+        self.assertTrue(all(in_goal(self.app.goal, *ball) for ball in sim.balls), log[-2500:])
+
+
 class RunTest(ArenaTest):
     def run_collect(self, balls, seconds=1500.0, again=True):
         if again:

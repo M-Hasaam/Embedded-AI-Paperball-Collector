@@ -128,7 +128,7 @@ WARMUP_MAX_TIMES = 100            # ... and the most rounds (0 = until it is sto
 SERVO_SPEED = 60                  # default deg/s
 SERVO_MEMORY_FILE = data_file("servo_last_angles.json")   # where each servo was left (so a restart starts from there)
 CAR_SPEED_DEFAULT = 100           # wheel speed in percent for driving straight (forward / backward)
-CAR_TURN_SPEED_DEFAULT = 70       # wheel speed in percent for turning on the spot
+CAR_TURN_SPEED_DEFAULT = 90       # wheel speed in percent for turning on the spot
 CAR_SPEED_MIN = 20                # below this the wheels usually stall
 
 # Path map (dead reckoning: gyro heading + wheel-encoder distance; falls back to drive time x speed without encoders)
@@ -603,14 +603,14 @@ class PathRunner:
     only as far as the room in front of the stop distance, which depends on the arm's pose (get_pose).
     """
     TURN_TOL_DEG = 2.0          # for a single turn (the buttons, Collect, Moves); a path takes its tolerance from the settings
-    SETTLE_S = 0.45             # wait for the car to stop before judging a turn
-    DRIVE_SETTLE_S = 0.45       # ... and for the last wheel readings after a drive
+    SETTLE_S = 0.20             # wait for the car to stop before judging a turn
+    DRIVE_SETTLE_S = 0.25       # ... and for the last wheel readings after a drive
     MAX_CORRECTIONS = 2         # the car already turns to within about 1.5 degrees; this only catches a missed turn
     MAX_DRIVES = 4              # drives towards one point before it is left as it is
     MAX_RE_AIMS = 2             # times Collect's last point, missed to the side, is aimed at again
     TURN_TIMEOUT_S = 15.0
     TURN_MOVING_DPS = 10.0      # the car counts as turning faster than this ...
-    TURN_QUIET_S = 0.35         # ... and as done once it has been slower than that for this long
+    TURN_QUIET_S = 0.15         # ... and as done once it has been slower than that for this long
     SAMPLE_S = 0.5              # while a drive runs, the log gets a line this often
     BRAKE_SETTLE_S = 0.9        # after braking for an obstacle: the car needs longer to come to rest
 
@@ -3415,6 +3415,9 @@ class CollectWindow:
     MAX_IN_THE_WAY = 8                # approaches ended by an obstacle, without a delivery, before Collect gives up
     OTHER_SIDES_DEG = (90.0, -90.0)   # where else round the goal area to release from when the way is shut
     DELIVERY_TIME_S = 600.0           # stepping round obstacles takes far longer than a straight drive back
+    GOAL_WAIT_S = 10.0                # in an arena, every way to the goal area shut: wait this long and try again ...
+    GOAL_WAITS = 6                    # ... this many times, in case what is in the way is only passing
+    _goal_wait, _goal_waits = None, 0
 
     def __init__(self, app, car=None, moves_dir=MOVES_DIR, log_path=None, host=None):
         """A window of its own; or, given `host` (the simulation's single window), only what a simulation uses, shown inside it:
@@ -3784,7 +3787,7 @@ class CollectWindow:
     @property
     def active(self):
         """The car is being driven by Collect: on the way to a ball, picking it up, or bringing it back."""
-        return (self._detour or self._returning or self._to_spot
+        return (self._detour or self._returning or self._to_spot or self._goal_wait is not None
                 or any(part is not None and part.active for part in (self.approach, self.delivery, self.calibration)))
 
     def collect(self, now=None):
@@ -3865,9 +3868,10 @@ class CollectWindow:
         self._start_total_cm = getattr(self.app.tracker, "total_cm", 0.0)
         self._run_cm = 0.0
         self._distance_logged = False
+        self._goal_wait, self._goal_waits = None, 0
         arena = self._arena()
         if arena is not None:
-            arena.struck.clear()
+            arena.clear_struck()
             self.travel = self._new_travel()
             places, turns, cm = arena.search_points()
             self._arena_queue = list(zip(places, turns))
@@ -3909,6 +3913,10 @@ class CollectWindow:
 
     def _abort(self, reason):
         """Stop whatever is driving; returns the status it leaves (None when nothing was)."""
+        if self._goal_wait is not None:
+            self._goal_wait, self._final = None, f"Stopped: {reason}, the ball is still held"
+            self._log(self._final)
+            return self._final
         if self._detour or self._returning or self._to_spot:
             self._detour = self._returning = self._to_spot = False    # first: stopping the car calls back
             self._final = f"Stopped: {reason}"
@@ -4013,6 +4021,8 @@ class CollectWindow:
         player = GoalGuardPlayer(MovePlayer(self.car, SERVO_NAMES), self.car, self._fence, self._note_block)
         self.approach = Approach(self.world, car, player, self.move, self.app.grab_spot)
         self.approach.search_turns = Approach.SEARCH_TURNS if turns is None else turns
+        if self._arena() is not None and turns == 0:
+            self.approach.no_ball_s = 1.5                  # looking ahead only: no ball there is soon known
         if turns is None and self.memory is not None:
             self.approach.leave_search = self._noticed_ball
         self.delivery, self._blocked = None, False
@@ -4475,7 +4485,7 @@ class CollectWindow:
                 nearest = min(points, key=lambda entry: math.dist(entry[0], hit))
                 if nearest not in again:
                     again.append(nearest)
-        site.struck.clear()
+        site.clear_struck()
         self.temporary, self._arena_later, self._probes = [], [], 0
         for place, _ in again:                                 # to be looked at again, whatever was seen from there before
             self.memory.unmark_disc(place[0], place[1], self.ARENA_SEEN_CM)
@@ -4553,8 +4563,22 @@ class CollectWindow:
             options = dict(goal=True, near_cm=0.0, back_off_cm=self.GOAL_BACK_OFF_CM, stage_cm=self.GOAL_STAGE_CM,
                            way_out=self._way_out_now)
             return self._start_delivery(now, place, options)
+        if self._arena() is not None and self._goal_waits < self.GOAL_WAITS and self.car.connected():
+            self._goal_waits += 1
+            self._goal_wait = now + self.GOAL_WAIT_S
+            self._log(f"  return : every way to the goal area is shut, trying again in {self.GOAL_WAIT_S:.0f} s "
+                      f"({self._goal_waits} of {self.GOAL_WAITS})")
+            return
         self._final = "Stopped: no way to the goal area, the ball is still held"
         self._log(self._final)
+
+    def _tick_goal_wait(self, now):
+        if now < self._goal_wait:
+            return
+        self._goal_wait = None
+        if self._arena() is not None:
+            self._arena().clear_struck()                   # it may have gone: the sensor still stops the car if not
+        self._deliver(now)
 
     def _after_delivery(self, now):
         if not self.delivery.ok:
@@ -4563,6 +4587,7 @@ class CollectWindow:
                 self._release_from_another_side(now)
             return
         self.delivered += 1
+        self._goal_waits = 0
         if self._to_goal:                                     # a ball let go outside the goal area's margin is not a new ball
             x, y, heading = self.delivery.home
             fx, fy = forward(heading)
@@ -4664,6 +4689,8 @@ class CollectWindow:
             self._final = "Stopped: could not go on, is the car connected?"
 
     def _current_status(self):
+        if self._goal_wait is not None:
+            return "The way to the goal area is shut: waiting to try again"
         if self._returning:
             return "Coming back to the start"
         if self._to_spot:
@@ -4697,7 +4724,9 @@ class CollectWindow:
         for line in self.travel.log:
             self._log(line)
         self.travel.log.clear()
-        if self._detour:
+        if self._goal_wait is not None:
+            self._tick_goal_wait(now)
+        elif self._detour:
             self._tick_detour(now)
         elif self._returning:
             self._tick_returning()
