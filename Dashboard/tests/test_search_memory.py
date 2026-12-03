@@ -22,8 +22,8 @@ class KnownObstacleTest(unittest.TestCase):
         self.memory = SearchMemory(cell_cm=10.0)
         self.memory.solids = [[(-8.0, 50.0), (8.0, 50.0), (8.0, 60.0), (-8.0, 60.0)]]   # a small block straight ahead
 
-    def test_only_what_the_block_hides_stays_unsearched_whatever_the_sensor_reads(self):
-        self.memory.look((0.0, 0.0, 0.0), D, [], sight_cm=18.0)
+    def test_only_what_the_block_hides_stays_unsearched_when_the_sensor_reads_the_block(self):
+        self.memory.look((0.0, 0.0, 0.0), D, [], sight_cm=32.0)
         self.assertFalse(cell_at(self.memory, 0.0, 95.0))                 # behind the block
         self.assertFalse(cell_at(self.memory, 0.0, 55.0))                 # under it
         self.assertTrue(cell_at(self.memory, 35.0, 95.0))                 # past it, to the side: seen
@@ -308,6 +308,23 @@ class PickedWithAnotherInViewTest(unittest.TestCase):
         memory.balls = [Ball(1.0, 41.0, 12.0)]
         memory.picked((0.0, 40.0), still_there=[(30.0, 60.0)])
         self.assertEqual([ball.place for ball in memory.balls], [(30.0, 60.0)], memory.balls)
+
+
+class UnlistedThingTest(unittest.TestCase):
+    FAR = [(200.0, 200.0), (220.0, 200.0), (220.0, 220.0), (200.0, 220.0)]       # a listed obstacle well out of the way
+
+    def furthest(self, sight_cm, solids):
+        memory = SearchMemory()
+        memory.solids = [solids]
+        memory.look((0.0, 0.0, 0.0), D, [], sight_cm=sight_cm)
+        return max(memory.center(cell)[1] for cell in memory.cells)
+
+    def test_floor_behind_something_not_listed_is_not_marked_as_searched(self):
+        self.assertLessEqual(self.furthest(30.0, self.FAR), D.camera + 30.0 + CELL_CM / 2)
+
+    def test_a_reading_of_a_listed_obstacle_leaves_the_floor_beside_it_to_be_seen(self):
+        listed = [(-5.0, 48.0), (5.0, 48.0), (5.0, 58.0), (-5.0, 58.0)]           # straight ahead, 30 from the camera
+        self.assertGreater(self.furthest(30.0, listed), D.camera + 60.0)
 
 
 if __name__ == "__main__":

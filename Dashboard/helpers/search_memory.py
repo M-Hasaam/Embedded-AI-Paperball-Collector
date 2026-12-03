@@ -16,6 +16,7 @@ from helpers.obstacles import cross
 from helpers.work_area import inset
 
 CELL_CM = 20.0
+LISTED_SPARE_CM = 12.0          # a reading this much short of a listed obstacle is still taken to be of it
 LOOK_RANGE_CM = load_approach()["look_range_cm"]     # how far ahead of the camera a look marks (a ball farther off is not reliably
 #                                                      made out); in calibration/approach.json
 SURE_RANGE_CM = 80.0            # a ball not in the picture only counts as gone when the camera looks at its place from this near
@@ -112,7 +113,9 @@ class SearchMemory:
         x, y, heading = pose
         fx, fy = forward(heading)
         camera = (x + fx * dims.camera, y + fy * dims.camera)
-        if self.solids:                     # known obstacles say what is hidden: better than one reading straight ahead
+        # known obstacles say what is hidden: better than one reading straight ahead. But a reading well short of them is of
+        # something not listed (a temporary obstacle): the floor beyond it was not seen either
+        if self.solids and sight_cm is not None and self._listed_at(camera, (fx, fy), sight_cm + LISTED_SPARE_CM):
             sight_cm = None
         reach = self.look_range_cm if sight_cm is None else max(0.0, min(self.look_range_cm, sight_cm))
         self.cells.update(cell for cell in self._wedge(camera, heading, dims, MOVING_NEAR_CM if moving else 0.0, reach)
@@ -147,6 +150,10 @@ class SearchMemory:
                 ball.missed += 1                       # looked at from near and not there
                 if ball.missed >= MISSES:
                     self.balls.remove(ball)
+
+    def _listed_at(self, camera, ahead, cm):
+        """Does a listed obstacle stand within `cm` of the camera, straight ahead of it?"""
+        return not self.sees(camera, (camera[0] + ahead[0] * cm, camera[1] + ahead[1] * cm))
 
     def sees(self, camera, place):
         """Is the straight line from the camera to the place clear of the known obstacles (and the place not under one)?"""
