@@ -3419,6 +3419,7 @@ class CollectWindow:
     GOAL_WAIT_S = MOTION["goal_wait_s"]    # in an arena, every way to the goal area shut: wait this long and try again ...
     GOAL_WAITS = MOTION["goal_waits"]      # ... this many times, in case what is in the way is only passing
     _goal_wait, _goal_waits = None, 0
+    _widen = None
 
     def __init__(self, app, car=None, moves_dir=MOVES_DIR, log_path=None, host=None):
         """A window of its own; or, given `host` (the simulation's single window), only what a simulation uses, shown inside it:
@@ -3789,7 +3790,7 @@ class CollectWindow:
     def active(self):
         """The car is being driven by Collect: on the way to a ball, picking it up, or bringing it back."""
         return (self._detour or self._returning or self._to_spot or self._goal_wait is not None
-                or any(part is not None and part.active for part in (self.approach, self.delivery, self.calibration)))
+                or self._widen is not None or any(part is not None and part.active for part in (self.approach, self.delivery, self.calibration)))
 
     def collect(self, now=None):
         if self.active:
@@ -3870,6 +3871,7 @@ class CollectWindow:
         self._run_cm = 0.0
         self._distance_logged = False
         self._goal_wait, self._goal_waits, self._goal_replans = None, 0, 0
+        self._widen = None
         self._glimpse, self._confirming, self._glimpsed = None, False, []
         self._side, self._sides = None, []
         self._neighbours = []
@@ -3921,6 +3923,11 @@ class CollectWindow:
         if self._confirming:
             self._confirming = False
             self._confirm_speed(None)
+        if self._widen is not None:
+            self._widen, self._final = None, f"Stopped: {reason}"
+            self.travel.stop()
+            self._log(self._final)
+            return self._final
         if self._goal_wait is not None:
             self._goal_wait, self._final = None, f"Stopped: {reason}, the ball is still held"
             self._log(self._final)
@@ -4549,6 +4556,9 @@ class CollectWindow:
             self._log("  arena  : no ball there, and no way to that place for now")
         else:
             self._log("  arena  : no ball there: that stretch is left out, planning again")
+            reading = self.world.reading()
+            if reading is not None and reading.cm is not None:
+                return self._look_sides(reading.cm, self._go_on_searching)
         return self._next_target()
 
     def _replan_arena(self):
@@ -4567,7 +4577,62 @@ class CollectWindow:
         reach = self.app.dims.ultrasonic + reading.cm
         self._arena().strike((x + fx * reach, y + fy * reach))
         self._log("  arena  : something unexpected on the way: that stretch is left out, planning again")
-        return self._next_target()
+        return self._look_sides(reading.cm, self._go_on_searching)
+
+    def _go_on_searching(self, now):
+        if not self._next_target():
+            self._no_more_balls()
+
+    # ---- something unlisted: how wide is it? ----
+    LOOK_SIDE_DEG = 30.0             # looked at this far to each side
+    LOOK_BACK_CM = 25.0              # backed off this far before turning
+    SAME_DEPTH_CM = 25.0             # a reading at most this much farther than the first is taken to be the same thing
+    LOOK_SETTLE_S, LOOK_WAIT_S = 0.6, 3.0
+
+    def _look_sides(self, cm, then):
+        """The sensor saw one point of it, cm ahead. Back off, so that no corner swings into it, turn left, right and back, leaving out of the graph whatever shows there at
+        a like depth, then go on with then(now). Always True: the car is busy."""
+        turns = [self.LOOK_SIDE_DEG, -2.0 * self.LOOK_SIDE_DEG, self.LOOK_SIDE_DEG]
+        fence = self._fence()
+        back = self.LOOK_BACK_CM if fence is None else abs(fence.allowed_drive(self.car.position(), -self.LOOK_BACK_CM))
+        moving = back >= 1.0 and self.car.connected() and self.travel.start_drive(-round(back, 1), 50, 3)
+        self._widen = dict(turns=turns, cm=cm + (back if moving else 0.0), then=then, moving=moving, ready=None, look=False)
+        return True
+
+    def _tick_widening(self, now):
+        look = self._widen
+        if look["moving"]:
+            if self.travel.motion_active():
+                return
+            look["moving"], look["ready"] = False, now
+        look["ready"] = now if look["ready"] is None else look["ready"]
+        if look["look"]:
+            reading = self.world.reading()
+            fresh = reading is not None and reading.stamp >= look["ready"] + 0.3
+            if now < look["ready"] + self.LOOK_SETTLE_S or (not fresh and now < look["ready"] + self.LOOK_WAIT_S):
+                return
+            if fresh and reading.cm is not None and reading.cm <= look["cm"] + self.SAME_DEPTH_CM:
+                self._strike_ahead(reading.cm)
+            look["look"] = False
+        if look["turns"]:
+            turn = look["turns"].pop(0)
+            if self.car.connected() and self.travel.start_turn(turn):
+                look["moving"], look["look"] = True, bool(look["turns"])        # the last turn only faces ahead again
+            return
+        self._widen = None
+        look["then"](now)
+
+    def _strike_ahead(self, cm):
+        """Leave out of the graph what stands cm ahead of the sensor, unless it is something listed."""
+        x, y, heading = self.car.position()
+        fx, fy = forward(heading)
+        reach = self.app.dims.ultrasonic + cm
+        hit = (x + fx * reach, y + fy * reach)
+        fence = self._fence()
+        body = body_at(hit[0], hit[1], 0.0, self.app.dims)
+        site = self._arena()
+        if site.contains(hit) and not (fence is not None and any(overlap(body, solid) for solid in fence.solids)):
+            site.strike(hit)
 
     def _next_arena_target(self, stand, here):
         return self._to_arena_ball(stand, here) or self._to_arena_point(here) or self._to_arena_ball(stand, here)
@@ -4737,7 +4802,6 @@ class CollectWindow:
             self._final = "Stopped: could not go on, is the car connected?"
 
     GOAL_REPLANS = 6                 # ways planned afresh to the goal for one ball, before it waits
-    GOAL_DETOUR_BACK_CM = 25.0       # backed this far off the thing before planning
     _goal_replans = 0
 
     def _replan_to_goal(self, now):
@@ -4753,17 +4817,21 @@ class CollectWindow:
         self._goal_replans += 1
         arena.strike((x + fx * reach, y + fy * reach))
         self.app.tracker.obstacles.clear()                       # the graph knows now: a red line would stop every new way
-        # it stands right against the thing, where every stretch is left out: back away, and plan from there
-        fence = self._fence()
-        back = self.GOAL_DETOUR_BACK_CM if fence is None else abs(fence.allowed_drive((x, y, heading), -self.GOAL_DETOUR_BACK_CM))
-        if arena.way((x - fx * back, y - fy * back), self._first_place[:2]) is None:
-            return False
+        return self._look_sides(reading.cm, self._detour_to_goal)
+
+    def _detour_to_goal(self, now):
+        """Looked at (from backed off): take another way to the goal, else try another side of it."""
+        arena = self._arena()
+        x, y = self.car.position()[:2]
+        if arena.way((x, y), self._first_place[:2]) is None:
+            return self._release_from_another_side(now)
         self._log_progress()
         self._log("  return : something unexpected on the way: planning another way to the goal")
         self._start_delivery(now, self._first_place, dict(goal=True, near_cm=0.0, back_off_cm=self.GOAL_BACK_OFF_CM,
-                                                          stage_cm=self.GOAL_STAGE_CM, way_out=self._way_out_now,
-                                                          back_first_cm=-round(back, 1)))
-        return True
+                                                          stage_cm=self.GOAL_STAGE_CM, way_out=self._way_out_now))
+        if not self.delivery.active:
+            self._log(self.delivery.status)
+            self._release_from_another_side(now)
 
     def _release_from_another_side(self, now):
         """The way to the release place is shut: try the next place round the goal area, the ball still in the jaws."""
@@ -4934,6 +5002,8 @@ class CollectWindow:
             return f"Driving to search spot {len(self._visited) - start} of {self._spots - start}"
         if self._final:
             return self._final
+        if self._widen is not None:
+            return "Looking how wide the thing in the way is"
         if self._detour:
             return "Driving round to the other side of the ball"
         return (self.approach if self.delivery is None else self.delivery).status
@@ -4954,6 +5024,8 @@ class CollectWindow:
         self.travel.log.clear()
         if self._glimpse is not None:
             self._turn_back_to_glimpse()
+        elif self._widen is not None:
+            self._tick_widening(now)
         elif self._goal_wait is not None:
             self._tick_goal_wait(now)
         elif self._detour:
