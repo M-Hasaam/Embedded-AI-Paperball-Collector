@@ -372,6 +372,29 @@ class NeighbourBallTest(ArenaTest):
         self.assertEqual(sorted(order[:2]), [(60.0, 45.0), (75.0, 47.0)], order)
 
 
+class GoalDetourTest(ArenaTest):
+    def test_with_a_ball_held_it_takes_another_way_round_a_temporary_obstacle(self):
+        site = self.set_up_arena()
+        self.put_balls((15.0, 45.0))
+        sim, window = self.app.sim, self.app.collect_window
+        self.assertTrue(window.collect(), window.status_var.get())
+        placed, touched = [], []
+
+        def watch():
+            if not placed and sim.holding:                       # it stays: only another way will do
+                sim.temp_obstacles.append([list(site.to_map(p)) for p in ((0.0, 112.0), (55.0, 112.0), (55.0, 128.0), (0.0, 128.0))])
+                placed.append(1)
+            if sim.touched:
+                touched.append(1)
+        self.step_until(lambda: not window.active or window.delivered, 1500.0, dt=0.05, watch=watch)
+        log = (self.folder / "collect_log.txt").read_text(encoding="utf-8")
+        self.assertTrue(placed)
+        self.assertEqual(window.delivered, 1, log[-3000:])
+        self.assertTrue(all(in_goal(self.app.goal, *ball) for ball in sim.balls), log[-3000:])
+        self.assertIn("planning another way to the goal", log)
+        self.assertEqual(touched, [])
+
+
 class RunTest(ArenaTest):
     def run_collect(self, balls, seconds=1500.0, again=True):
         if again:

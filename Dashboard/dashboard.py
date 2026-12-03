@@ -3869,7 +3869,7 @@ class CollectWindow:
         self._start_total_cm = getattr(self.app.tracker, "total_cm", 0.0)
         self._run_cm = 0.0
         self._distance_logged = False
-        self._goal_wait, self._goal_waits = None, 0
+        self._goal_wait, self._goal_waits, self._goal_replans = None, 0, 0
         self._glimpse, self._confirming, self._glimpsed = None, False, []
         self._side, self._sides = None, []
         self._neighbours = []
@@ -4736,6 +4736,35 @@ class CollectWindow:
         if not self._new_approach(now, turns):
             self._final = "Stopped: could not go on, is the car connected?"
 
+    GOAL_REPLANS = 6                 # ways planned afresh to the goal for one ball, before it waits
+    GOAL_DETOUR_BACK_CM = 25.0       # backed this far off the thing before planning
+    _goal_replans = 0
+
+    def _replan_to_goal(self, now):
+        """Carrying a ball, something not listed stopped the car: leave that stretch of the graph out and take another way. True
+        when a new way is being driven."""
+        arena, reading = self._arena(), self.world.reading()
+        if (arena is None or not self._to_goal or self._first_place is None or not self.travel.blocked
+                or self._goal_replans >= self.GOAL_REPLANS or reading is None or reading.cm is None):
+            return False
+        x, y, heading = self.car.position()
+        fx, fy = forward(heading)
+        reach = self.app.dims.ultrasonic + reading.cm
+        self._goal_replans += 1
+        arena.strike((x + fx * reach, y + fy * reach))
+        self.app.tracker.obstacles.clear()                       # the graph knows now: a red line would stop every new way
+        # it stands right against the thing, where every stretch is left out: back away, and plan from there
+        fence = self._fence()
+        back = self.GOAL_DETOUR_BACK_CM if fence is None else abs(fence.allowed_drive((x, y, heading), -self.GOAL_DETOUR_BACK_CM))
+        if arena.way((x - fx * back, y - fy * back), self._first_place[:2]) is None:
+            return False
+        self._log_progress()
+        self._log("  return : something unexpected on the way: planning another way to the goal")
+        self._start_delivery(now, self._first_place, dict(goal=True, near_cm=0.0, back_off_cm=self.GOAL_BACK_OFF_CM,
+                                                          stage_cm=self.GOAL_STAGE_CM, way_out=self._way_out_now,
+                                                          back_first_cm=-round(back, 1)))
+        return True
+
     def _release_from_another_side(self, now):
         """The way to the release place is shut: try the next place round the goal area, the ball still in the jaws."""
         area, fence = self._area(), self._fence()
@@ -4764,19 +4793,22 @@ class CollectWindow:
     def _tick_goal_wait(self, now):
         if now < self._goal_wait:
             return
-        self._goal_wait = None
+        self._goal_wait, self._goal_replans = None, 0
         if self._arena() is not None:
+            self.app.tracker.obstacles.clear()
             self._arena().clear_struck()                   # it may have gone: the sensor still stops the car if not
         self._deliver(now)
 
     def _after_delivery(self, now):
         if not self.delivery.ok:
+            if self._replan_to_goal(now):
+                return
             if self._to_goal and self.travel.blocked and self._first_place is not None:
                 self._log_progress()
                 self._release_from_another_side(now)
             return
         self.delivered += 1
-        self._goal_waits = 0
+        self._goal_waits = self._goal_replans = 0
         if self._to_goal:                                     # a ball let go outside the goal area's margin is not a new ball
             x, y, heading = self.delivery.home
             fx, fy = forward(heading)
