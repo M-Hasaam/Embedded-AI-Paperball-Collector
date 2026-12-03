@@ -122,7 +122,7 @@ class SearchMemory:
             spread = max(MIN_SPREAD_CM, (SURE_SPREAD if sure else ROUGH_SPREAD) * ahead)
             if moving:
                 spread = max(MOVING_MIN_SPREAD_CM, spread * MOVING_SPREAD)
-            ball = self._same(bx, by, spread)
+            ball = self._same(bx, by, spread, found)      # two in one picture are two balls
             if ball is None:
                 ball = Ball(bx, by, spread)
                 self.balls.append(ball)
@@ -159,20 +159,38 @@ class SearchMemory:
                 return False
         return True
 
-    def _same(self, x, y, spread):
+    def _same(self, x, y, spread, taken=()):
         best = None
         for ball in self.balls:
+            if id(ball) in taken:
+                continue
             away = math.hypot(ball.x - x, ball.y - y)
             if away <= max(MERGE_CM, math.hypot(ball.spread, spread)) and (best is None or away < best[0]):
                 best = (away, ball)
         return None if best is None else best[1]
 
     # -- using it --
-    def picked(self, place, radius=PICKED_CM):
+    def picked(self, place, radius=PICKED_CM, still_there=()):
         """A ball was picked up at `place` (where the claw is): forget the one nearest it, and let the floor round it count as not
-        searched: two balls near each other can have been one estimate. Returns the ball forgotten, or None."""
+        searched: two balls near each other can have been one estimate. Returns the ball forgotten, or None.
+        still_there: the places of the balls the camera sees after the pick. Their circles are put there first and are not the one
+        forgotten: rough estimates cannot say which of two balls was taken, the picture can."""
         self.unmark_disc(place[0], place[1], REOPEN_CM)
-        return self.forget_near(place, radius)
+        lying = set()
+        for x, y in still_there:
+            ball = min((b for b in self.balls if id(b) not in lying and math.hypot(b.x - x, b.y - y) <= PICKED_CM),
+                       key=lambda b: math.hypot(b.x - x, b.y - y), default=None)
+            if ball is None:
+                ball = Ball(x, y, MIN_SPREAD_CM)
+                self.balls.append(ball)
+            lying.add(id(ball))
+            ball.x, ball.y, ball.spread, ball.missed = x, y, MIN_SPREAD_CM, 0
+        gone = min((b for b in self.balls if id(b) not in lying), key=lambda b: math.hypot(b.x - place[0], b.y - place[1]),
+                   default=None)
+        if gone is None or math.hypot(gone.x - place[0], gone.y - place[1]) > radius:
+            return None
+        self.balls.remove(gone)
+        return gone
 
     def forget_near(self, place, radius):
         """Forget the ball nearest `place` if it is within `radius` of it; returns it, or None."""

@@ -355,6 +355,23 @@ class OtherSideTest(ArenaTest):
         self.assertEqual(touched, [])
 
 
+class NeighbourBallTest(ArenaTest):
+    def test_the_ball_beside_the_one_just_picked_is_gone_to_first(self):
+        site = self.set_up_arena()
+        self.put_balls((60.0, 45.0), (75.0, 47.0), (150.0, 140.0))
+        sim, window = self.app.sim, self.app.collect_window
+        self.assertTrue(window.collect(), window.status_var.get())
+        order = []
+
+        def watch():
+            for place in ((60.0, 45.0), (75.0, 47.0), (150.0, 140.0)):
+                gone = all(math.dist(site.from_map(b), place) > 8.0 for b in sim.balls)
+                if gone and place not in order:
+                    order.append(place)
+        self.step_until(lambda: not window.active or len(order) >= 2, 900.0, dt=0.05, watch=watch)
+        self.assertEqual(sorted(order[:2]), [(60.0, 45.0), (75.0, 47.0)], order)
+
+
 class RunTest(ArenaTest):
     def run_collect(self, balls, seconds=1500.0, again=True):
         if again:

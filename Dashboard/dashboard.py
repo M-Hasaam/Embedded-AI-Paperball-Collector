@@ -60,7 +60,7 @@ from helpers.path_settings import (ASSISTS, BRAKE_CM, ROLL_AHEAD_CM, ROLL_LAG_CM
                                    Odometer, PathSettings, load_settings, save_settings, wheels_disagree)
 from helpers.calibration import load_goal, load_motion, load_rails, load_speed, save_goal, save_speed
 from helpers.paths import DATA_DIR, calibration_file, constants_file, data_file
-from helpers.search_memory import MOVING_NEAR_CM, SearchMemory
+from helpers.search_memory import VIEW_CM, MOVING_NEAR_CM, SearchMemory
 from helpers import arena_route
 from helpers.arena_site import GOAL_RADIUS as ARENA_GOAL_RADIUS, SPACINGS as ARENA_SPACINGS, ArenaSite
 from helpers.recorder import DEFAULT_RATE, RATES, FrameRecorder
@@ -3872,6 +3872,7 @@ class CollectWindow:
         self._goal_wait, self._goal_waits = None, 0
         self._glimpse, self._confirming, self._glimpsed = None, False, []
         self._side, self._sides = None, []
+        self._neighbours = []
         arena = self._arena()
         if arena is not None:
             arena.clear_struck()
@@ -4295,6 +4296,14 @@ class CollectWindow:
     _probe = None
     temporary = ()
 
+    NEXT_TO_CM = 50.0                # a ball this near the one picked is gone to before any other
+    _neighbours = ()
+
+    def _neighbour_ball(self, here):
+        """The nearest still remembered of the balls that lay beside the last one picked; None when there is none."""
+        left = [ball for ball in self.memory.balls if any(ball is other for other in self._neighbours)]
+        return min(left, key=lambda ball: math.dist(ball.place, here), default=None)
+
     def _forget_picked(self):
         """A ball was picked up: it is no longer where it was seen, and what was near it is to be searched again."""
         self._probe, self._probe_looking = None, False
@@ -4303,7 +4312,11 @@ class CollectWindow:
             return
         x, y, heading = self.car.position()
         fx, fy = forward(heading)
-        gone = self.memory.picked((x + fx * self.app.dims.claw, y + fy * self.app.dims.claw))
+        claw = (x + fx * self.app.dims.claw, y + fy * self.app.dims.claw)
+        # (the held ball is not among world.places(): what is there is still lying)
+        gone = self.memory.picked(claw, still_there=[(bx, by) for bx, by, _, _ in self.world.places()])
+        # the balls that lay beside it come first once this one is delivered
+        self._neighbours = [ball for ball in self.memory.balls if math.dist(ball.place, claw) <= self.NEXT_TO_CM]
         self._log("  memory : the picked ball is forgotten" if gone is not None else "  memory : a ball was picked that was not remembered")
 
     def forget_search(self):
@@ -4339,7 +4352,7 @@ class CollectWindow:
         if self._arena() is not None:
             return self._next_arena_target(stand, (x, y))
         for _ in range(len(memory.balls) + 1):
-            ball = memory.nearest_ball((x, y))
+            ball = self._neighbour_ball((x, y)) or memory.nearest_ball((x, y))
             if ball is None:
                 break
             sx, sy, heading = memory.view_spot(ball, (x, y))
@@ -4410,7 +4423,11 @@ class CollectWindow:
         return True
 
     def _arena_ball(self, here):
-        """A remembered ball whose nearest search point has had its turn already (the others wait until the route gets there)."""
+        """A remembered ball whose nearest search point has had its turn already (the others wait until the route gets there).
+        A ball that lay beside the last one picked does not wait."""
+        beside = self._neighbour_ball(here)
+        if beside is not None:
+            return beside
         later = [place for place, _ in self._arena_queue]
         done = self._arena_done + ([self._arena_current[0]] if self._arena_current else [])
         due = [ball for ball in self.memory.balls
@@ -4555,14 +4572,36 @@ class CollectWindow:
     def _next_arena_target(self, stand, here):
         return self._to_arena_ball(stand, here) or self._to_arena_point(here) or self._to_arena_ball(stand, here)
 
+    def _view_place(self, ball, here, stand):
+        """Where to stand to look at a remembered ball in an arena: as view_spot says, unless the car would stand in a listed
+        obstacle there or have one between it and the ball: then nearer, farther or round to the side. None when nowhere will do."""
+        fence = self._fence()
+        solids = () if fence is None else fence.solids
+        back = heading_to(ball.place, here)
+        for turn in (0, 30, -30, 60, -60, 90, -90, 120, -120, 150, -150, 180):
+            for away in (None, 50.0, 40.0, 90.0):
+                if turn == 0 and away is None:
+                    spot = self.memory.view_spot(ball, here)[:2]
+                else:
+                    fx, fy = forward(back + turn)
+                    away_cm = VIEW_CM if away is None else away
+                    spot = (ball.x + fx * away_cm, ball.y + fy * away_cm)
+                place = stand(spot)
+                if place is None:
+                    continue
+                body = body_at(place[0], place[1], heading_to(place, ball.place), self.app.dims)
+                if any(overlap(body, solid) for solid in solids) or not self.memory.sees(place, ball.place):
+                    continue
+                return place
+        return None
+
     def _to_arena_ball(self, stand, here):
         memory = self.memory
         while True:
             ball = self._arena_ball(here)
             if ball is None:
                 break
-            sx, sy, _ = memory.view_spot(ball, here)
-            place = stand((sx, sy))
+            place = self._view_place(ball, here, stand)
             if place is not None and self.travel.start_return(place[0], place[1], heading_to(place, ball.place)):
                 self._target, self._to_spot = ball, True              # it arrives facing the ball
                 self._log_progress()

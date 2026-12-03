@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from helpers.car_dims import CarDims  # noqa: E402
-from helpers.search_memory import CELL_CM, SearchMemory  # noqa: E402
+from helpers.search_memory import CELL_CM, Ball, SearchMemory  # noqa: E402
 from helpers.work_area import WorkArea  # noqa: E402
 
 D = CarDims()                                   # camera 18 cm ahead of the car's middle, view 55 degrees
@@ -284,6 +284,30 @@ class WhereNextTest(unittest.TestCase):
 
     def test_without_a_work_area_there_is_nowhere_to_search(self):
         self.assertIsNone(self.memory.next_spot(None, D, (0.0, 0.0)))
+
+
+class TwoBallsTest(unittest.TestCase):
+    def test_two_balls_in_one_picture_are_remembered_as_two_however_close(self):
+        memory, dims = SearchMemory(), CarDims()
+        both = [(0.0, 60.0, 60.0, False), (8.0, 62.0, 62.0, False)]
+        for _ in range(3):
+            memory.look((0.0, 0.0, 0.0), dims, both)
+        self.assertEqual(len(memory.balls), 2, memory.balls)
+        self.assertEqual([ball.seen for ball in memory.balls], [3, 3])
+
+
+class PickedWithAnotherInViewTest(unittest.TestCase):
+    def test_the_circle_of_the_ball_still_in_view_is_kept_and_put_where_it_is_seen(self):
+        memory = SearchMemory()
+        memory.balls = [Ball(0.0, 42.0, 12.0), Ball(14.0, 52.0, 12.0)]      # rough: the first is really the one still lying
+        memory.picked((0.0, 40.0), still_there=[(9.0, 46.0)])
+        self.assertEqual([ball.place for ball in memory.balls], [(9.0, 46.0)], memory.balls)
+
+    def test_a_ball_in_view_that_had_no_circle_gets_one_and_the_picked_one_goes(self):
+        memory = SearchMemory()
+        memory.balls = [Ball(1.0, 41.0, 12.0)]
+        memory.picked((0.0, 40.0), still_there=[(30.0, 60.0)])
+        self.assertEqual([ball.place for ball in memory.balls], [(30.0, 60.0)], memory.balls)
 
 
 if __name__ == "__main__":
