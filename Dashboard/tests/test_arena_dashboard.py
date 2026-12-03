@@ -306,6 +306,41 @@ class GoalShutTest(ArenaTest):
         self.assertTrue(all(in_goal(self.app.goal, *ball) for ball in sim.balls), log[-2500:])
 
 
+class GlimpseTest(ArenaTest):
+    def glimpse(self, real):
+        """A ball shows in one picture while the car turns on its way. real: it is there; else the camera made it up."""
+        site = self.set_up_arena()
+        self.put_balls()
+        sim, window = self.app.sim, self.app.collect_window
+        self.assertTrue(window.collect(), window.status_var.get())
+        shown = []
+
+        def watch():
+            if not shown and window._to_spot and abs(self.app.gz) > 20.0:
+                x, y = site.to_map((60.0, 45.0))
+                window.world.places = lambda: [(x, y, 60.0, True)]
+                shown.append((x, y))
+                if real:
+                    sim.balls.append([x, y])
+            elif shown and window._confirming:
+                window.world.__dict__.pop("places", None)
+        self.step_until(lambda: not window.active, 1500.0, dt=0.05, watch=watch)
+        log = (self.folder / "collect_log.txt").read_text(encoding="utf-8")
+        self.assertTrue(shown)
+        self.assertIn("turning back slowly to check", log)
+        self.assertFalse(window.active)
+        return window, sim, log
+
+    def test_a_ball_seen_while_turning_is_checked_and_taken_to_the_goal(self):
+        window, sim, log = self.glimpse(real=True)
+        self.assertTrue(all(in_goal(self.app.goal, *ball) for ball in sim.balls), log[-2500:])
+
+    def test_something_made_up_by_a_blurred_picture_is_dropped_and_the_search_goes_on(self):
+        window, sim, log = self.glimpse(real=False)
+        self.assertEqual(window.delivered, 0)
+        self.assertIn("no more balls", window.status_var.get())
+
+
 class RunTest(ArenaTest):
     def run_collect(self, balls, seconds=1500.0, again=True):
         if again:

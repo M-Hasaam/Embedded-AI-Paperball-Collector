@@ -3870,6 +3870,7 @@ class CollectWindow:
         self._run_cm = 0.0
         self._distance_logged = False
         self._goal_wait, self._goal_waits = None, 0
+        self._glimpse, self._confirming, self._glimpsed = None, False, []
         arena = self._arena()
         if arena is not None:
             arena.clear_struck()
@@ -3914,6 +3915,10 @@ class CollectWindow:
 
     def _abort(self, reason):
         """Stop whatever is driving; returns the status it leaves (None when nothing was)."""
+        self._glimpse = None
+        if self._confirming:
+            self._confirming = False
+            self._confirm_speed(None)
         if self._goal_wait is not None:
             self._goal_wait, self._final = None, f"Stopped: {reason}, the ball is still held"
             self._log(self._final)
@@ -4197,6 +4202,8 @@ class CollectWindow:
             # Driving: the floor in the picture counts as searched and its balls are noted (the ball picked up is not in the picture,
             # and a ball seen on the way is one more to come back for), but no ball is counted missing: where the car was is less sure.
             if abs(self.app.gz) > self.TURNING_DEG_S or now - self._turned_at < self.TURNED_S:
+                if abs(self.app.gz) > self.TURNING_DEG_S:
+                    self._glimpse_while_turning(picture, pose)
                 return
             self._remembered_frame = picture[0]
             self._note_balls(pose, moving=True)
@@ -4206,6 +4213,61 @@ class CollectWindow:
             return
         self._remembered_frame = picture[0]
         self._note_balls(pose, moving=False)
+
+    # ---- a ball seen while turning ----
+    SAME_GLIMPSE_CM = 30.0           # a glimpse this near one already checked is not checked again
+    _glimpse, _confirming, _glimpsed = None, False, ()
+
+    def _glimpse_while_turning(self, picture, pose):
+        """A picture from a turning car is blurred and late: a ball in it is not believed, only checked. Only a turn that is part
+        of searching is broken off for it, never one that is lining up on a ball or taking one away."""
+        approach = self.approach
+        searching = (self._to_spot and self._probe is None) or (
+            not self._to_spot and approach is not None and approach.active and approach._state == "moving" and approach._searched > 0)
+        if self._confirming or self._glimpse is not None or self.delivery is not None or self._returning or self._detour \
+                or not searching or picture[0] == self._remembered_frame:
+            return
+        self._remembered_frame = picture[0]
+        for x, y, ahead, _ in self.world.places():
+            if ahead >= MOVING_NEAR_CM and all(math.dist((x, y), old) > self.SAME_GLIMPSE_CM for old in self._glimpsed):
+                self._glimpse = (x, y)
+                return
+
+    def _turn_back_to_glimpse(self):
+        """Stop the turn and turn slowly back to where the ball was seen."""
+        place, self._glimpse = self._glimpse, None
+        if self._to_spot:
+            self.travel.stop()
+        elif self.approach.active:
+            self.approach.abort("turning back to check something seen", show=False)
+        else:
+            return
+        self._glimpsed = [*self._glimpsed, place]
+        x, y = self.car.position()[:2]
+        self._confirm_speed(MOTION["confirm_turn_speed_pct"])
+        self._confirming, self._to_spot = True, True
+        if not self.travel.start_return(x, y, heading_to((x, y), place)):
+            return self._end_confirm_turn()
+        self._log("  camera : something like a ball seen while turning: turning back slowly to check")
+
+    def _confirm_speed(self, pct):
+        """Set the car's turn speed; None: back to the slider's."""
+        send = getattr(self.app, "_send", None)
+        if send is None:
+            return
+        if pct is None:
+            slider = getattr(self.app, "car_turn", None)
+            pct = CAR_TURN_SPEED_DEFAULT if slider is None else slider.get()
+        was = getattr(self.app, "_runner_sending", False)
+        self.app._runner_sending = True                  # the program's own command, not you touching the controls
+        try:
+            send(f"Q{int(pct)}")
+        finally:
+            self.app._runner_sending = was
+
+    def _end_confirm_turn(self):
+        self._confirming, self._to_spot = False, False
+        self._confirm_speed(None)
 
     def _note_balls(self, pose, moving):
         fence = self._fence()
@@ -4528,6 +4590,11 @@ class CollectWindow:
     def _tick_to_spot(self, now):
         if self.car.connected() and self.travel.motion_active():
             return
+        if self._confirming:                                  # turned back: look, and pick it if it is there
+            self._end_confirm_turn()
+            if not self._new_approach(now, 2):
+                self._final = "Stopped: could not go on, is the car connected?"
+            return
         if self._probe is not None and not self._probe_looking:      # backed off: look
             self._to_spot, self._probe_looking = False, True
             if not self._new_approach(now, 0):
@@ -4692,6 +4759,8 @@ class CollectWindow:
     def _current_status(self):
         if self._goal_wait is not None:
             return "The way to the goal area is shut: waiting to try again"
+        if self._confirming:
+            return "Turning back to check something seen"
         if self._returning:
             return "Coming back to the start"
         if self._to_spot:
@@ -4725,7 +4794,9 @@ class CollectWindow:
         for line in self.travel.log:
             self._log(line)
         self.travel.log.clear()
-        if self._goal_wait is not None:
+        if self._glimpse is not None:
+            self._turn_back_to_glimpse()
+        elif self._goal_wait is not None:
             self._tick_goal_wait(now)
         elif self._detour:
             self._tick_detour(now)
@@ -6520,6 +6591,7 @@ class Dashboard:
             asyncio.run_coroutine_threadsafe(self._write(message), self.loop)
 
     def _runner_send(self, message):
+        was = getattr(self, "_runner_sending", False)
         self._runner_sending = True
         try:
             self._send(message)
@@ -6592,7 +6664,6 @@ class Dashboard:
         """Drive the recorded path backwards: undo every move and turn, newest first."""
         if not self._path_ready() or self.runner.active:
             return
-        was = getattr(self, "_runner_sending", False)
         self._send("S")
         self.tracker.settle_corner()
         steps = return_steps(self.tracker.corners)
@@ -6617,6 +6688,7 @@ class Dashboard:
         ball back. `stage`: arrive from this far straight behind the place, so that the last drive is a short one."""
         if not self._path_ready() or self.runner.active:
             return False
+        was = getattr(self, "_runner_sending", False)
         self._runner_sending = True                     # this stop is ours: it must not count as "you touched the controls"
         try:
             self._send("S")
@@ -6689,7 +6761,6 @@ class Dashboard:
         if self.drive_seen and self.drive_state == 0:
             self.drive_wait_seq = None
             return False
-        was = getattr(self, "_runner_sending", False)
         if not self.drive_seen and time.monotonic() > self.drive_start_by:
             self.drive_fail_reason = (f"the car never reported that it started the drive ({self.encoder_seq - self.drive_wait_seq} "
                                       f"readings since the command, all idle)")
