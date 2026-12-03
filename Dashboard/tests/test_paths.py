@@ -30,7 +30,7 @@ class PathsTest(unittest.TestCase):
 class LayoutTest(unittest.TestCase):
     def test_the_helper_modules_are_not_loose_in_embedded(self):
         loose = sorted(p.name for p in DASHBOARD.glob("*.py"))
-        self.assertEqual(loose, ["dashboard.py"])                       # dashboard.py is the only program file at this level
+        self.assertEqual(loose, ["arena_extract.py", "dashboard.py"])   # the two programs here; modules are in helpers/
 
     def test_the_helpers_folder_is_a_package_with_the_modules(self):
         names = {p.name for p in (DASHBOARD / "helpers").glob("*.py")}
