@@ -52,6 +52,7 @@ class SearchMemory:
     def __init__(self, cell_cm=CELL_CM, look_range_cm=LOOK_RANGE_CM):
         self.cell_cm, self.look_range_cm = cell_cm, look_range_cm
         self.cells = set()                  # (i, j) of every searched cell
+        self.standing_only = False          # True: a look from a moving car notes balls but marks no floor as searched
         self.solids = ()                    # obstacles whose places are known: they hide what is behind them
         self.floor = None                   # callable(place): only places it is true for are ever marked
         self.balls = []
@@ -118,8 +119,9 @@ class SearchMemory:
         if self.solids and sight_cm is not None and self._listed_at(camera, (fx, fy), sight_cm + LISTED_SPARE_CM):
             sight_cm = None
         reach = self.look_range_cm if sight_cm is None else max(0.0, min(self.look_range_cm, sight_cm))
-        self.cells.update(cell for cell in self._wedge(camera, heading, dims, MOVING_NEAR_CM if moving else 0.0, reach)
-                          if (self.floor is None or self.floor(self.center(cell))) and self.sees(camera, self.center(cell)))
+        if not (moving and self.standing_only):
+            self.cells.update(cell for cell in self._wedge(camera, heading, dims, MOVING_NEAR_CM if moving else 0.0, reach)
+                              if (self.floor is None or self.floor(self.center(cell))) and self.sees(camera, self.center(cell)))
         found = set()
         for bx, by, ahead, sure in places:
             spread = max(MIN_SPREAD_CM, (SURE_SPREAD if sure else ROUGH_SPREAD) * ahead)

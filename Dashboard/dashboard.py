@@ -24,7 +24,7 @@ import threading
 import time
 import traceback
 import tkinter as tk
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter import font as tkfont
@@ -56,9 +56,11 @@ from helpers.elbow_limit import elbow_window
 from helpers.floor import Floor, dot_offset, load_zero, save_zero, tilt_words
 from helpers.grab_spot import SPOT_FILE, GrabSpot, GrabSpotError, load_spot, save_spot
 from helpers.mpu_log import MpuLog
-from helpers.path_settings import (ASSISTS, BRAKE_CM, ROLL_AHEAD_CM, ROLL_LAG_CM, ROLL_MIN_CM, SPEEDS, SWITCH, TRUSTS,
+from helpers.path_settings import (RANGES, CHOICES, ASSISTS, BRAKE_CM, ROLL_AHEAD_CM, ROLL_LAG_CM, ROLL_MIN_CM, SPEEDS, SWITCH, TRUSTS,
                                    Odometer, PathSettings, load_settings, save_settings, wheels_disagree)
-from helpers.calibration import load_goal, load_motion, load_rails, load_speed, save_goal, save_speed
+from helpers.calibration import (SEARCH_NUMBERS, SEARCH_SWITCHES, load_goal, load_motion, load_rails, load_search, load_speed,
+                                 MOTION as MOTION_RANGES, save_motion,
+                                 save_goal, save_search, save_speed)
 from helpers.paths import DATA_DIR, calibration_file, constants_file, data_file
 from helpers.search_memory import VIEW_CM, MOVING_NEAR_CM, SearchMemory
 from helpers import arena_route
@@ -125,7 +127,9 @@ SERVO_CLOSED_ANGLES = [180, 135, 40, 90]    # the "All closed" button: gripper s
 SERVO_OPEN_ANGLES = [0, 100, 150, 90]       # the "All open" button: gripper open, the arm reached down to pick something up
 WARMUP_MAX_WAIT_S = 60            # the gripper warm-up: the longest pause between two moves ...
 WARMUP_MAX_TIMES = 100            # ... and the most rounds (0 = until it is stopped)
-MOTION = load_motion()            # speeds and waits: calibration/motion.json
+# speeds and waits: calibration/motion.json; what "Edit settings" saved in the simulation is in data/sim/ instead
+MOTION = load_motion(calibration_file("motion.json") if calibration_file("motion.json").exists() else None)
+Approach.SETTLE_S = MOTION["camera_settle_s"]
 SERVO_SPEED = 60                  # default deg/s
 SERVO_MEMORY_FILE = data_file("servo_last_angles.json")   # where each servo was left (so a restart starts from there)
 CAR_SPEED_DEFAULT = MOTION["drive_speed_pct"]    # wheel speed in percent for driving straight (forward / backward)
@@ -3587,6 +3591,9 @@ class CollectWindow:
         tk.Checkbutton(memory_row, text="Remember searched area and balls", variable=self.memory_var, **look).pack(side="left")
         self.forget_button = app._button(memory_row, "Forget search", self.forget_search)
         self.forget_button.pack(side="left", padx=8)
+        self.search_button = app._button(memory_row, "Edit settings\u2026", self.edit_search)
+        self.search_button.pack(side="left")
+        self.search_dialog = None
         self.warn_var = tk.StringVar(master=win, value="")
         if embedded:
             go = tk.Frame(win, bg=BG)
@@ -3873,11 +3880,14 @@ class CollectWindow:
         self.world.skipped, self.world.released = [], []
         self._moved_on = 0
         self._spot_start = None
-        self.memory = SearchMemory() if self.memory_var.get() else None
+        self.search = load_search(calibration_file("search.json"))
+        self.memory = SearchMemory(look_range_cm=self.search["look_range_cm"]) if self.memory_var.get() else None
         if self.memory is not None and self._arena() is not None:       # finer squares, on the arena only, hidden behind
-            self.memory = SearchMemory(cell_cm=self.ARENA_CELL_CM)      # its known obstacles
+            self.memory = SearchMemory(cell_cm=self.ARENA_CELL_CM, look_range_cm=self.search["look_range_cm"])  # its known obstacles
             self.memory.solids = [list(polygon) for polygon in self._arena().obstacles_map()]
             self.memory.floor = self._arena().contains
+        if self.memory is not None:
+            self.memory.standing_only = self.search["standing_only"]
         self._target, self._still_pose, self._remembered_frame = None, None, None
         self._still_since = (time.monotonic() if now is None else now) - 1.0       # the car stands still as Collect is pressed
         self._last_heading, self._turned_at = None, -1e9
@@ -4174,7 +4184,7 @@ class CollectWindow:
             return
         self._fitted_for = in_arena
         show_only(self.release_row, [] if in_arena else None)
-        show_only(self.forget_button.master, [self.forget_button] if in_arena else None)
+        show_only(self.forget_button.master, [self.forget_button, self.search_button] if in_arena else None)
 
     def _show_choices(self):
         self._fit_arena()
@@ -4346,6 +4356,162 @@ class CollectWindow:
         self._neighbours = [ball for ball in self.memory.balls if math.dist(ball.place, claw) <= self.NEXT_TO_CM]
         self._log("  memory : the picked ball is forgotten" if gone is not None else "  memory : a ball was picked that was not remembered")
 
+    # what "Edit settings" shows: (heading, column, [(where it is kept, name, label)])
+    SETTING_GROUPS = (
+        ("Moving", 0, (("motion", "drive_speed_pct", "Drive speed (%)"),
+                       ("motion", "turn_speed_pct", "Turn speed (%)"),
+                       ("motion", "confirm_turn_speed_pct", "Turning back to check a ball (%)"),
+                       ("path", "fast_pct", "Speed on the way to a node (%)"),
+                       ("path", "slow_pct", "Speed close to a node (%)"),
+                       ("path", "slow_within_cm", "Slow down this near a node (cm)"),
+                       ("path", "arrive_cm", "A node is reached within (cm)"),
+                       ("path", "turn_within_deg", "No turn when within (degrees)"),
+                       ("path", "turn_extra_deg", "Extra asked on a turn (degrees)"))),
+        ("Waiting", 1, (("motion", "turn_quiet_s", "Turn is over after still for (s)"),
+                        ("motion", "turn_settle_s", "Rest after a turn (s)"),
+                        ("motion", "drive_settle_s", "Rest after a drive (s)"),
+                        ("motion", "camera_settle_s", "Rest before looking (s)"),
+                        ("motion", "no_ball_s", "No ball at a node after (s)"),
+                        ("motion", "goal_wait_s", "Wait when the goal is shut (s)"),
+                        ("motion", "goal_waits", "How many such waits"))),
+        ("Searching", 1, (("search", "look_range_cm", "Floor counts as seen up to (cm)"),
+                          ("search", "skip_seen_cm", "Skip a node: floor seen this near (cm)"),
+                          ("search", "standing_only", "Count only looks while standing still"),
+                          ("search", "never_skip", "Never skip a node"))),
+    )
+
+    def _settings_now(self):
+        path = calibration_file("motion.json")
+        return {"motion": load_motion(path) if path.exists() else dict(MOTION),
+                "path": asdict(getattr(self.app, "path_settings", None) or PathSettings()),
+                "search": load_search(calibration_file("search.json"))}
+
+    @staticmethod
+    def _allowed(where, name):
+        """The choices of a setting, or its (lowest, highest, bounds_included)."""
+        if where == "search":
+            return None if name in SEARCH_SWITCHES else (*SEARCH_NUMBERS[name][1:], True)
+        if where == "path":
+            return CHOICES[name] if name in CHOICES else (*RANGES[name], True)
+        low, high = MOTION_RANGES[name][1:]
+        if name.endswith("_pct") or name == "goal_waits":
+            return low + 1, high - 1, True
+        return low, high, False
+
+    @staticmethod
+    def _shown(value):
+        return value if isinstance(value, bool) else f"{value:g}"
+
+    def edit_search(self):
+        """The button: speeds, waits and how the floor is searched. The simulation keeps its own, apart from the real car's."""
+        if self.search_dialog is not None and self.search_dialog.winfo_exists():
+            return self.search_dialog.lift()
+        win = self.search_dialog = tk.Toplevel(self.search_button)
+        win.title("Settings (simulated car)" if getattr(self.app, "sim", None) is not None else "Settings (real car)")
+        win.configure(bg=BG, padx=14, pady=12)
+        win.resizable(False, False)
+        values, self.search_vars = self._settings_now(), {}
+        columns = [tk.Frame(win, bg=BG) for _ in range(2)]
+        for i, column in enumerate(columns):
+            column.grid(row=0, column=i, sticky="n", padx=(0 if i == 0 else 20, 0))
+        for heading, column, settings in self.SETTING_GROUPS:
+            group = tk.Frame(columns[column], bg=BG)
+            group.pack(fill="x", pady=(0, 10))
+            tk.Label(group, text=heading, bg=BG, fg=ACCENT, font=(FONT, 10, "bold")).grid(row=0, column=0, sticky="w")
+            group.columnconfigure(0, weight=1)
+            for row, (where, name, label) in enumerate(settings, 1):
+                allowed = self._allowed(where, name)
+                if allowed is None:
+                    var = tk.BooleanVar(master=win, value=values[where][name])
+                    tk.Checkbutton(group, text=label, variable=var, bg=BG, fg=TEXT, selectcolor=CARD, activebackground=BG,
+                                   activeforeground=TEXT, font=(FONT, 9)).grid(row=row, column=0, columnspan=2, sticky="w")
+                else:
+                    hint = " or ".join(map(str, allowed)) if where == "path" and name in CHOICES \
+                        else f"{allowed[0]:g}-{allowed[1]:g}"
+                    var = tk.StringVar(master=win, value=self._shown(values[where][name]))
+                    tk.Label(group, text=f"{label}, {hint}", bg=BG, fg=TEXT, font=(FONT, 9)).grid(row=row, column=0, sticky="w",
+                                                                                                pady=1)
+                    tk.Entry(group, textvariable=var, width=6, bg=CARD, fg=TEXT, insertbackground=TEXT, relief="flat").grid(
+                        row=row, column=1, padx=(10, 0))
+                self.search_vars[name] = var
+        self.search_note = tk.StringVar(master=win, value="")
+        tk.Label(win, textvariable=self.search_note, bg=BG, fg=WARN, font=(FONT, 9)).grid(row=1, column=0, columnspan=2, sticky="w")
+        row = tk.Frame(win, bg=BG)
+        row.grid(row=2, column=0, columnspan=2, sticky="e", pady=(6, 0))
+        self.app._button(row, "Defaults", self.default_search).pack(side="left", padx=(0, 8))
+        self.app._button(row, "Save", self.save_search_settings).pack(side="left")
+
+    def default_search(self):
+        """Put the usual values in the boxes (Save keeps them)."""
+        defaults = {"motion": {name: default for name, (default, _, _) in MOTION_RANGES.items()},
+                    "path": asdict(PathSettings()), "search": load_search("")}
+        for _, _, settings in self.SETTING_GROUPS:
+            for where, name, _ in settings:
+                self.search_vars[name].set(self._shown(defaults[where][name]))
+
+    def save_search_settings(self):
+        """Check every box, then keep the values and use them from now on. Nothing is saved when one is wrong."""
+        values = self._settings_now()
+        for _, _, settings in self.SETTING_GROUPS:
+            for where, name, label in settings:
+                allowed = self._allowed(where, name)
+                if allowed is None:
+                    values[where][name] = bool(self.search_vars[name].get())
+                    continue
+                try:
+                    value = float(self.search_vars[name].get().replace(",", "."))
+                except ValueError:
+                    value = math.nan
+                if where == "path" and name in CHOICES:
+                    if value not in allowed:
+                        return self.search_note.set(f"{label}: give {' or '.join(map(str, allowed))}")
+                    value = int(value)
+                else:
+                    low, high, included = allowed
+                    if not (low <= value <= high if included else low < value < high):
+                        words = "from {:g} to {:g}" if included else "between {:g} and {:g}"
+                        return self.search_note.set(f"{label}: give a number " + words.format(low, high))
+                    if where == "motion" and (name.endswith("_pct") or name == "goal_waits"):
+                        value = int(value)
+                values[where][name] = value
+        try:
+            save_motion(calibration_file("motion.json"), values["motion"])
+            save_search(calibration_file("search.json"), values["search"])
+        except OSError as error:
+            return self.search_note.set(f"Could not save: {error}")
+        self.app.apply_path_settings(**{name: values["path"][name] for _, _, settings in self.SETTING_GROUPS
+                                        for where, name, _ in settings if where == "path"})
+        self.apply_motion(values["motion"])
+        self.search = values["search"]
+        if self.memory is not None:                            # also for the run going on now
+            self.memory.look_range_cm = self.search["look_range_cm"]
+            self.memory.standing_only = self.search["standing_only"]
+        self.search_dialog.destroy()
+        self._status("Saved the settings.")
+
+    def apply_motion(self, values):
+        """Use these speeds and waits from now on, without starting the program again."""
+        global CAR_SPEED_DEFAULT, CAR_TURN_SPEED_DEFAULT
+        before = dict(MOTION)
+        MOTION.update(values)
+        CAR_SPEED_DEFAULT, CAR_TURN_SPEED_DEFAULT = MOTION["drive_speed_pct"], MOTION["turn_speed_pct"]
+        PathRunner.TURN_QUIET_S, PathRunner.SETTLE_S = MOTION["turn_quiet_s"], MOTION["turn_settle_s"]
+        PathRunner.DRIVE_SETTLE_S = MOTION["drive_settle_s"]
+        Approach.SETTLE_S = MOTION["camera_settle_s"]
+        CollectWindow.GOAL_WAIT_S, CollectWindow.GOAL_WAITS = MOTION["goal_wait_s"], MOTION["goal_waits"]
+        for name, slider, changed, send in (("drive_speed_pct", "car_speed", "_speed_changed", "_send_speed"),
+                                            ("turn_speed_pct", "car_turn", "_turn_speed_changed", "_send_turn_speed")):
+            if MOTION[name] == before[name] or getattr(self.app, slider, None) is None:
+                continue                                       # (a slider moved by hand is left as it is)
+            getattr(self.app, slider).set(MOTION[name])
+            getattr(self.app, changed)(MOTION[name])
+            was = getattr(self.app, "_runner_sending", False)
+            self.app._runner_sending = True                    # not you touching the controls
+            try:
+                getattr(self.app, send)()
+            finally:
+                self.app._runner_sending = was
+
     def forget_search(self):
         """The button: what was searched and seen is forgotten."""
         self.point_states = {}
@@ -4433,6 +4599,7 @@ class CollectWindow:
 
     # ---- in an arena: from search point to search point along its graph ----
     point_states = {}
+    search = None                                              # load_search(): set as Collect starts
 
     @staticmethod
     def point_key(place):
@@ -4447,7 +4614,6 @@ class CollectWindow:
             self.point_states[key] = state
 
     ARENA_CELL_CM = 10.0             # the searched floor is counted in squares this wide in an arena
-    ARENA_SEEN_CM = 70.0             # a search point with all the floor this near it already looked at needs no look
 
     def _arena(self):
         app = self.app
@@ -4455,13 +4621,15 @@ class CollectWindow:
             and app.arena_site.ready else None
 
     def _arena_looked(self, place):
-        site, size = self._arena(), self.memory.cell_cm
-        reach = int(self.ARENA_SEEN_CM // size) + 1
+        if self.search["never_skip"]:
+            return False
+        site, size, seen_cm = self._arena(), self.memory.cell_cm, self.search["skip_seen_cm"]
+        reach = int(seen_cm // size) + 1
         ci, cj = self.memory.cell_of(*place)
         for i in range(ci - reach, ci + reach + 1):
             for j in range(cj - reach, cj + reach + 1):
                 centre = self.memory.center((i, j))
-                if (i, j) not in self.memory.cells and math.dist(centre, place) <= self.ARENA_SEEN_CM and site.contains(centre):
+                if (i, j) not in self.memory.cells and math.dist(centre, place) <= seen_cm and site.contains(centre):
                     return False
         return True
 
@@ -4770,7 +4938,7 @@ class CollectWindow:
         site.clear_struck()
         self.temporary, self._arena_later, self._probes = [], [], 0
         for place, _ in again:                                 # to be looked at again, whatever was seen from there before
-            self.memory.unmark_disc(place[0], place[1], self.ARENA_SEEN_CM)
+            self.memory.unmark_disc(place[0], place[1], self.search["skip_seen_cm"])
         self._arena_queue = again
         self._log(f"  arena  : the route is done: coming back to {len(again)} place{'' if len(again) == 1 else 's'} where "
                   "something temporary stood")

@@ -55,6 +55,27 @@ def load_approach(path=None):
             "look_range_cm": _number(data, "look_range_cm", APPROACH["look_range_cm"], 30.0, 400.0)}
 
 
+# how the floor is searched, set by "Edit search": name -> (default, lowest, highest). The two switches are True/False
+SEARCH_NUMBERS = {"look_range_cm": (None, 30.0, 400.0), "skip_seen_cm": (70.0, 20.0, 200.0)}      # (None: approach.json's)
+SEARCH_SWITCHES = {"standing_only": False, "never_skip": False}
+
+
+def load_search(path):
+    data = _read(path)
+    values = {}
+    for name, (default, low, high) in SEARCH_NUMBERS.items():
+        default = load_approach()[name] if default is None else default
+        value = _number(data, name, None, -math.inf, math.inf)
+        values[name] = value if value is not None and low <= value <= high else default
+    for name, default in SEARCH_SWITCHES.items():
+        values[name] = data[name] if isinstance(data.get(name), bool) else default
+    return values
+
+
+def save_search(path, values):
+    Path(path).write_text(json.dumps(values, indent=2) + "\n", encoding="utf-8")
+
+
 def load_motion(path=None):
     data = _read(constants_file("motion.json") if path is None else path)
     values = {name: _number(data, name, float(default), low, high) for name, (default, low, high) in MOTION.items()}
@@ -62,6 +83,10 @@ def load_motion(path=None):
         if name.endswith("_pct") or name == "goal_waits":
             values[name] = int(values[name])
     return values
+
+
+def save_motion(path, values):
+    Path(path).write_text(json.dumps(values, indent=2) + "\n", encoding="utf-8")
 
 
 def load_goal(*paths):

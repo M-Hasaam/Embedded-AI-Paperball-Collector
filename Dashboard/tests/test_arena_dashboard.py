@@ -332,6 +332,42 @@ class SearchPointStatesTest(ArenaTest):
             self.assertEqual(len(canvas.find_withtag("point_searched")), 0, press.__name__)
 
 
+class SearchSettingsTest(ArenaTest):
+    def test_the_edit_window_saves_settings_that_the_next_collect_uses(self):
+        self.set_up_arena()
+        self.put_balls()
+        window = self.app.collect_window
+        window.edit_search()
+        window.search_vars["look_range_cm"].set("5")
+        window.save_search_settings()
+        self.assertIn("from 30 to 400", window.search_note.get())
+        usual = dict(dashboard.MOTION)
+        self.addCleanup(window.apply_motion, usual)
+        window.search_vars["turn_speed_pct"].set("60")
+        window.search_vars["turn_settle_s"].set("0.4")
+        window.search_vars["goal_waits"].set("2")
+        window.search_vars["slow_pct"].set("70")
+        window.search_vars["look_range_cm"].set("60")
+        window.search_vars["standing_only"].set(True)
+        window.search_vars["never_skip"].set(True)
+        window.save_search_settings()
+        self.assertIn("50 or 100", window.search_note.get())          # one wrong box: nothing is saved
+        self.assertEqual(dashboard.PathRunner.SETTLE_S, usual["turn_settle_s"])
+        window.search_vars["slow_pct"].set("100")
+        window.save_search_settings()
+        self.assertEqual((dashboard.PathRunner.SETTLE_S, window.GOAL_WAITS, self.app.car_turn.get(), self.app.path_settings.slow_pct),
+                         (0.4, 2, 60, 100))
+        self.assertTrue((self.folder / "motion.json").exists())
+        self.assertTrue(window.collect(), window.status_var.get())
+        self.assertEqual((window.memory.look_range_cm, window.memory.standing_only), (60.0, True))
+        self.step_until(lambda: not window.active, 2500.0, dt=0.05)
+        self.assertNotIn("seen", window.point_states.values())
+        window.edit_search()
+        window.default_search()
+        self.assertEqual((window.search_vars["look_range_cm"].get(), window.search_vars["never_skip"].get()), ("100", False))
+        window.search_dialog.destroy()
+
+
 class GlimpseTest(ArenaTest):
     def glimpse(self, real):
         """A ball shows in one picture while the car turns on its way. real: it is there; else the camera made it up."""
