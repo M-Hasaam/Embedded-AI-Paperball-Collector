@@ -15,6 +15,14 @@ SOLID_SPARE_CM = 1.0          # the car's body stays this far off a known obstac
 CLAMP_SPARE_CM = 3.0          # a place moved out of the goal area is put this far beyond its keep-out (the car stops a little off)
 
 
+def body_at(x, y, heading, dims, spare=SOLID_SPARE_CM):
+    """The four corners of the car's body standing there, `spare` cm bigger all round."""
+    fx, fy = forward(heading)
+    long, wide = dims.length / 2.0 + spare, dims.width / 2.0 + spare
+    return [(x + fx * a * long + fy * s * wide, y + fy * a * long - fx * s * wide)
+            for a, s in ((1, 1), (1, -1), (-1, -1), (-1, 1))]
+
+
 class Fence:
     solids = ()                  # obstacles whose places are known (an arena's), each a list of corners on the map
     releases = ()                # the only places to release from (an arena's lines into its goal node): (x, y, heading)

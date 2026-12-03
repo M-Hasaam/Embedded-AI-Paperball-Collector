@@ -41,11 +41,11 @@ from helpers.goal_area import (Goal, drop_inside_cm, forward, heading_to, in_fra
                                release_pose, way_round)
 from helpers.goal_guard import GoalGuardCar, GoalGuardPlayer
 from helpers.travel import RoundingCar
-from helpers.fence import fence_of
+from helpers.fence import body_at, fence_of
 from helpers.work_area import LENGTH_CM, WIDTH_CM, WorkArea, inset, load_area_settings, save_area_settings
 from helpers.sim_camera import SimCamera, SimDetector
 from helpers.sim_clock import SimClock
-from helpers.sim_world import SimWorld
+from helpers.sim_world import SimWorld, overlap
 from helpers.gripper_warmup import GripperWarmup
 from helpers.front_distance import ARM_REACHED_SHOULDER, GRIPPER_AHEAD_CM, front_distance
 from helpers.ball_approach import Approach, BallTracker, Reading, Telemetry
@@ -3871,6 +3871,7 @@ class CollectWindow:
         self._distance_logged = False
         self._goal_wait, self._goal_waits = None, 0
         self._glimpse, self._confirming, self._glimpsed = None, False, []
+        self._side, self._sides = None, []
         arena = self._arena()
         if arena is not None:
             arena.clear_struck()
@@ -3915,7 +3916,7 @@ class CollectWindow:
 
     def _abort(self, reason):
         """Stop whatever is driving; returns the status it leaves (None when nothing was)."""
-        self._glimpse = None
+        self._glimpse, self._side = None, None
         if self._confirming:
             self._confirming = False
             self._confirm_speed(None)
@@ -4417,6 +4418,75 @@ class CollectWindow:
                <= min(math.dist(ball.place, p) for p in later)]
         return min(due, key=lambda ball: math.dist(ball.place, here), default=None)
 
+    # ---- a ball beside an obstacle: from another side ----
+    BESIDE_CM = 25.0                 # a ball this near a listed obstacle may be had from another side
+    SIDE_STAGE_CM = 10.0             # the car starts this far short of the pick distance, so that it drives in
+    SIDE_STEP_DEG = 15
+    SIDE_APART_DEG = 45.0            # another side is at least this far round from the one that failed
+    SIDE_TRIES = 2                   # sides tried for one ball
+    _side, _sides = None, ()
+
+    def _side_places(self, ball, heading):
+        """[(x, y, heading)] to pick the ball from, nearest the failed side first: the car's body is clear where it stands, all
+        the way round (it turns there), and through the drive in and the pick-up move; the graph has a way there."""
+        fence, site, dims = self._fence(), self._arena(), self.app.dims
+        here = self.car.position()[:2]
+        reach = dims.ultrasonic + self.app.grab_spot.ultrasonic_cm
+        player = GoalGuardPlayer(None, self.car, self._fence, None)
+
+        def apart(h):
+            return abs(wrap180(h - heading))
+
+        out = []
+        for h in sorted((wrap180(heading + d) for d in range(0, 360, self.SIDE_STEP_DEG)), key=apart):
+            if apart(h) < self.SIDE_APART_DEG:
+                continue
+            fx, fy = forward(h)
+            x, y = (ball[0] - fx * (reach + self.SIDE_STAGE_CM), ball[1] - fy * (reach + self.SIDE_STAGE_CM))
+            if fence.area is not None and not fence.area.contains((x, y), inset(dims)):
+                continue
+            if any(overlap(body_at(x, y, turned, dims), solid) for turned in range(0, 360, 30) for solid in fence.solids):
+                continue
+            in_cm = self.SIDE_STAGE_CM + 1.5
+            if abs(fence.allowed_drive((x, y, h), in_cm)) < in_cm - 1e-9:
+                continue
+            at_pick = (x + fx * self.SIDE_STAGE_CM, y + fy * self.SIDE_STAGE_CM, h)
+            if player._reaches_over(fence, self.move, at_pick):
+                continue
+            way = site.way(here, (x, y))
+            if way is None:
+                continue
+            corners = [here, *way]
+            if any(abs(fence.allowed_drive((*a, heading_to(a, b)), math.dist(a, b))) < math.dist(a, b) - 1e-6
+                   for a, b in zip(corners, corners[1:]) if math.dist(a, b) > 3.0):
+                continue
+            out.append((x, y, h))
+        return out
+
+    def _try_other_side(self, ball):
+        """The pick from here failed. When the ball lies beside an obstacle, drive round and try it from another side. True when
+        the car is on its way."""
+        fence = self._fence()
+        if ball is None or fence is None or not fence.solids:
+            return False
+        solid = [np.float32(polygon) for polygon in fence.solids]
+        if all(-cv2.pointPolygonTest(p, (float(ball[0]), float(ball[1])), True) > self.BESIDE_CM for p in solid):
+            return False
+        tries = sum(1 for old in self._sides if math.dist(old, ball) <= self.SAME_GLIMPSE_CM)
+        if tries >= self.SIDE_TRIES:
+            return False
+        places = self._side_places(ball, self.car.position()[2])
+        for x, y, heading in places:
+            if self.travel.start_return(x, y, heading):
+                self._sides = [*self._sides, ball]
+                self._side, self._to_spot, self._blocked = ball, True, False
+                self._log_progress()
+                self._log(f"  arena  : the ball at x {ball[0]:.0f}, y {ball[1]:.0f} cm is beside an obstacle: trying from another "
+                          f"side (heading {heading:.0f})")
+                return True
+        self._log("  arena  : obstacle too close on every side of the ball")
+        return False
+
     def _leave_in_arena(self, now):
         """A ball that cannot be had from here (an obstacle by it, missed too often): leave it where it lies and go on with the
         route. The run does not end over one ball."""
@@ -4427,6 +4497,8 @@ class CollectWindow:
             place = self.world.place_of(ball.x_ratio, ball.bottom_y, ball.bottom_ratio)
         else:                                             # no ball in view: nothing to write down as one left behind
             place = None
+        if self._try_other_side(place):
+            return
         self._blocked = False
         self._log_progress()
         if place is None:
@@ -4589,6 +4661,16 @@ class CollectWindow:
 
     def _tick_to_spot(self, now):
         if self.car.connected() and self.travel.motion_active():
+            return
+        if self._side is not None:                            # round at the other side: face the ball and pick it
+            ball, self._side, self._to_spot = self._side, None, False
+            if self.car.connected() and not self.travel.motion_ok():
+                self._log(f"  arena  : the other side was not reached ({self.travel.failure()})")
+                self.world.skipped.append(ball)
+                if not self._next_target():
+                    self._no_more_balls()
+            elif not self._new_approach(now, 2):
+                self._final = "Stopped: could not go on, is the car connected?"
             return
         if self._confirming:                                  # turned back: look, and pick it if it is there
             self._end_confirm_turn()
@@ -4761,6 +4843,8 @@ class CollectWindow:
             return "The way to the goal area is shut: waiting to try again"
         if self._confirming:
             return "Turning back to check something seen"
+        if self._side is not None:
+            return "Driving round to take the ball from another side"
         if self._returning:
             return "Coming back to the start"
         if self._to_spot:

@@ -341,6 +341,20 @@ class GlimpseTest(ArenaTest):
         self.assertIn("no more balls", window.status_var.get())
 
 
+class OtherSideTest(ArenaTest):
+    def test_a_ball_beside_an_obstacle_is_picked_from_another_side(self):
+        self.set_up_arena()
+        self.put_balls((49.0, 157.0))                          # 8 cm beside the small obstacle: not to be had from below
+        sim, window = self.app.sim, self.app.collect_window
+        self.assertTrue(window.collect(), window.status_var.get())
+        touched = []
+        self.step_until(lambda: not window.active, 1500.0, dt=0.05, watch=lambda: touched.append(1) if sim.touched else None)
+        log = (self.folder / "collect_log.txt").read_text(encoding="utf-8")
+        self.assertIn("trying from another side", log)
+        self.assertTrue(all(in_goal(self.app.goal, *ball) for ball in sim.balls), log[-2500:])
+        self.assertEqual(touched, [])
+
+
 class RunTest(ArenaTest):
     def run_collect(self, balls, seconds=1500.0, again=True):
         if again:

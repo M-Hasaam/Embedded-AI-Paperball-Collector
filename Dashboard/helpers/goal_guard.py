@@ -81,10 +81,10 @@ class GoalGuardPlayer:
             return False
         return self.player.start(move, now, *args, **kwargs)
 
-    def _reaches_over(self, fence, move):
+    def _reaches_over(self, fence, move, pose=None):
         """Does any drive of the move, taken from where the car then stands and faces (after the drives and turns before it), take it
         over the fence, with room left to run past it?"""
-        x, y, heading = self.car.position()
+        x, y, heading = self.car.position() if pose is None else pose
         for step in move.get("steps", []):
             if step.get("type") == "turn":
                 heading += step["deg"]
