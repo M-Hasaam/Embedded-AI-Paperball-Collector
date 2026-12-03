@@ -6523,7 +6523,7 @@ class Dashboard:
         try:
             self._send(message)
         finally:
-            self._runner_sending = False
+            self._runner_sending = was
 
     def _drive_button(self, cmd):
         self._pressed_button = True
@@ -6591,6 +6591,7 @@ class Dashboard:
         """Drive the recorded path backwards: undo every move and turn, newest first."""
         if not self._path_ready() or self.runner.active:
             return
+        was = getattr(self, "_runner_sending", False)
         self._send("S")
         self.tracker.settle_corner()
         steps = return_steps(self.tracker.corners)
@@ -6619,7 +6620,7 @@ class Dashboard:
         try:
             self._send("S")
         finally:
-            self._runner_sending = False
+            self._runner_sending = was
         self.tracker.settle_corner()
         self.tracker.recording, self.tracker.phase = False, "back"
         t, places = self.tracker, [(x, y)]
@@ -6687,6 +6688,7 @@ class Dashboard:
         if self.drive_seen and self.drive_state == 0:
             self.drive_wait_seq = None
             return False
+        was = getattr(self, "_runner_sending", False)
         if not self.drive_seen and time.monotonic() > self.drive_start_by:
             self.drive_fail_reason = (f"the car never reported that it started the drive ({self.encoder_seq - self.drive_wait_seq} "
                                       f"readings since the command, all idle)")
