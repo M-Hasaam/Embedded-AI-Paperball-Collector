@@ -47,3 +47,6 @@ Training/*/dataset.zip
 
 # Original full-size recordings (too big for git)
 docs/videos/RAW/
+
+# test output of tools/run_tests.py
+.test-logs/
