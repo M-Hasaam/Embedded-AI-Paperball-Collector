@@ -4780,7 +4780,10 @@ class CollectWindow:
             self._log_progress()
             options = dict(goal=True, near_cm=0.0, back_off_cm=self.GOAL_BACK_OFF_CM, stage_cm=self.GOAL_STAGE_CM,
                            way_out=self._way_out_now)
-            return self._start_delivery(now, place, options)
+            self._start_delivery(now, place, options)
+            if self.delivery.active:
+                return
+            self._log(self.delivery.status)        # no way there at all: it never set off, so nothing else will follow this up
         if self._arena() is not None and self._goal_waits < self.GOAL_WAITS and self.car.connected():
             self._goal_waits += 1
             self._goal_wait = now + self.GOAL_WAIT_S
