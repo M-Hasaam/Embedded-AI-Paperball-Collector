@@ -88,13 +88,13 @@ class LayoutStableTest(unittest.TestCase):
 
     def header_buttons(self):
         """{label: widget} of the window buttons in the top bar."""
-        wanted = ("Collect", "Moves", "Pulse chart", "Path map")
+        wanted = ("Drive", "Collect", "Moves", "Pulse chart", "Path map", "STOP")
         return {w.cget("text"): w for w in self.app.header.winfo_children() if "text" in w.keys() and w.cget("text") in wanted}
 
     def test_the_window_buttons_stay_put_while_the_connection_messages_change(self):
         app = self.app
         buttons = self.header_buttons()
-        self.assertEqual(len(buttons), 4)
+        self.assertEqual(len(buttons), 6)
         places = []
         for camera, car in (("x", "x"), ("Connecting to 192.168.4.1:8080 ...", "Connected to AI_Car (2.5 s)"),
                             ("Connected", "Looking for AI_Car over Bluetooth (attempt 12) ...")):
@@ -113,11 +113,11 @@ class LayoutStableTest(unittest.TestCase):
             self.win.update()
             buttons = self.header_buttons()
             order = sorted(buttons, key=lambda name: buttons[name].winfo_x())
-            self.assertEqual(order, ["Collect", "Moves", "Pulse chart", "Path map"], width)
+            self.assertEqual(order, ["Drive", "Collect", "Moves", "Pulse chart", "Path map", "STOP"], width)
             title_end = max(w.winfo_x() + w.winfo_width() for w in app.header.winfo_children()
                             if "text" in w.keys() and w.cget("text").strip() in ("LitterVision", "car dashboard"))
-            self.assertTrue(title_end <= buttons["Collect"].winfo_x() <= title_end + 40, f"not next to the title at {width} px")
-            last = buttons["Path map"]
+            self.assertTrue(title_end <= buttons["Drive"].winfo_x() <= title_end + 40, f"not next to the title at {width} px")
+            last = buttons["STOP"]
             self.assertLessEqual(last.winfo_x() + last.winfo_width(), app.cam_badge.winfo_x(), f"overlap at {width} px")
 
     def test_the_pose_buttons_and_the_warm_up_stand_in_a_row(self):

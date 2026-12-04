@@ -8,6 +8,7 @@ The simulation (`dashboard.py --sim`) never writes here: the files below that th
 | File | What it holds | Set by | Redo when |
 |---|---|---|---|
 | `ball_calibration.json` | the camera's distances: how far a ball is, from where its box ends in the picture | Collect window, step 1, **Calibrate by driving back** (or by hand) | the camera is moved, tilted, rotated or changed |
+| `wheels.json` | real cm per counted cm for each wheel (also rewrites `ball_calibration.json` and the speeds in `car_speed.json`) | Collect window, camera setup, **Full calibration with marker** | the wheels, encoders or floor change |
 | `grab_spot.json` | where the ball sits in the picture, and what the distance sensor reads, when the pick-up move works | Collect window, step 2, **Set grab spot** | the pick-up move or the arm changes |
 | `floor_level.json` | the accelerometer's tilt zero (pitch, roll) | the level panel, **Set flat** | the sensor is remounted |
 | `path_settings.json` | path driving: when to slow down, which wheel to trust, how far a turn is asked for extra, the stop distances | the path map's settings | tuning |

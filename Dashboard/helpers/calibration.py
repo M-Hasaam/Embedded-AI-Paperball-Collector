@@ -38,8 +38,12 @@ def load_speed(path, default=SPEED_AT_100_CM_S):
     return _number(_read(path), "cm_per_s_100", default, 0.0, 1000.0)
 
 
-def save_speed(path, cm_per_s):
-    Path(path).write_text(json.dumps({"cm_per_s_100": round(float(cm_per_s), 2)}, indent=2) + "\n", encoding="utf-8")
+def save_speed(path, cm_per_s, cm_per_s_50=None):
+    """The speed at 100%, and at 50% when measured (else what the file had is kept)."""
+    data = {**_read(path), "cm_per_s_100": round(float(cm_per_s), 2)}
+    if cm_per_s_50 is not None:
+        data["cm_per_s_50"] = round(float(cm_per_s_50), 2)
+    Path(path).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
 def load_rails(path=None):

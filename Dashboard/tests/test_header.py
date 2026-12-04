@@ -53,7 +53,8 @@ class HeaderTest(unittest.TestCase):
         win.geometry(f"{width}x80+-4000+-4000")
         app = types.SimpleNamespace(car_text=tk.StringVar(master=win, value="Searching..."),
                                     cam_text=tk.StringVar(master=win, value="Starting..."))
-        for name in ("open_path_window", "open_pulse_window", "open_moves_window", "open_collect_window", "run_simulation"):
+        for name in ("open_path_window", "open_pulse_window", "open_moves_window", "open_collect_window", "run_simulation",
+                     "show_drive", "stop_everything"):
             setattr(app, name, lambda: None)
         for name in ("_build_header", "_badge", "_button", "_fit_badges"):
             setattr(app, name, getattr(dashboard.Dashboard, name).__get__(app))
