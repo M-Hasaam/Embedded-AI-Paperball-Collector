@@ -4183,6 +4183,10 @@ class CollectWindow:
         if getattr(self, "_fitted_for", False) == in_arena:
             return
         self._fitted_for = in_arena
+        if in_arena:                  # set now, not at Collect: until then the number of balls could not be chosen
+            self.bring_var.set(True)
+            self.release_to_var.set("goal")
+            self.mode_var.set("auto")
         show_only(self.release_row, [] if in_arena else None)
         show_only(self.forget_button.master, [self.forget_button, self.search_button] if in_arena else None)
 

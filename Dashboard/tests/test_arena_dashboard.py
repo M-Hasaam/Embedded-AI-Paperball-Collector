@@ -368,6 +368,22 @@ class SearchSettingsTest(ArenaTest):
         window.search_dialog.destroy()
 
 
+class ArenaChoicesTest(ArenaTest):
+    def test_in_an_arena_every_ball_can_be_asked_for_before_the_first_collect(self):
+        window = self.app.collect_window
+        window.release_to_var.set("start")                  # as the real car's window starts
+        window.mode_var.set("count")
+        self.set_up_arena()
+        window._show_choices()
+        self.assertEqual((window.release_to_var.get(), window.mode_var.get()), ("goal", "auto"))
+        self.assertIsNone(window._balls_asked_for())
+        for choice in (window.auto_button, window.count_button, window.home_box):
+            self.assertEqual(str(choice.cget("state")), "normal")
+        window.mode_var.set("count")                        # a number can still be chosen
+        window._show_choices()
+        self.assertEqual(window.mode_var.get(), "count")
+
+
 class GlimpseTest(ArenaTest):
     def glimpse(self, real):
         """A ball shows in one picture while the car turns on its way. real: it is there; else the camera made it up."""
