@@ -14,7 +14,7 @@ import dashboard  # noqa: E402
 from helpers.car_dims import load_dims  # noqa: E402
 from helpers.goal_area import Goal  # noqa: E402
 from helpers.grab_spot import GrabSpot, load_spot, save_spot  # noqa: E402
-from helpers.work_area import WorkArea  # noqa: E402
+from helpers.work_area import WorkArea, inset as dashboard_inset  # noqa: E402
 from helpers.sim_camera import SimCamera, SimDetector  # noqa: E402
 from sim_support import DashboardTest, tearDownModule  # noqa: E402,F401
 
@@ -378,7 +378,8 @@ class OneWindowTest(DashboardTest):
                 "come back": self.collect.home_box, "collect": self.collect.collect_button,
                 "stop": self.collect.stop_button, "log": self.collect.log_box, "settings": self.map.settings_button,
                 "plan": self.map.plan_button, "run": self.map.run_button, "clear path": self.map.clear_path_button,
-                **{f"{name} reading": self.app.sensor_panel.value_labels[name] for name in ("distance", "gripper", "gyro", "encoders", "speed")}}
+                **{f"{name} reading": self.app.sensor_panel.value_labels[name]
+                   for name in ("distance", "gripper", "gyro", "encoders", "moved", "speed")}}
 
     def assert_on_screen(self, widgets, width, height):
         self.win.geometry(f"{width}x{height}+3000+3000")
@@ -548,6 +549,35 @@ class SensorColumnTest(DashboardTest):
         self.assertEqual(dashboard.Dashboard.sim_window(1366, 768), "1350x683+8+10")
 
 
+class LoopErrorTest(DashboardTest):
+    def test_an_error_in_collects_loop_is_written_down_stops_the_run_and_the_loop_goes_on(self):
+        self.build("--sim")
+        window = self.app.collect_window
+        self.app.set_goal(Goal(80.0, 80.0))
+        self.app.sim.balls = [[0.0, 120.0]]
+        self.assertTrue(window.collect(), window.status_var.get())
+        later = []
+        with mock.patch.object(window, "tick", side_effect=ValueError("boom")),                 mock.patch.object(window.win, "after", lambda ms, job: later.append(job)):
+            window._loop()
+        self.assertEqual(len(later), 1)
+        self.assertFalse(window.active)
+        self.assertIn("boom", (self.folder / "errors.log").read_text(encoding="utf-8"))
+
+
+class BallAheadTest(DashboardTest):
+    def test_asking_whether_what_stopped_the_car_is_a_ball_works(self):
+        self.build("--sim")
+        self.app.sim.balls = [[0.0, 60.0]]
+        self.step(1.0)
+        self.app.detect_var.set(True)
+        self.app.collect_window.collect()
+        self.step(1.0)
+        world = self.app.collect_window.world
+        place = world.place_of(0.5, 300.0, 300.0 / 480.0)
+        self.app.tracker.obstacles.append([place[0], place[1], 0.0])
+        self.assertIn(world.ball_ahead(), (True, False))                 # it used to raise NameError, and the dashboard froze
+
+
 class DefaultGoalTest(DashboardTest):
     def test_without_a_file_there_is_no_goal(self):
         self.build("--sim")
@@ -663,6 +693,51 @@ class WorkAreaOnTheMapTest(DashboardTest):
             self.assertEqual(len(self.app.sim.balls), 5)
             self.assertTrue(all(self.app.work_area.contains(b) for b in self.app.sim.balls), self.app.sim.balls)
 
+    def test_the_area_cannot_be_changed_while_collecting(self):                                    # pending test 2
+        self.app.set_goal(Goal(80.0, 80.0))
+        self.app.sim.balls = [[0.0, 80.0]]
+        self.assertTrue(self.app.collect_window.collect(), self.app.collect_window.status_var.get())
+        before = self.app.work_area
+        self.type_size("800", "300")
+        self.assertEqual(self.app.work_area, before)
+        self.assertEqual((self.map.area_length_var.get(), self.map.area_width_var.get()), (f"{before.length:g}", f"{before.width:g}"))
+        self.assertIn("while", self.map.status_var.get() + self.app.runner.status)
+        self.map.area_var.set(False)
+        self.map.apply_area()
+        self.assertIsNotNone(self.app.work_area)                              # nor switched off
+        self.assertTrue(self.map.area_var.get())
+
+    def test_the_area_can_be_changed_when_nothing_runs(self):
+        self.type_size("800", "300")
+        self.assertEqual((self.app.work_area.length, self.app.work_area.width), (800.0, 300.0))
+
+    def test_clear_path_stops_a_drive_to_a_search_spot(self):                                      # pending test 3
+        self.app.set_goal(Goal(80.0, 80.0))
+        self.app.sim.balls = []
+        window = self.app.collect_window
+        for memory in (True, False):
+            window.stop()
+            self.step(0.5)
+            window.memory_var.set(memory)
+            self.assertTrue(window.collect(), window.status_var.get())
+            self.assertTrue(self.step_until(lambda: window._to_spot, 200.0, dt=0.05), window.status_var.get())
+            self.app.path_clear()
+            self.step(5.0)
+            self.assertFalse(window.active, memory)
+            self.assertFalse(self.app.runner.active, memory)
+            was = (self.app.sim.x, self.app.sim.y)
+            self.step(2.0)
+            self.assertEqual((self.app.sim.x, self.app.sim.y), was)
+
+    def test_a_point_outside_the_area_is_shown_where_it_will_be_driven(self):                      # pending test 8
+        self.map.waypoints = [(400.0, 100.0)]                                 # the area ends at x 200
+        self.map.run_button.invoke()
+        self.step(0.5)
+        x, y = self.map.waypoints[0]
+        self.assertTrue(self.app.work_area.contains((x, y), dashboard_inset(self.app.dims)), (x, y))
+        self.draw()
+        self.assertIn("moved", self.map.status_var.get())
+
     def test_perfect_stands_beside_the_speed_choices(self):
         self.assertEqual(str(self.map.perfect_button.master), str(self.app.speed_buttons[0].master))
         self.map.perfect_button.invoke()
@@ -767,7 +842,8 @@ class RealMapTest(DashboardTest):
     def test_the_real_cars_map_has_the_goal_area_but_no_pretend_balls(self):
         self.assertEqual(self.map.click_mode, "path")
         self.assertIsNotNone(self.map.goal_button)
-        for name in ("ball_button", "random_button", "perfect_button", "settings_button", "plan_button", "obstacle_button"):
+        for name in ("ball_button", "random_button", "perfect_button", "settings_button", "plan_button",
+                     "obstacle_button", "temp_obstacle_button"):
             self.assertIsNone(getattr(self.map, name), name)
         self.assertEqual(self.map.dim_vars, {})
         self.map.goal_button.invoke()

@@ -10,10 +10,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dashboard  # noqa: E402
 from helpers.ball_approach import Reading  # noqa: E402
 from helpers.car_dims import CarDims  # noqa: E402
-from helpers.fence import Fence  # noqa: E402
+from helpers.fence import CLAMP_SPARE_CM, Fence  # noqa: E402
 from helpers.goal_area import Goal, crosses, keepout  # noqa: E402
 from helpers.goal_guard import GoalGuardCar, GoalGuardPlayer  # noqa: E402
-from helpers.moves import arm_step, drive_step, forward_cm, new_move  # noqa: E402
+from helpers.moves import arm_step, drive_step, forward_cm, new_move, turn_step  # noqa: E402
+from helpers.work_area import WorkArea  # noqa: E402
 from sim_support import DashboardTest, tearDownModule  # noqa: E402,F401
 from test_ball_approach import FakePlayer  # noqa: E402
 from test_moves import FakeCar  # noqa: E402
@@ -51,6 +52,33 @@ class Guards(unittest.TestCase):
 
     def guard_player(self):
         return GoalGuardPlayer(self.player, self.car, lambda: self.area, lambda: self.blocks.append(1))
+
+    def test_a_move_that_backs_over_the_edge_is_not_played(self):                                  # pending test 4
+        self.area = Fence(D, area=WorkArea(0.0, 0.0, 0.0, 600.0, 400.0))      # its near edge is 30 cm behind the start
+        self.pose = (0.0, -2.0, 0.0)                                          # 3 cm inside the margin
+        self.assertFalse(self.guard_player().start(move_of(drive_step(-20)), 0.0))
+        self.assertEqual(self.player.started, [])
+        self.assertEqual(self.blocks, [1])
+
+    def test_a_move_that_backs_with_room_is_played(self):
+        self.area = Fence(D, area=WorkArea(0.0, 0.0, 0.0, 600.0, 400.0))
+        self.pose = (0.0, 100.0, 0.0)
+        self.assertTrue(self.guard_player().start(move_of(drive_step(-20)), 0.0))
+
+    def test_a_drive_after_a_turn_is_judged_the_way_the_car_then_faces(self):                      # pending test 5
+        self.pose = (45.0, 100.0, 0.0)                                        # beside the goal area, facing along it
+        self.assertFalse(self.guard_player().start(move_of(turn_step(90), drive_step(20)), 0.0))    # left: toward the circle
+        self.assertEqual(self.player.started, [])
+
+    def test_a_drive_after_a_turn_away_is_played(self):
+        self.pose = (45.0, 100.0, 0.0)
+        self.assertTrue(self.guard_player().start(move_of(turn_step(-90), drive_step(20)), 0.0))
+
+    def test_sideways_and_too_close_is_not_called_clear(self):                                     # pending test 9
+        self.assertIsNone(dashboard.CollectWindow._way_out((0.0, 65.0, 90.0), G, D))
+
+    def test_sideways_and_just_inside_is_still_clear(self):
+        self.assertEqual(dashboard.CollectWindow._way_out((0.0, 61.5, 90.0), G, D), 0.0)
 
     def test_a_drive_into_the_area_is_cut_short(self):
         self.assertTrue(self.guard_car().start_drive(90.0, 50, 3))
@@ -191,7 +219,7 @@ class DashboardKeepsOutTest(DashboardTest):
         self.assert_clear((0.0, 0.0), *points)
         self.assertIn((0.0, 180.0), points)
         last = points[-1]
-        self.assertAlmostEqual(((last[0] - 0) ** 2 + (last[1] - 100) ** 2) ** 0.5, keepout(self.app.goal, self.app.dims))
+        self.assertAlmostEqual(((last[0] - 0) ** 2 + (last[1] - 100) ** 2) ** 0.5, keepout(self.app.goal, self.app.dims) + CLAMP_SPARE_CM)
 
     def test_the_way_back_goes_round_and_keeps_its_corners_straight(self):
         self.at(0.0, 180.0)
@@ -212,6 +240,35 @@ class DashboardKeepsOutTest(DashboardTest):
         runner.target = (0.0, 0.0)
         runner._end_leg(self.now, 0.0)
         self.assertEqual(len(self.app.tracker.corners), 1)
+
+    def test_a_corner_moved_out_of_the_goal_area_is_still_forgotten(self):                         # pending test 10
+        runner, tracker = self.app.runner, self.app.tracker
+        tracker.corners = [(0.0, 0.0), (0.0, 105.0), (0.0, 180.0)]
+        self.at(0.0, 180.0)
+        self.record_starts()
+        self.app.path_return()
+        steps = self.started[-1]
+        points = [tuple(step[1:3]) for step in steps if step[0] == "goto"]
+        corners = [p for p in points if p not in runner.via]                  # the corner (0, 105) is inside the keep-out: moved out
+        self.assertNotIn((0.0, 105.0), points)
+        moved = corners[0]
+        self.assertNotIn(moved, runner.via)
+        runner.label, runner.target = "Return", tuple(moved)
+        runner._end_leg(self.now, 0.0)
+        self.assertEqual(len(tracker.corners), 2)                             # reaching it undoes that corner
+
+    def test_a_point_that_only_leads_round_is_not_a_corner(self):
+        runner, tracker = self.app.runner, self.app.tracker
+        tracker.corners = [(0.0, 0.0), (0.0, 200.0)]
+        self.at(0.0, 200.0)
+        self.record_starts()
+        self.app.path_return()
+        around = [step[1:3] for step in self.started[-1] if step[0] == "goto"]
+        self.assertGreater(len(around), 1)                                    # the way back to (0, 0) goes round the goal area
+        runner.label, runner.target = "Return", tuple(around[0])
+        before = len(tracker.corners)
+        runner._end_leg(self.now, 0.0)
+        self.assertEqual(len(tracker.corners), before)
 
     def test_bringing_back_a_ball_in_the_area_is_not_an_obstacle(self):
         self.at(0.0, 45.0)

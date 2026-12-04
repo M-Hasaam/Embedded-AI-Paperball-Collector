@@ -22,8 +22,9 @@ import sys
 import textwrap
 import threading
 import time
+import traceback
 import tkinter as tk
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter import font as tkfont
@@ -40,25 +41,30 @@ from helpers.goal_area import (Goal, drop_inside_cm, forward, heading_to, in_fra
                                release_pose, way_round)
 from helpers.goal_guard import GoalGuardCar, GoalGuardPlayer
 from helpers.travel import RoundingCar
-from helpers.fence import fence_of
+from helpers.fence import body_at, fence_of
 from helpers.work_area import LENGTH_CM, WIDTH_CM, WorkArea, inset, load_area_settings, save_area_settings
 from helpers.sim_camera import SimCamera, SimDetector
 from helpers.sim_clock import SimClock
-from helpers.sim_world import SimWorld
+from helpers.sim_world import SimWorld, overlap
 from helpers.gripper_warmup import GripperWarmup
 from helpers.front_distance import ARM_REACHED_SHOULDER, GRIPPER_AHEAD_CM, front_distance
 from helpers.ball_approach import Approach, BallTracker, Reading, Telemetry
 from helpers.camera_calibration import Calibration
-from helpers.ball_distance import (CALIB_FILE, CalibrationError, DistanceModel, draw_guides, draw_spot_marker, load_model,
+from helpers.ball_distance import (CALIB_FILE, CalibrationError, DistanceModel, ball_angle_deg, draw_guides, draw_spot_marker, load_model,
                                    save_model, ball_position)
 from helpers.elbow_limit import elbow_window
 from helpers.floor import Floor, dot_offset, load_zero, save_zero, tilt_words
 from helpers.grab_spot import SPOT_FILE, GrabSpot, GrabSpotError, load_spot, save_spot
 from helpers.mpu_log import MpuLog
-from helpers.path_settings import (ASSISTS, BRAKE_CM, ROLL_AHEAD_CM, ROLL_LAG_CM, ROLL_MIN_CM, SPEEDS, SWITCH, TRUSTS,
+from helpers.path_settings import (RANGES, CHOICES, ASSISTS, BRAKE_CM, ROLL_AHEAD_CM, ROLL_LAG_CM, ROLL_MIN_CM, SPEEDS, SWITCH, TRUSTS,
                                    Odometer, PathSettings, load_settings, save_settings, wheels_disagree)
-from helpers.calibration import load_goal, load_rails, load_speed, save_goal, save_speed
+from helpers.calibration import (SEARCH_NUMBERS, SEARCH_SWITCHES, load_goal, load_motion, load_rails, load_search, load_speed,
+                                 MOTION as MOTION_RANGES, save_motion,
+                                 save_goal, save_search, save_speed)
 from helpers.paths import DATA_DIR, calibration_file, constants_file, data_file
+from helpers.search_memory import VIEW_CM, MOVING_NEAR_CM, SearchMemory
+from helpers import arena_route
+from helpers.arena_site import GOAL_RADIUS as ARENA_GOAL_RADIUS, SPACINGS as ARENA_SPACINGS, ArenaSite
 from helpers.recorder import DEFAULT_RATE, RATES, FrameRecorder
 from helpers.sensor_watch import SensorWatch
 from helpers import touchpad
@@ -121,10 +127,13 @@ SERVO_CLOSED_ANGLES = [180, 135, 40, 90]    # the "All closed" button: gripper s
 SERVO_OPEN_ANGLES = [0, 100, 150, 90]       # the "All open" button: gripper open, the arm reached down to pick something up
 WARMUP_MAX_WAIT_S = 60            # the gripper warm-up: the longest pause between two moves ...
 WARMUP_MAX_TIMES = 100            # ... and the most rounds (0 = until it is stopped)
+# speeds and waits: calibration/motion.json; what "Edit settings" saved in the simulation is in data/sim/ instead
+MOTION = load_motion(calibration_file("motion.json") if calibration_file("motion.json").exists() else None)
+Approach.SETTLE_S = MOTION["camera_settle_s"]
 SERVO_SPEED = 60                  # default deg/s
 SERVO_MEMORY_FILE = data_file("servo_last_angles.json")   # where each servo was left (so a restart starts from there)
-CAR_SPEED_DEFAULT = 100           # wheel speed in percent for driving straight (forward / backward)
-CAR_TURN_SPEED_DEFAULT = 70       # wheel speed in percent for turning on the spot
+CAR_SPEED_DEFAULT = MOTION["drive_speed_pct"]    # wheel speed in percent for driving straight (forward / backward)
+CAR_TURN_SPEED_DEFAULT = MOTION["turn_speed_pct"]    # wheel speed in percent for turning on the spot
 CAR_SPEED_MIN = 20                # below this the wheels usually stall
 
 # Path map (dead reckoning: gyro heading + wheel-encoder distance; falls back to drive time x speed without encoders)
@@ -177,6 +186,7 @@ MUTED = "#8b949e"
 ACCENT = "#2f81f7"
 GOOD = "#3fb950"
 WARN = "#d29922"
+TEMP_COLOUR = "#f0883e"
 BAD = "#f85149"
 FONT = "Segoe UI"
 
@@ -213,6 +223,35 @@ def extract_frames(buf):
             continue
         jpegs.append(jpeg)
     return jpegs, bad
+
+
+def log_error(where):
+    """An error caught in one of the repeating loops: printed, and added to data/errors.log, so that it can be found afterwards."""
+    text = f"{time.strftime('%Y-%m-%d %H:%M:%S')} error in {where}:\n{traceback.format_exc()}\n"
+    print(text, file=sys.stderr)
+    try:
+        with open(data_file("errors.log"), "a", encoding="utf-8") as out:
+            out.write(text)
+    except OSError:
+        pass
+
+
+WAY_COLOUR = "#ff4fd8"       # the way an arena's algorithm found, on the path map
+# a search point in an arena, once it has had its turn: colour, mark, what the legend says
+POINT_STATES = {"searched": ("#1f6feb", "✓", "searched"), "seen": ("#6e7681", "s", "skipped, floor already seen"),
+                "missed": ("#da3633", "✕", "not reached")}
+
+
+def show_only(frame, keep):
+    """Of a row of packed controls show only those in `keep` (None: all of them), in their old order."""
+    if not hasattr(frame, "all_packed"):
+        frame.all_packed = [(widget, widget.pack_info()) for widget in frame.pack_slaves()]
+    for widget, _ in frame.all_packed:
+        widget.pack_forget()
+    for widget, info in frame.all_packed:
+        if keep is None or widget in keep:
+            widget.pack(**{key: value for key, value in info.items() if key != "in"})
+    frame.configure(height=1)             # an emptied row takes no room
 
 
 class CameraWorker(threading.Thread):
@@ -572,13 +611,14 @@ class PathRunner:
     only as far as the room in front of the stop distance, which depends on the arm's pose (get_pose).
     """
     TURN_TOL_DEG = 2.0          # for a single turn (the buttons, Collect, Moves); a path takes its tolerance from the settings
-    SETTLE_S = 0.45             # wait for the car to stop before judging a turn
-    DRIVE_SETTLE_S = 0.45       # ... and for the last wheel readings after a drive
+    SETTLE_S = MOTION["turn_settle_s"]          # wait for the car to stop before judging a turn
+    DRIVE_SETTLE_S = MOTION["drive_settle_s"]   # ... and for the last wheel readings after a drive
     MAX_CORRECTIONS = 2         # the car already turns to within about 1.5 degrees; this only catches a missed turn
     MAX_DRIVES = 4              # drives towards one point before it is left as it is
+    MAX_RE_AIMS = 2             # times Collect's last point, missed to the side, is aimed at again
     TURN_TIMEOUT_S = 15.0
     TURN_MOVING_DPS = 10.0      # the car counts as turning faster than this ...
-    TURN_QUIET_S = 0.35         # ... and as done once it has been slower than that for this long
+    TURN_QUIET_S = MOTION["turn_quiet_s"]       # ... and as done once it has been slower than that for this long
     SAMPLE_S = 0.5              # while a drive runs, the log gets a line this often
     BRAKE_SETTLE_S = 0.9        # after braking for an obstacle: the car needs longer to come to rest
 
@@ -598,7 +638,7 @@ class PathRunner:
         self.turn_started, self.turn_moved, self.quiet_since = 0.0, False, None
         self.started = self.sample_at = 0.0
         self.target = None               # the point the car is driving to
-        self.drives, self.reversed = 0, False
+        self.drives, self.reversed, self.re_aims = 0, False, 0
         self.drive_cm, self.drive_from, self.drive_left = 0.0, None, 0.0
         self.wall = None                 # (time to look again, the obstacle that stopped the car)
         self.via = set()                 # points of a Return that only lead round the goal area: no corner of the route
@@ -632,6 +672,7 @@ class PathRunner:
             self.status = f"{label}: nothing to do"
             return False
         self.steps = [list(s) for s in steps]
+        self.re_aims = 0
         self.idx, self.label, self.state, self.path = 0, label, "next", path
         self.legs_done, self.legs_total = 0, sum(1 for s in steps if s[0] == "goto")
         self.last_turn_error, self.target, self.started = None, None, now
@@ -682,7 +723,9 @@ class PathRunner:
 
     def _stop_cm(self):
         cm = self.get_settings().stop_cm(self.get_pose())
-        return max(cm, self.TRAVEL_STOP_CM) if getattr(self, "label", "") == "Bring back" else cm
+        if getattr(self, "label", "") != "Bring back" or getattr(self, "close_quarters", lambda: False)():
+            return cm
+        return max(cm, self.TRAVEL_STOP_CM)
 
     def _stop_for_obstacle(self, now, distance):
         wall = self.tracker.add_obstacle(distance)
@@ -811,6 +854,13 @@ class PathRunner:
             # is stopped (an obstacle, the stop button) and started again, it carries on from here instead of driving back to
             # corners it has already passed.
             tr.corners.pop()
+        if (self.label == "Bring back" and self.idx + 2 == len(self.steps) and abs(left) <= self._arrive_cm()
+                and away > self._arrive_cm() + 1e-6 and self.re_aims < self.MAX_RE_AIMS):
+            # nothing is left along the heading but the car stands to the side of the point (a turn ended a little off, and a long
+            # leg made that centimetres): a ball is released from here, so it is aimed at again
+            self.re_aims += 1
+            self._log(now, f"POINT {self.legs_done} of {self.legs_total} is {away:.1f} cm to the side: aiming at it again")
+            self.steps.insert(self.idx + 1, ["goto", self.target[0], self.target[1]])
         self.idx += 1
         self.state = "next"
 
@@ -951,6 +1001,7 @@ class PathWindow:
     DRAG_PX = 5                 # the pointer must move this far for a press to be a drag instead of a click
     GOAL_RADIUS_CM, GOAL_LEAST_CM, GOAL_MOST_CM = 10.0, 8.0, 100.0
     BALL_DRAWN_CM = 2.5         # a paper ball's radius on the map
+    BALL_AREA_CM, BALL_AREA_MOST_CM = 12.0, 30.0       # the radius of the light blue area drawn round a ball that was seen: least, most
     BALL_CLICK_PX = 10          # a click this near a ball (or within 6 cm) takes it away
     DIM_FIELDS = ((("length", "Body length"), ("width", "width"), ("claw", "claw ahead"), ("ultrasonic", "ultrasonic")),
                   (("gripper_sensor", "Gripper sensor"), ("camera", "camera"), ("fov", "view \u00b0"), ("camera_range", "sees to")))
@@ -975,6 +1026,7 @@ class PathWindow:
             win.minsize(580, 700)
             win.protocol("WM_DELETE_WINDOW", self.close)
         self.waypoints = []
+        self._plan_note = ""
         self.tf = None
         self._last_draw = 0.0
 
@@ -1057,7 +1109,8 @@ class PathWindow:
         app = self.app
         self.ball_button = self.random_button = self.clear_balls_button = self.perfect_button = self.lands_var = None
         self.plan_button = None                          # made with the path buttons, under the simulation's map
-        self.obstacle_button = self.random_blocks_button = None
+        self.obstacle_button = self.temp_obstacle_button = self.random_blocks_button = None
+        self._controls_for = None
         self._drawing = None                             # (corner, corner) of an obstacle being dragged out
         self.dim_vars, self.dim_boxes = {}, []
 
@@ -1077,10 +1130,13 @@ class PathWindow:
             box.bind("<FocusOut>", lambda e: command())
             return box
 
+        self._build_arena_controls(win, row, label)
         first = row()
         if self.sim is not None:
             self.ball_button = app._button(first, "Add ball", self._toggle_ball_mode)
             self.ball_button.pack(side="left", padx=(0, 6))
+            self.temp_obstacle_button = app._button(first, "Add temp obstacle", self._toggle_temp_obstacle_mode)
+            self.temp_obstacle_button.pack(side="left", padx=(0, 6))
         self.goal_button = app._button(first, "Place goal", self._choose_goal_place)
         self.goal_button.pack(side="left")
         label(first, "radius", padx=(8, 0))
@@ -1135,6 +1191,7 @@ class PathWindow:
         self.lands_var = tk.StringVar(master=win, value=self._lands_text())
         tk.Label(drawer, textvariable=self.lands_var, bg=BG, fg=ACCENT, font=(FONT, 9, "bold")).pack(anchor="w", padx=12, pady=(0, 8))
         self._show_mode()
+        self._fit_controls(bool(getattr(app, "arena_on", False) and getattr(getattr(app, "arena_site", None), "shown", False)))
 
     def build_perfect(self, parent):
         """The tick that takes the pretend car's and camera's imperfections away, in a row of the simulation's window."""
@@ -1146,8 +1203,21 @@ class PathWindow:
         self.perfect_button.pack(side="right")
 
     def apply_area(self):
-        """Take the work area's tick and sizes from the boxes; a size outside 1 to 20 m is put back as it was."""
+        """Take the work area's tick and sizes from the boxes; a size outside 1 to 20 m is put back as it was. Not while Collect runs:
+        the places it has searched are cells of the area as it was."""
         _on, length, width = getattr(self.app, "area_settings", (False, LENGTH_CM, WIDTH_CM))
+        if getattr(self.app, "arena_on", False) and self.app.arena_site.shown:
+            self.area_var.set(True)
+            self.app.runner.status = "In an arena the work area is the arena itself"
+            return self.refresh(force=True)
+        collect = getattr(self.app, "collect_window", None)
+        if collect is not None and collect.active:
+            self.area_length_var.set(f"{length:g}")
+            self.area_width_var.set(f"{width:g}")
+            self.area_var.set(getattr(self.app, "work_area", None) is not None)
+            self.app.runner.status = "The work area cannot be changed while Collect is running"
+            self.refresh(force=True)
+            return
         sizes = []
         for var, kept in ((self.area_length_var, length), (self.area_width_var, width)):
             try:
@@ -1172,7 +1242,8 @@ class PathWindow:
 
     def _show_mode(self):
         for button, mode in ((self.ball_button, "ball"), (self.plan_button, "path"), (self.goal_button, "goal"),
-                             (self.obstacle_button, "obstacle")):
+                             (self.obstacle_button, "obstacle"), (self.temp_obstacle_button, "temp_obstacle"),
+                             (self.arena_start_button, "arena_start"), (self.arena_goal_button, "arena_goal")):
             if button is not None:
                 on = self.click_mode == mode
                 button.configure(bg=ACCENT if on else CARD_HI, fg=BG if on else TEXT)
@@ -1185,6 +1256,13 @@ class PathWindow:
         self.click_mode = "ball" if self.click_mode == "obstacle" else "obstacle"
         self._show_mode()
 
+    def _toggle_temp_obstacle_mode(self):
+        self.click_mode = "ball" if self.click_mode == "temp_obstacle" else "temp_obstacle"
+        if self.click_mode == "temp_obstacle":
+            self.app.runner.status = "Drag on the map to draw a temporary obstacle (right-click removes it)"
+        self._show_mode()
+        self.refresh(force=True)
+
     def _random_blocks(self):
         self.sim.place_random_obstacles(3)
         self.refresh(force=True)
@@ -1192,6 +1270,308 @@ class PathWindow:
     def _toggle_plan_mode(self):
         self.click_mode = "ball" if self.click_mode == "path" else "path"
         self._show_mode()
+
+    # -- a measured arena --
+    def _build_arena_controls(self, win, row, label):
+        app = self.app
+        self.arena_mode_var = self.arena_start_button = self.arena_goal_button = None
+        self._arena_cache, self._start_drag = None, None
+        site = getattr(app, "arena_site", None)
+        if site is None:
+            return
+        first = row()
+        self.arena_mode_var = tk.StringVar(master=win, value="arena" if app.arena_on else "open")
+        label(first, "Map:")
+        for text, value in (("Arena", "arena"), ("Open floor", "open")):
+            tk.Radiobutton(first, text=text, value=value, variable=self.arena_mode_var, command=self._arena_mode_chosen, bg=BG,
+                           fg=TEXT, selectcolor=CARD_HI, activebackground=BG, activeforeground=TEXT, highlightthickness=0, bd=0,
+                           takefocus=0, font=(FONT, 9), cursor="hand2").pack(side="left", padx=(4, 0))
+        self.arena_load_button = app._button(first, "Load arena", self._load_arena)
+        self.arena_load_button.pack(side="left", padx=(8, 0))
+        self.arena_start_button = app._button(first, "Set start", lambda: self._arena_click("arena_start"))
+        self.arena_start_button.pack(side="left", padx=(6, 0))
+        self.arena_goal_button = app._button(first, "Set goal", lambda: self._arena_click("arena_goal"))
+        self.arena_goal_button.pack(side="left", padx=(6, 0))
+        second = row()
+        label(second, "Ball search: every")
+        self.spacing_var = tk.StringVar(master=win, value=str(site.spacing))
+        spacing = ttk.Combobox(second, textvariable=self.spacing_var, values=[str(s) for s in ARENA_SPACINGS], width=4, state="readonly")
+        spacing.pack(side="left", padx=3)
+        spacing.bind("<<ComboboxSelected>>", lambda e: self.apply_search_choice())
+        label(second, "cm, order by")
+        self.method_var = tk.StringVar(master=win, value=arena_route.METHODS[site.method])
+        self.method_box = ttk.Combobox(second, textvariable=self.method_var, values=list(arena_route.METHODS.values()), width=24,
+                                       state="readonly")
+        self.method_box.pack(side="left", padx=3)
+        self.method_box.bind("<<ComboboxSelected>>", lambda e: self.apply_search_choice())
+        third = row()
+        label(third, "To the goal and back by")
+        self.algorithm_var = tk.StringVar(master=win, value=arena_route.WAYS[site.algorithm])
+        self.algorithm_box = ttk.Combobox(third, textvariable=self.algorithm_var, values=list(arena_route.WAYS.values()), width=18,
+                                          state="readonly")
+        self.algorithm_box.pack(side="left", padx=3)
+        self.algorithm_box.bind("<<ComboboxSelected>>", lambda e: self.apply_search_choice())
+        shows = row()
+        label(shows, "Show:")
+        self.arena_view_var = tk.StringVar(master=win, value="both")
+        for text, value in (("arena picture", "picture"), ("searched floor", "searched"), ("both", "both")):
+            tk.Radiobutton(shows, text=text, value=value, variable=self.arena_view_var, command=lambda: self.refresh(force=True),
+                           bg=BG, fg=TEXT, selectcolor=CARD_HI, activebackground=BG, activeforeground=TEXT, highlightthickness=0,
+                           bd=0, takefocus=0, font=(FONT, 9), cursor="hand2").pack(side="left", padx=(4, 0))
+        self.arena_info_var = tk.StringVar(master=win, value="")
+        tk.Label(win, textvariable=self.arena_info_var, bg=BG, fg=MUTED, font=(FONT, 8), anchor="w", justify="left").pack(
+            fill="x", padx=12)
+        self._show_arena_info()
+
+    def _arena_view(self):
+        var = getattr(self, "arena_view_var", None)
+        return "both" if var is None else var.get()
+
+    def _covered(self, memory):
+        """The share of the arena's own floor (not what stands on it) that the camera has looked at, 0 to 1."""
+        site = self.app.arena_site
+        size, arena = memory.cell_cm, site.arena
+        corners = [site.to_map(p) for p in ((0, 0), (arena.width, 0), (arena.width, arena.length), (0, arena.length))]
+        low = memory.cell_of(min(x for x, _ in corners), min(y for _, y in corners))
+        high = memory.cell_of(max(x for x, _ in corners), max(y for _, y in corners))
+        key = (site.start, low, high, size)
+        if getattr(self, "_floor_cells", (None,))[0] != key:
+            floor = []
+            solid = [np.float32(polygon) for polygon in site.obstacles_map()]
+            for i in range(low[0], high[0] + 1):
+                for j in range(low[1], high[1] + 1):
+                    centre = memory.center((i, j))
+                    if site.contains(centre) and not any(cv2.pointPolygonTest(p, (float(centre[0]), float(centre[1])), False) >= 0
+                                                         for p in solid):
+                        floor.append((i, j))
+            self._floor_cells = (key, floor)
+        floor = self._floor_cells[1]
+        return sum(cell in memory.cells for cell in floor) / len(floor) if floor else 0.0
+
+    def _fit_controls(self, in_arena):
+        """In an arena the goal, the obstacles and the work area come from the arena: their controls are put away."""
+        goal_row = self.goal_button.master
+        if not hasattr(goal_row, "all_packed"):
+            goal_row.all_packed = [(widget, widget.pack_info()) for widget in goal_row.pack_slaves()]
+        open_goal = [widget for widget, _ in goal_row.all_packed if widget is not self.temp_obstacle_button]
+        arena_goal = [widget for widget in (self.ball_button, self.temp_obstacle_button) if widget is not None]
+        show_only(goal_row, arena_goal if in_arena else open_goal)
+        if self.random_button is not None:
+            show_only(self.random_button.master, [self.random_button, self.clear_balls_button] if in_arena else None)
+        show_only(self.area_box.master, [] if in_arena else None)
+        if self.sim is not None:
+            if not in_arena and self.click_mode == "temp_obstacle":
+                self.click_mode = "ball"
+                self._show_mode()
+            if hasattr(self, "hint_label"):
+                self.hint_label.configure(text=(
+                    "Click to add a ball (Add ball) or a path point (Plan path); drag to draw a temporary obstacle (Add temp "
+                    "obstacle). Right-click removes a ball or temporary obstacle, else the last point." if in_arena else
+                    "Click to add a ball (Add ball) or a path point (Plan path); drag to draw an obstacle (Add obstacle). Right-click "
+                    "removes a ball or obstacle, else the last point."))
+
+    def _draw_way(self, c, px):
+        """The way being driven, as the chosen algorithm found it: from the car through the points still to come."""
+        runner, tr = self.app.runner, self.app.tracker
+        if not runner.active:
+            return
+        ahead = [(step[1], step[2]) for step in runner.steps[runner.idx:] if step[0] == "goto"]
+        if not ahead:
+            return
+        points = [px(tr.x, tr.y)] + [px(x, y) for x, y in ahead]
+        c.create_line(*[v for point in points for v in point], fill=WAY_COLOUR, width=4, capstyle="round", tags=("arena_way",))
+        for x, y in points[1:]:
+            c.create_oval(x - 4, y - 4, x + 4, y + 4, fill=WAY_COLOUR, outline="#ffffff", tags=("arena_way",))
+        c.create_text(8, 8, anchor="nw", fill=WAY_COLOUR, font=(FONT, 9, "bold"), tags=("arena_way",),
+                      text=f"pink: the way by {arena_route.WAYS[self.app.arena_site.algorithm]}")
+
+    def _arena_mode_chosen(self):
+        if not self.app.set_arena_mode(self.arena_mode_var.get() == "arena"):
+            self.arena_mode_var.set("arena" if self.app.arena_on else "open")
+        self._show_arena_info()
+        self.refresh(force=True)
+
+    def _collecting(self):
+        collect = getattr(self.app, "collect_window", None)
+        return collect is not None and collect.active
+
+    def _load_arena(self):
+        if self._collecting():
+            self.app.runner.status = "The arena cannot be changed while Collect is running"
+            return
+        picture = filedialog.askopenfilename(parent=self.win, title="The arena's top-view picture",
+                                             filetypes=[("Pictures", "*.jpg *.jpeg *.png"), ("All files", "*.*")])
+        if not picture:
+            return
+        graph = filedialog.askopenfilename(parent=self.win, title="The arena's graph file", filetypes=[("Graph (JSON)", "*.json")])
+        if graph:
+            self.load_arena(picture, graph)
+
+    def load_arena(self, picture, graph):
+        """Take these two files as the arena. False, with the reason in the status, when they do not do."""
+        site = self.app.arena_site
+        try:
+            with Image.open(picture) as image:
+                size = image.size
+            site.load(picture, graph, size)
+        except (OSError, ValueError) as error:
+            self.app.runner.status = f"Arena not loaded: {error}"
+            self.refresh(force=True)
+            return False
+        self._arena_cache = None
+        if self.sim is not None:
+            self.sim.temp_obstacles.clear()
+        self.app.runner.status = "Arena loaded: set the start and the goal"
+        self.app.arena_on = True
+        self.arena_mode_var.set("arena")
+        self.app.apply_arena()
+        self.fit()
+        self._show_arena_info()
+        return True
+
+    def _arena_click(self, mode):
+        site = self.app.arena_site
+        if site.arena is None or self._collecting():
+            self.app.runner.status = "Load an arena first" if site.arena is None else "Not while Collect is running"
+            return
+        if self.click_mode == mode:
+            self.click_mode = self._back_mode
+        else:
+            if self.click_mode not in ("arena_start", "arena_goal"):
+                self._back_mode = self.click_mode
+            self.click_mode = mode
+            self.app.arena_on = True
+            self.arena_mode_var.set("arena")
+            self.app.runner.status = ("Click where the car starts and drag the way it faces" if mode == "arena_start"
+                                      else "Click where the goal is")
+        self._show_mode()
+        self.refresh(force=True)
+
+    def set_arena_start(self, a, b):
+        """a, b: map places of the press and the release of a drag: the start, and the way the car faces (a click: away)."""
+        site = self.app.arena_site
+        here, there = site.from_map(a), site.from_map(b)
+        heading = arena_route.heading_of(here, there) if math.dist(here, there) > 5.0 else 0.0
+        try:
+            site.set_start(here, heading)
+        except ValueError as error:
+            self.app.runner.status = str(error)
+        else:
+            self.app.runner.status = "Start set" + ("" if site.goal is not None else ": now set the goal")
+        self.click_mode = self._back_mode
+        self._after_arena_change()
+
+    def set_arena_goal(self, place):
+        site = self.app.arena_site
+        try:
+            site.set_goal(site.from_map(place), self.app.dims)
+        except ValueError as error:
+            self.app.runner.status = f"Goal not set: {error}"
+        else:
+            self.app.runner.status = "Goal set"
+        self.click_mode = self._back_mode
+        self._after_arena_change()
+
+    def _after_arena_change(self):
+        self._arena_cache = None
+        self.app.apply_arena()
+        self._show_mode()
+        self._show_arena_info()
+        self.fit()
+
+    def apply_search_choice(self):
+        site = self.app.arena_site
+        if self._collecting():
+            self.spacing_var.set(str(site.spacing))
+            self.method_var.set(arena_route.METHODS[site.method])
+            self.algorithm_var.set(arena_route.WAYS[site.algorithm])
+            self.app.runner.status = "The search cannot be changed while Collect is running"
+            return
+        site.spacing = int(self.spacing_var.get())
+        site.method = next(key for key, name in arena_route.METHODS.items() if name == self.method_var.get())
+        site.algorithm = next(key for key, name in arena_route.WAYS.items() if name == self.algorithm_var.get())
+        if site.arena is not None:
+            site.save()
+        self._show_arena_info()
+        self.refresh(force=True)
+
+    def _show_arena_info(self):
+        """How long the search is by each method, so that they can be compared."""
+        site = self.app.arena_site
+        self._arena_route = []
+        if site.arena is None:
+            self.arena_info_var.set("No arena loaded.")
+            return
+        if not site.ready:
+            self.arena_info_var.set("Set the start and the goal.")
+            return
+        site.use_dims(self.app.dims)
+        lengths = []
+        for key, name in arena_route.METHODS.items():
+            places, _turns, cm = site.search_points(key)
+            if key == "exact" and len(places) - 1 > arena_route.EXACT_MOST:
+                name = f"{name} (in groups)"                  # too many points to be sure of the best order of all
+            lengths.append(f"{name}: {cm / 100:.1f} m")
+            if key == site.method:
+                self._arena_route = places
+        if not self._arena_route:
+            self._arena_route = site.search_points()[0]
+        self.arena_info_var.set(f"{len(self._arena_route)} search points.  " + "   ".join(lengths[:2]) + "\n" + "   ".join(lengths[2:]))
+
+    def _draw_arena(self, c, px, w, h):
+        """The arena's picture with the fine graph on it, turned and moved into the map's frame; the search graph and order."""
+        site = self.app.arena_site
+        arena = site.arena
+        with_picture = self._arena_view() != "searched"
+        key = (self.tf, site.start, str(site.picture), with_picture)
+        if self._arena_cache is None or self._arena_cache[0] != key:
+            base = None
+            if site.picture is not None and with_picture:
+                try:
+                    with Image.open(site.picture) as image:
+                        base = np.array(image.convert("RGB").resize((int(arena.width * 3), int(arena.length * 3))))
+                except OSError:
+                    base = None
+            if base is None:
+                base = np.full((int(arena.length * 3), int(arena.width * 3), 3), 200 if with_picture else 40, np.uint8)
+            height = base.shape[0]
+            for a, b in arena.edges:
+                ends = [(int(x * 3), int(height - y * 3)) for x, y in (arena.nodes[a], arena.nodes[b])]
+                cv2.line(base, ends[0], ends[1], (70, 150, 90), 1, cv2.LINE_AA)
+            for x, y in arena.nodes:
+                cv2.circle(base, (int(x * 3), int(height - y * 3)), 3, (25, 100, 45), -1, cv2.LINE_AA)
+            corners = [(0.0, arena.length), (arena.width, arena.length), (0.0, 0.0)]           # top left, top right, bottom left
+            source = np.float32([(0, 0), (base.shape[1], 0), (0, base.shape[0])])
+            target = np.float32([px(*site.to_map(corner)) for corner in corners])
+            matrix = cv2.getAffineTransform(source, target)
+            background = tuple(int(BG[i:i + 2], 16) for i in (1, 3, 5))
+            warped = cv2.warpAffine(base, matrix, (w, h), flags=cv2.INTER_LINEAR, borderValue=background)
+            self._arena_cache = (key, ImageTk.PhotoImage(Image.fromarray(warped), master=c))
+        c.create_image(0, 0, anchor="nw", image=self._arena_cache[1], tags=("arena",))
+        coarse = site.coarse()
+        for a, b in coarse.edges:
+            c.create_line(*px(*site.to_map(coarse.nodes[a])), *px(*site.to_map(coarse.nodes[b])), fill="#0b5d1e", width=2,
+                          tags=("arena_search",))
+        collect = getattr(self.app, "collect_window", None)
+        states = getattr(collect, "point_states", {})
+        for place in getattr(self, "_arena_route", []):
+            x, y = px(*place)
+            state = states.get(collect.point_key(place)) if states else None
+            if state is None:                                     # not come to yet
+                c.create_oval(x - 5, y - 5, x + 5, y + 5, fill="#0b5d1e", outline="#ffffff", tags=("arena_point",))
+                continue
+            colour, mark, _ = POINT_STATES[state]
+            c.create_oval(x - 8, y - 8, x + 8, y + 8, fill=colour, outline="#ffffff", tags=("arena_point", f"point_{state}"))
+            c.create_text(x, y, text=mark, fill="#ffffff", font=(FONT, 8, "bold"), tags=("arena_point",))
+        if states:
+            counts = [f"{mark} {words}: {sum(1 for s in states.values() if s == name)}"
+                      for name, (_, mark, words) in POINT_STATES.items()]
+            c.create_text(8, h - 8, anchor="sw", fill=TEXT, font=(FONT, 9, "bold"), tags=("point_legend",),
+                          text="search points   " + "    ".join(counts))
+        queue = getattr(getattr(self.app, "collect_window", None), "_arena_current", None)
+        if queue is not None:
+            x, y = px(*queue[0])
+            c.create_oval(x - 9, y - 9, x + 9, y + 9, outline="#a371f7", width=3, tags=("arena_next",))
 
     def _choose_goal_place(self):
         """The next click places the goal area (pressing again changes your mind)."""
@@ -1227,14 +1607,39 @@ class PathWindow:
             self.app.set_goal(Goal(goal.x, goal.y, cm))
 
     def _random_balls(self):
+        if getattr(self.app, "arena_on", False) and self.app.arena_site.ready:
+            self._random_arena_balls(5)
+            return self.refresh(force=True)
         self.sim.place_random(5)
         self.refresh(force=True)
 
+    def _random_arena_balls(self, n):
+        """Balls on the arena itself, clear of the obstacles, the goal and the car."""
+        site, sim = self.app.arena_site, self.sim
+        placed = 0
+        for _ in range(5000):
+            if placed == n:
+                return
+            spot = (sim.random.uniform(12.0, site.arena.width - 12.0), sim.random.uniform(12.0, site.arena.length - 12.0))
+            ball = list(site.to_map(spot))
+            near = [corner for dx, dy in ((12, 0), (-12, 0), (0, 12), (0, -12), (0, 0)) for corner in [(ball[0] + dx, ball[1] + dy)]]
+            if (any(sim.obstacle_at(p) is not None or sim.temp_obstacle_at(p) is not None for p in near)
+                    or math.dist(ball, site.goal_map()) < 40.0
+                    or math.dist(ball, (sim.x, sim.y)) < 35.0 or any(math.dist(ball, other) < 15.0 for other in sim.balls)):
+                continue
+            sim.balls.append(ball)
+            placed += 1
+
     def _clear_balls(self):
-        """Take the balls and the obstacles off the pretend floor."""
+        """Take the balls and the obstacles off the pretend floor (an arena's own obstacles stay)."""
         self.sim.balls.clear()
-        self.sim.obstacles.clear()
+        self.sim.temp_obstacles.clear()
+        if not (getattr(self.app, "arena_on", False) and self.app.arena_site.shown):
+            self.sim.obstacles.clear()
         self.sim.touched = False
+        collect = getattr(self.app, "collect_window", None)
+        if collect is not None:
+            collect.point_states = {}
         self.refresh(force=True)
 
     def _lands_text(self):
@@ -1316,6 +1721,12 @@ class PathWindow:
             self._show_mode()
             self.app.runner.status = "Click the map to place the path points, then press Run path"
             return
+        fence = self.app.fence()
+        if fence is not None and self.waypoints:                 # a point the car may not stand at is moved to the nearest that it may
+            kept = [fence.clamp(point) for point in self.waypoints]
+            moved = sum(1 for was, now in zip(self.waypoints, kept) if now is None or math.dist(was, now) > 0.5)
+            self.waypoints = [point for point in kept if point is not None]
+            self._plan_note = f"{moved} point{'' if moved == 1 else 's'} moved inside the work area" if moved else ""
         self.app.path_run_plan(self.waypoints)
 
     def _return(self):
@@ -1413,6 +1824,7 @@ class PathWindow:
         self.app.path_clear()
 
     def clear_plan(self):
+        self._plan_note = ""
         self.waypoints = []
         self.refresh(force=True)
 
@@ -1435,21 +1847,34 @@ class PathWindow:
         return min(there, key=lambda ball: math.dist(ball, place), default=None)
 
     def _right_click(self, event):
-        """On a ball or an obstacle: remove it. Anywhere else: remove the last planned point."""
-        ball = None if self.tf is None else self._ball_at(self._place_at(event))
-        if ball is None:
-            block = None if self.tf is None or self.sim is None else self.sim.obstacle_at(self._place_at(event))
-            if block is None:
-                return self._undo_waypoint()
-            self.sim.obstacles.pop(block)
+        """On a ball or a removable obstacle: remove it. Anywhere else: remove the last planned point."""
+        if self.tf is None:
+            return self._undo_waypoint()
+        place = self._place_at(event)
+        ball = self._ball_at(place)
+        if ball is not None:
+            self.sim.balls.remove(ball)
             return self.refresh(force=True)
-        self.sim.balls.remove(ball)
-        self.refresh(force=True)
+        if self.sim is not None:
+            temp = self.sim.temp_obstacle_at(place)
+            if temp is not None:
+                self.sim.temp_obstacles.pop(temp)
+                return self.refresh(force=True)
+            in_arena = getattr(self.app, "arena_on", False) and getattr(self.app, "arena_site", None) is not None \
+                and self.app.arena_site.shown
+            if not in_arena:
+                block = self.sim.obstacle_at(place)
+                if block is not None:
+                    self.sim.obstacles.pop(block)
+                    return self.refresh(force=True)
+        self._undo_waypoint()
 
     def _click(self, event):
         if self.tf is None:
             return
         place = self._place_at(event)
+        if self.click_mode == "arena_goal":
+            return self.set_arena_goal(place)
         if self.click_mode == "goal":
             self.app.set_goal(Goal(*place, self.radius()))
             self.click_mode = self._back_mode
@@ -1482,7 +1907,10 @@ class PathWindow:
         self.refresh(force=True)
 
     def _press(self, event):
-        if self.click_mode == "obstacle" and self.tf is not None:       # a drag draws an obstacle, it does not move the map
+        if self.click_mode == "arena_start" and self.tf is not None:    # a drag from the start says the way the car faces
+            self._start_drag, self._held = self._place_at(event), None
+            return
+        if self.click_mode in ("obstacle", "temp_obstacle") and self.tf is not None:
             place = self._place_at(event)
             self._drawing, self._held = (place, place), None
             return
@@ -1502,10 +1930,17 @@ class PathWindow:
         self.refresh(force=True)
 
     def _release(self, event):
+        if self._start_drag is not None:
+            a, self._start_drag = self._start_drag, None
+            return self.set_arena_start(a, self._place_at(event))
         if self._drawing is not None:
+            mode = self.click_mode
             (a, b), self._drawing = (self._drawing[0], self._place_at(event)), None
             if abs(a[0] - b[0]) >= 5.0 and abs(a[1] - b[1]) >= 5.0:
-                self.sim.add_obstacle(a, b)
+                if mode == "temp_obstacle":
+                    self.sim.add_temp_obstacle(a, b)
+                else:
+                    self.sim.add_obstacle(a, b)
             return self.refresh(force=True)
         held, self._held = self._held, None
         if held is not None and not held[3]:             # it never became a drag: a click, which places a point
@@ -1545,9 +1980,17 @@ class PathWindow:
         corners = [] if area is None else area.corners()
         xs += [x for x, _ in corners]
         ys += [y for _, y in corners]
+        memory = getattr(getattr(self.app, "collect_window", None), "memory", None)       # what the run has searched and seen
+        if memory is not None:
+            xs += [b.x for b in memory.balls]
+            ys += [b.y for b in memory.balls]
+        left_places = list(getattr(getattr(getattr(self.app, "collect_window", None), "world", None), "skipped", ()))
+        xs += [p[0] for p in left_places]
+        ys += [p[1] for p in left_places]
         if sim is not None:
-            xs += [ball[0] for ball in sim.balls] + [x for block in sim.obstacles for x, _ in block]
-            ys += [ball[1] for ball in sim.balls] + [y for block in sim.obstacles for _, y in block]
+            blocks = sim.obstacles + sim.temp_obstacles
+            xs += [ball[0] for ball in sim.balls] + [x for block in blocks for x, _ in block]
+            ys += [ball[1] for ball in sim.balls] + [y for block in blocks for _, y in block]
         cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
         half = max((max(max(xs) - min(xs), max(ys) - min(ys))) / 2 * 1.2, 60.0)
         if self.view is not None:                        # zoomed or dragged: it stays where it was put
@@ -1559,8 +2002,15 @@ class PathWindow:
             return w / 2 + (x - cx) * scale, h / 2 - (y - cy) * scale
 
         c.delete("all")
+        in_arena = getattr(self.app, "arena_on", False) and getattr(self.app, "arena_site", None) is not None \
+            and self.app.arena_site.shown
+        if getattr(self, "_controls_for", None) != bool(in_arena) and getattr(self, "goal_button", None) is not None:
+            self._controls_for = bool(in_arena)
+            self._fit_controls(bool(in_arena))
+        if in_arena:
+            self._draw_arena(c, px, w, h)
         # grid with cm labels
-        step = self._grid_step(2 * half * w / min(w, h))
+        step = self._grid_step(2 * half * w / min(w, h)) if not in_arena else 10000
         gx = math.floor((cx - w / 2 / scale) / step) * step
         while gx <= cx + w / 2 / scale:
             x0, _ = px(gx, 0)
@@ -1573,6 +2023,25 @@ class PathWindow:
             c.create_line(0, y0, w, y0, fill="#1c2430" if gy else "#2f3b4d")
             c.create_text(3, y0 - 2, text=f"{gy:g} cm", anchor="sw", fill="#4d5b6e", font=(FONT, 7))
             gy += step
+        if memory is not None and not (in_arena and self._arena_view() == "picture"):    # the floor looked at: green
+            size = memory.cell_cm
+            rows = {}
+            for i, j in memory.cells:
+                rows.setdefault(j, []).append(i)
+            for j, columns in rows.items():
+                columns.sort()
+                first = last = columns[0]
+                for i in columns[1:] + [None]:
+                    if i is not None and i == last + 1:
+                        last = i
+                        continue
+                    c.create_rectangle(*px(first * size, (j + 1) * size), *px((last + 1) * size, j * size), fill="#2ea043", outline="",
+                                       stipple="gray50", tags=("searched",))
+                    first = last = i
+            c.create_text(w / 2, h - 16, anchor="s", fill=MUTED, font=(FONT, 8), tags=("legend",),
+                          text="green: searched      blue area and circle: a ball seen (the circle's size shows how unsure the place is)")
+        if in_arena:
+            c.tag_lower("arena")                 # the picture is the floor: everything else lies on it
         # the car's own directions (heading + = left / counter-clockwise)
         hr = math.radians(tr.heading)
         ahead, side = (-math.sin(hr), math.cos(hr)), (math.cos(hr), math.sin(hr))       # forward and right, in map cm
@@ -1596,11 +2065,16 @@ class PathWindow:
             c.create_text(gx_, gy_ - 9, text="goal area", fill=GOOD, font=(FONT, 8, "bold"), tags=("goal",))
         if sim is not None:                      # the obstacles on the pretend floor, and one being drawn
             for block in sim.obstacles:
-                c.create_polygon(*[v for corner in block for v in px(*corner)], fill="#6b3726", outline="#d2825a", width=2,
-                                 tags=("block",))
+                c.create_polygon(*[v for corner in block for v in px(*corner)], fill="" if in_arena else "#6b3726",
+                                 outline=BAD if in_arena else "#d2825a", width=2, tags=("block",))       # (in an arena the
+                                 #                                                          picture shows what stands there)
+            for block in sim.temp_obstacles:
+                c.create_polygon(*[v for corner in block for v in px(*corner)], fill=WARN, stipple="gray50",
+                                 outline=TEMP_COLOUR, width=2, tags=("temp_block",))
             if getattr(self, "_drawing", None) is not None:
                 (a, b) = self._drawing
-                c.create_rectangle(*px(*a), *px(*b), outline="#d2825a", dash=(4, 3), tags=("drawing",))
+                outline = TEMP_COLOUR if self.click_mode == "temp_obstacle" else "#d2825a"
+                c.create_rectangle(*px(*a), *px(*b), outline=outline, dash=(4, 3), tags=("drawing",))
         # plan (dashed grey) from the car through the waypoints
         if self.waypoints:
             line = [px(tr.x, tr.y)] + [px(x, y) for x, y in self.waypoints]
@@ -1623,6 +2097,23 @@ class PathWindow:
             run += list(px(x, y))
         if len(run) >= 4:
             c.create_line(*run, fill=colour, width=3, capstyle="round", joinstyle="round")
+        collect = getattr(self.app, "collect_window", None)
+        run_cm = None if collect is None or not hasattr(collect, "moved_cm") else collect.moved_cm()
+        if in_arena:
+            for hit in getattr(collect, "temporary", ()):     # not listed: may go again
+                x, y = px(*hit)
+                c.create_oval(x - 11, y - 11, x + 11, y + 11, outline=WARN, width=3, dash=(4, 3), tags=("temporary",))
+                c.create_text(x, y - 18, text="temporary", fill=WARN, font=(FONT, 8, "bold"), tags=("temporary",))
+            self._draw_way(c, px)
+            if memory is not None:
+                c.create_text(w - 8, 48, anchor="ne", fill=GOOD, font=(FONT, 10, "bold"), tags=("covered",),
+                              text=f"searched: {self._covered(memory):.0%} of the arena floor")
+        moved = tr.total_cm if run_cm is None else run_cm
+        moved_text = f"moved: {moved / 100:.2f} m ({moved:.0f} cm)"
+        if run_cm is not None and abs(tr.total_cm - run_cm) >= 1.0:
+            moved_text += f"  ·  total: {tr.total_cm / 100:.2f} m"
+        c.create_text(w - 8, 68 if (in_arena and memory is not None) else 48, anchor="ne", fill=ACCENT,
+                      font=(FONT, 10, "bold"), tags=("distance_moved",), text=moved_text)
         # obstacles that stopped a path: a red wall across the way, its near side where the sensor saw it
         for wx, wy, heading in tr.obstacles:
             h_ = math.radians(heading)
@@ -1644,6 +2135,29 @@ class PathWindow:
             for ball in sim.balls:
                 bx, by = px(*ball)
                 c.create_oval(bx - size, by - size, bx + size, by + size, fill="#f2f2ee", outline="#8a8a86", tags=("ball",))
+        if memory is not None:                   # the balls it has seen, as blue circles as big as the estimate is unsure
+            target = getattr(self.app.collect_window, "_target", None)
+            for ball in memory.balls:
+                bx, by = px(ball.x, ball.y)
+                size = max(ball.spread * scale, 5.0)
+                area = min(max(ball.spread, self.BALL_AREA_CM), self.BALL_AREA_MOST_CM) * scale      # the floor it was seen on, in light blue
+                c.create_oval(bx - area, by - area, bx + area, by + area, fill=ACCENT, outline="", stipple="gray12",
+                              tags=("remembered", "area"))
+                c.create_oval(bx - size, by - size, bx + size, by + size, outline=ACCENT, width=2 if ball is target else 1,
+                              tags=("remembered", "ring"))
+                c.create_oval(bx - 2, by - 2, bx + 2, by + 2, fill=ACCENT, outline="", tags=("remembered",))
+            c.tag_lower("remembered&&area")      # under the car, the balls and the path: the colour never hides them
+            c.tag_lower("searched")              # and the green under that
+            c.tag_lower("arena")                 # ... with the arena's picture under all of it
+        left = list(getattr(getattr(getattr(self.app, "collect_window", None), "world", None), "skipped", ()))
+        for place in left:                       # balls Collect gave up on (out of reach, beside the goal): not to be driven to
+            bx, by = px(*place)
+            c.create_oval(bx - 8, by - 8, bx + 8, by + 8, outline=WARN, width=2, dash=(3, 2), tags=("left", "ring"))
+            c.create_line(bx - 5, by - 5, bx + 5, by + 5, fill=WARN, width=2, tags=("left",))
+            c.create_line(bx - 5, by + 5, bx + 5, by - 5, fill=WARN, width=2, tags=("left",))
+        if left:
+            c.create_text(w / 2, h - 30, anchor="s", fill=WARN, font=(FONT, 8), tags=("left", "legend_left"),
+                          text="orange x: a ball Collect left where it lay (it could not be reached)")
         seen = getattr(self.app, "balls_seen", None)
         for place in (seen(now) if seen is not None else ()):
             bx, by = px(*place)
@@ -1672,12 +2186,14 @@ class PathWindow:
         X, Y = px(tr.x, tr.y)
         c.create_oval(X - 3, Y - 3, X + 3, Y + 3, fill=colour, outline="")               # the point the map follows
 
+        run_note = f"      Run: {run_cm:.0f} cm ({run_cm / 100:.2f} m)" if run_cm is not None else ""
         self.pos_var.set(f"Position  x {tr.x:+.0f} cm   y {tr.y:+.0f} cm      Heading {wrap180(tr.heading):+.0f}°\n"
-                         f"Driven {tr.total_cm:.0f} cm in total      Corners recorded: {len(straighten(tr.corners)) - 1}"
+                         f"Driven {tr.total_cm:.0f} cm ({tr.total_cm / 100:.2f} m) in total{run_note}      "
+                         f"Corners recorded: {len(straighten(tr.corners)) - 1}"
                          + (f"      Obstacles seen: {len(tr.obstacles)}" if tr.obstacles else ""))
         warnings = [] if sim is None else [text for text, on in (("TOUCHED an obstacle", sim.touched),
                                                                  ("LEFT the work area", sim.left_area)) if on]
-        self.status_var.set("  \u00b7  ".join([self.app.runner.status, *warnings]))
+        self.status_var.set("  \u00b7  ".join([self.app.runner.status, *warnings, *([self._plan_note] if self._plan_note else [])]))
 
 
 # ---------------------------------------------------------------- encoder pulse chart (diagnostic)
@@ -1994,7 +2510,7 @@ class SensorPanel(tk.Frame):
     """The simulation window's narrow column of live readings: distance, gripper, gyro and wheel encoders, as the dashboard has
     them from the car."""
     CARDS = (("distance", "DISTANCE (ULTRASONIC)"), ("gripper", "GRIPPER SENSOR"), ("gyro", "GYRO HEADING"),
-             ("encoders", "WHEEL ENCODERS"), ("speed", "CAR SPEED"))
+             ("encoders", "WHEEL ENCODERS"), ("moved", "DISTANCE MOVED"), ("speed", "CAR SPEED"))
 
     def __init__(self, parent, width):
         super().__init__(parent, bg=BG, width=width)
@@ -2044,6 +2560,12 @@ class SensorPanel(tk.Frame):
         turning = app.gz
         self._put("gyro", f"{app.heading_deg if abs(app.heading_deg) >= 0.05 else 0.0:+.1f}\u00b0",
                   "not turning" if abs(turning) < 2 else f"turning {abs(turning):.0f}\u00b0/s {'left' if turning > 0 else 'right'}")
+        total_cm = getattr(app.tracker, "total_cm", 0.0)
+        collect = getattr(app, "collect_window", None)
+        run_cm = None if collect is None or not hasattr(collect, "moved_cm") else collect.moved_cm()
+        moved_detail = (f"{total_cm / 100:.2f} m total" if run_cm is None
+                        else f"{total_cm / 100:.2f} m total\nrun {run_cm:.0f} cm ({run_cm / 100:.2f} m)")
+        self._put("moved", f"{total_cm:.0f} cm", moved_detail)
         if app.wheel_cm is None:
             self._put("speed", "--", "no readings")
             return self._put("encoders", "--", "no readings")
@@ -2791,6 +3313,7 @@ class DashboardWorld:
         self.app, self.tracker = app, tracker
         self._frame_stamp = None
         self.skipped = []      # map places of balls Collect leaves where they are
+        self.released = []     # where the claw let go of the balls it delivered: a ball seen there is that one
         self._seen = None      # the newest camera result, with every ball in it
 
     def place_of(self, x_ratio, bottom_y, bottom_ratio):
@@ -2799,17 +3322,41 @@ class DashboardWorld:
         distance = None if model is None else model.distance_cm(bottom_y)
         return ball_position((t.x, t.y, t.heading), x_ratio, bottom_ratio, self.app.dims, distance)
 
+    def picture(self):
+        """(number, time) of the newest camera result; None when there is none."""
+        result = self._seen
+        return None if result is None else (result.frame_id, result.stamp)
+
+    def places(self):
+        """[(x, y, ahead cm, sure)] of every ball on the floor in the newest picture that is not to be left alone: its place on the
+        path map, how far it is from the camera, and whether that comes from the calibrated camera."""
+        result = self._seen
+        if result is None:
+            return []
+        t, dims, model = self.app.tracker, self.app.dims, self.app.distance_model
+        fx, fy = forward(t.heading)
+        camera = (t.x + fx * dims.camera, t.y + fy * dims.camera)
+        out = []
+        for d in self._wanted(result).detections:
+            if d.y2 < BallTracker.HELD_ABOVE_FRAC * result.height:          # the ball in the gripper
+                continue
+            place = self.place_of((d.x1 + d.x2) / 2.0 / result.width, d.y2, d.y2 / result.height)
+            out.append((place[0], place[1], math.dist(camera, place), model is not None))
+        return out
+
     def _wanted(self, result):
         """The camera result without the balls that are to be left alone."""
         fence = fence_of(self.app)
-        if fence is None and not self.skipped:
+        if fence is None and not self.skipped and not self.released:
             return result
         keep = []
         for d in result.detections:
             place = self.place_of((d.x1 + d.x2) / 2.0 / result.width, d.y2, d.y2 / result.height)
             if fence is not None and fence.hides(place, (self.app.tracker.x, self.app.tracker.y, self.app.tracker.heading)):
                 continue
-            if all(math.dist(place, other) >= self.SKIP_CM for other in self.skipped):
+            if getattr(self.app, "arena_on", False) and self.app.arena_site.ready and not self.app.arena_site.contains(place):
+                continue                                                  # off the arena: not a ball to collect
+            if all(math.dist(place, other) >= self.SKIP_CM for other in self.skipped + self.released):
                 keep.append(d)
         return result._replace(detections=keep)
 
@@ -2886,11 +3433,16 @@ class CollectWindow:
     ROUND_CM = 35.0                   # a ball beside the goal area is tried again from this far on its other side
     MAX_ROUNDS = 4                    # drives round since the last delivery, after which a blocked ball is left at once ...
     MAX_BLOCKS = 12                   # ... and blocks after which Collect gives up
+    MAX_MOVED_ON = 6                 # ... and leaves such a place for the next one this many times in a run
     MAX_BALLS = 999                   # the largest number of balls that can be asked for
     SPOT_SEEN_CM = 50.0               # a search spot this near the car has just been looked round from
     MAX_IN_THE_WAY = 8                # approaches ended by an obstacle, without a delivery, before Collect gives up
     OTHER_SIDES_DEG = (90.0, -90.0)   # where else round the goal area to release from when the way is shut
     DELIVERY_TIME_S = 600.0           # stepping round obstacles takes far longer than a straight drive back
+    GOAL_WAIT_S = MOTION["goal_wait_s"]    # in an arena, every way to the goal area shut: wait this long and try again ...
+    GOAL_WAITS = MOTION["goal_waits"]      # ... this many times, in case what is in the way is only passing
+    _goal_wait, _goal_waits = None, 0
+    _widen = None
 
     def __init__(self, app, car=None, moves_dir=MOVES_DIR, log_path=None, host=None):
         """A window of its own; or, given `host` (the simulation's single window), only what a simulation uses, shown inside it:
@@ -2912,14 +3464,20 @@ class CollectWindow:
         self._come_home = self._returning = False    # come back to the start when done; on the way there now
         self._start_place, self._result = None, ""   # where Collect was pressed, and how the run had ended before that way
         self._to_spot, self._visited, self._spots = False, set(), 0     # driving to a search spot; which have had their look
+        self._spot_start = None       # how many spots had been looked round from when the first drive to one began
         self._in_the_way, self._other_sides, self._first_place = 0, [], None
         self.delivered = 0
         self._final = ""                             # how this run ended, when that is more than the last part's own status
         self._detour = self._blocked = False         # driving round to a ball; the goal area just refused something
+        self._moved_on = 0                           # times the run left a place that kept refusing, in this run
         self._blocked_ball, self._tried, self._blocks = None, [], 0
         self.samples = []             # (distance cm, bottom row) pairs for the camera calibration
         self.calibration = None       # the camera calibration by the car driving back, once pressed (see helpers/camera_calibration.py)
         self._calibration_over = True
+        self.memory = None            # what a run has searched and seen, from Collect being pressed (see helpers/search_memory.py)
+        self._target = None           # the remembered ball it is on its way to, or looking for
+        self._still_since, self._still_pose, self._remembered_frame = 0.0, None, None
+        self._start_total_cm, self._run_cm, self._distance_logged = 0.0, None, True
         self.move = None              # the selected pick-up move, validated
         if embedded:
             win = self.win = tk.Frame(host, bg=BG)
@@ -3006,6 +3564,7 @@ class CollectWindow:
         look = dict(bg=BG, fg=TEXT, selectcolor=CARD_HI, activebackground=BG, activeforeground=TEXT, highlightthickness=0, bd=0,
                     takefocus=0, font=(FONT, 9), cursor="hand2")
         tk.Label(where, text="Release at:", bg=BG, fg=MUTED, font=(FONT, 9)).pack(side="left")
+        self.release_row = where
         for text, value in (("start", "start"), ("goal area", "goal")):
             tk.Radiobutton(where, text=text, value=value, variable=self.release_to_var, **look).pack(side="left", padx=(6, 0))
         many = tk.Frame(win, bg=BG)
@@ -3026,6 +3585,15 @@ class CollectWindow:
         self.home_box = tk.Checkbutton(done, text="Come back to the start when done", variable=self.home_var,
                                        disabledforeground=MUTED, **look)
         self.home_box.pack(side="left")
+        memory_row = tk.Frame(win, bg=BG)
+        memory_row.pack(fill="x", padx=12, pady=(2, 0))
+        self.memory_var = tk.BooleanVar(master=win, value=True)
+        tk.Checkbutton(memory_row, text="Remember searched area and balls", variable=self.memory_var, **look).pack(side="left")
+        self.forget_button = app._button(memory_row, "Forget search", self.forget_search)
+        self.forget_button.pack(side="left", padx=8)
+        self.search_button = app._button(memory_row, "Edit settings\u2026", self.edit_search)
+        self.search_button.pack(side="left")
+        self.search_dialog = None
         self.warn_var = tk.StringVar(master=win, value="")
         if embedded:
             go = tk.Frame(win, bg=BG)
@@ -3247,8 +3815,8 @@ class CollectWindow:
     @property
     def active(self):
         """The car is being driven by Collect: on the way to a ball, picking it up, or bringing it back."""
-        return (self._detour or self._returning or self._to_spot
-                or any(part is not None and part.active for part in (self.approach, self.delivery, self.calibration)))
+        return (self._detour or self._returning or self._to_spot or self._goal_wait is not None
+                or self._widen is not None or any(part is not None and part.active for part in (self.approach, self.delivery, self.calibration)))
 
     def collect(self, now=None):
         if self.active:
@@ -3266,6 +3834,13 @@ class CollectWindow:
         if not self.select_move(self.move_var.get()):    # read the file again: it may have been edited and saved since it was chosen
             return False
         release = home = None
+        if self._arena() is not None:                    # in an arena the balls go to the goal, and the search is remembered
+            self.bring_var.set(True)
+            self.release_to_var.set("goal")
+            self.memory_var.set(True)
+        elif getattr(self.app, "arena_on", False):
+            self._status("Set the arena's start and goal on the path map first.")
+            return False
         bring = self.bring_var.get()
         to_goal = bring and self.release_to_var.get() == "goal"
         if to_goal and getattr(self.app, "goal", None) is None:
@@ -3302,15 +3877,67 @@ class CollectWindow:
         if sim is not None:                               # a new run: what the last one ran into is forgotten
             sim.touched = sim.left_area = False
         self.delivered, self._final, self._detour, self._blocks, self._tried = 0, "", False, 0, []
-        self.world.skipped = []
-        if not self._new_approach(time.monotonic() if now is None else now):
+        self.world.skipped, self.world.released = [], []
+        self._moved_on = 0
+        self._spot_start = None
+        self.search = load_search(calibration_file("search.json"))
+        self.memory = SearchMemory(look_range_cm=self.search["look_range_cm"]) if self.memory_var.get() else None
+        if self.memory is not None and self._arena() is not None:       # finer squares, on the arena only, hidden behind
+            self.memory = SearchMemory(cell_cm=self.ARENA_CELL_CM, look_range_cm=self.search["look_range_cm"])  # its known obstacles
+            self.memory.solids = [list(polygon) for polygon in self._arena().obstacles_map()]
+            self.memory.floor = self._arena().contains
+        if self.memory is not None:
+            self.memory.standing_only = self.search["standing_only"]
+        self._target, self._still_pose, self._remembered_frame = None, None, None
+        self._still_since = (time.monotonic() if now is None else now) - 1.0       # the car stands still as Collect is pressed
+        self._last_heading, self._turned_at = None, -1e9
+        self._arena_queue, self._arena_current, self._arena_done = [], None, []
+        self.point_states = {}                               # search point -> a key of POINT_STATES
+        self._arena_tries = 0
+        self._probe, self._probe_looking = None, False       # something near being checked: a ball, or an obstacle
+        self._probes = 0
+        self.temporary, self._arena_later, self._came_back = [], [], False    # things not listed: where; places to try again
+        self._start_total_cm = getattr(self.app.tracker, "total_cm", 0.0)
+        self._run_cm = 0.0
+        self._distance_logged = False
+        self._goal_wait, self._goal_waits, self._goal_replans = None, 0, 0
+        self._widen = None
+        self._glimpse, self._confirming, self._glimpsed = None, False, []
+        self._side, self._sides = None, []
+        self._neighbours = []
+        arena = self._arena()
+        if arena is not None:
+            arena.clear_struck()
+            self.travel = self._new_travel()
+            places, turns, cm = arena.search_points()
+            self._arena_queue = list(zip(places, turns))
+            self._log(f"  arena  : {len(places)} search points, {cm / 100:.1f} m by {arena_route.METHODS[arena.method]}")
+        if self._drive_back_inside():
+            pass                                              # the approach starts when the car is back inside
+        elif not self._new_approach(time.monotonic() if now is None else now,
+                                    None if arena is None else 0):
             self._status("Could not start.")
             return False
         self._log(f"Collect started: move '{self.move_var.get()}' ({len(self.move['steps'])} steps, smooth={self.move.get('smooth')}), "
                   f"grab spot {self.app.grab_spot.x_ratio:.3f} across / sensor {self.app.grab_spot.ultrasonic_cm:.1f} cm")
         if self._camera_warning():
             self._log(self._camera_warning())
-        self._status(self.approach.status)
+        self._status("Driving back inside the work area first" if self.approach is None else self.approach.status)
+        return True
+
+    def _drive_back_inside(self):
+        """With the car by or past the work area's edge (driven there by hand), the first move is a drive back in, not a turn that
+        could swing farther out. True when it is on its way."""
+        area, pose = getattr(self.app, "work_area", None), self.car.position()
+        if area is None or area.body_inside(pose, self.app.dims):
+            return False
+        fence = self._fence()
+        place = area.clamp(pose[:2], self.app.dims) if fence is None else fence.clamp(pose[:2])
+        if place is None or not self.travel.start_return(place[0], place[1], pose[2]):
+            return False
+        self.approach = self.delivery = None
+        self._target, self._to_spot = None, True
+        self._log("  search : the car stands by the edge of the work area: driving back inside first")
         return True
 
     def _balls_asked_for(self):
@@ -3322,6 +3949,19 @@ class CollectWindow:
 
     def _abort(self, reason):
         """Stop whatever is driving; returns the status it leaves (None when nothing was)."""
+        self._glimpse, self._side = None, None
+        if self._confirming:
+            self._confirming = False
+            self._confirm_speed(None)
+        if self._widen is not None:
+            self._widen, self._final = None, f"Stopped: {reason}"
+            self.travel.stop()
+            self._log(self._final)
+            return self._final
+        if self._goal_wait is not None:
+            self._goal_wait, self._final = None, f"Stopped: {reason}, the ball is still held"
+            self._log(self._final)
+            return self._final
         if self._detour or self._returning or self._to_spot:
             self._detour = self._returning = self._to_spot = False    # first: stopping the car calls back
             self._final = f"Stopped: {reason}"
@@ -3334,11 +3974,25 @@ class CollectWindow:
                 return part.status
         return None
 
+    def moved_cm(self):
+        """How far the car has moved (cm) in the current or most recent Collect run, or None before any run."""
+        if self.active and self._run_cm is not None:
+            self._run_cm = max(0.0, getattr(self.app.tracker, "total_cm", 0.0) - self._start_total_cm)
+        return self._run_cm
+
+    def _log_distance(self):
+        if not self._distance_logged and self._run_cm is not None:
+            self._distance_logged = True
+            moved = max(0.0, getattr(self.app.tracker, "total_cm", 0.0) - self._start_total_cm)
+            self._run_cm = moved
+            self._log(f"  distance: moved {moved:.0f} cm ({moved / 100:.2f} m)")
+
     def stop(self):
         status = self._abort("stopped by you")
         if status is not None:
             self._status(status)
             self._log_progress()
+            self._log_distance()
         else:
             self.travel.stop()
             self._status("Stopped")
@@ -3356,7 +4010,10 @@ class CollectWindow:
         return marks if isinstance(marks, list) else []
 
     def _new_travel(self):
-        return RoundingCar(self.car, self.world, self._fence, self._marks())
+        travel = RoundingCar(self.car, self.world, self._fence, self._marks())
+        if self._arena() is not None:
+            travel.max_around = 0                     # stepping sideways would leave the graph
+        return travel
 
     def _obstacle_ahead(self, now):
         """An approach found something nearer than the ball: draw its red line (unless a ball explains it) and look again."""
@@ -3391,27 +4048,53 @@ class CollectWindow:
 
     def _note_block(self):
         """The goal area or the work area is in the way of the approach: remember which ball it was going for."""
-        ball = self.world.ball() or self.approach._last_ball
+        ball = self.world.ball()
+        last = self.approach._last_ball
+        if ball is None and last is not None and last.stamp >= self.approach._ready_since:      # (a picture from before the last move
+            ball = last                                                                          # shows the ball from somewhere else)
         self._blocked = True
         self._blocked_ball = None if ball is None or ball.bottom_ratio is None else \
             self.world.place_of(ball.x_ratio, ball.bottom_y, ball.bottom_ratio)
 
-    def _new_approach(self, now):
+    def _new_approach(self, now, turns=None):
+        """A new look for a ball from here. turns: it turns this many times at most (a remembered ball is expected near)."""
+        if turns is None:
+            self._target = None
         self.tracker.reset()
         self.tracker.aim = self.app.grab_spot.x_ratio     # of balls equally near, the one in line for the grab
         car = GoalGuardCar(self.car, self._fence, self._note_block)
         player = GoalGuardPlayer(MovePlayer(self.car, SERVO_NAMES), self.car, self._fence, self._note_block)
         self.approach = Approach(self.world, car, player, self.move, self.app.grab_spot)
+        self.approach.search_turns = Approach.SEARCH_TURNS if turns is None else turns
+        if self._arena() is not None and turns == 0:
+            self.approach.no_ball_s = MOTION["no_ball_s"]  # looking ahead only: no ball there is soon known
+        if turns is None and self.memory is not None:
+            self.approach.leave_search = self._noticed_ball
         self.delivery, self._blocked = None, False
         self._logged, self._end_logged, self._move_tail = 0, False, LogTail()
         return self.approach.start(now)
 
+    def _noticed_ball(self):
+        """Does the memory hold a ball seen more than once? Then turning all the way round first is wasted: it is gone to now."""
+        if self.memory is None or not any(ball.seen >= 2 for ball in self.memory.balls):
+            return False
+        self._log("  memory : a ball has been noticed: going to it instead of turning on")
+        return True
+
     def _after_approach(self, now):
         if self.approach.ok:
+            self._forget_picked()
             if self._bring:
                 self._log_progress()                      # the pick's last lines come before the way back's
                 self._deliver(now)
             return
+        if self._probe is not None and "no more balls" not in self.approach.status:      # backed off, still no ball to be had
+            self._blocked = False
+            if not self._not_a_ball():
+                self._no_more_balls()
+            return
+        if self._arena() is not None and (self._blocked or "no more balls" not in self.approach.status):
+            return self._leave_in_arena(now)
         if self._blocked:
             self.approach.status = "Stopped: the way to the ball leads into the goal area or out of the work area"
             self._log_progress()
@@ -3419,14 +4102,19 @@ class CollectWindow:
         if "closer than the ball" in self.approach.status:
             self._log_progress()
             return self._obstacle_ahead(now)
-        if "no more balls" not in self.approach.status or self._next_spot():
+        if "no more balls" not in self.approach.status:
+            if self.delivered:                                # the run ends here, with what it had delivered
+                self._final = f"{self.approach.status}, {self._delivered_text()[6:].lower()}"
+                self._log_progress()
+                self._log(self._final)
+            return
+        if self._search_on(now):
             return
         self._no_more_balls()
 
     def _no_more_balls(self):
         """Nothing left to find: say how the run went, and come back if asked to."""
-        left = len(self.world.skipped)
-        beside = f", {left} left beside the goal" if left else ""
+        beside, left = self._left_text(), len(self.world.skipped)
         if self.delivered and self._limit is not None:
             self._final = f"Done: {self.delivered} of {self._limit} balls delivered, no more balls{beside}"
         elif self.delivered:
@@ -3437,6 +4125,14 @@ class CollectWindow:
             self._log_progress()
             self._log(self._final)
         self._come_back(self._final or self.approach.status)
+
+    def _left_text(self):
+        """", 2 left beside the goal" / ", 1 could not be reached": what was left where it lay, said by why it was."""
+        goal = getattr(self.app, "goal", None)
+        near = sum(1 for ball in self.world.skipped
+                   if goal is not None and math.dist(ball, (goal.x, goal.y)) <= goal.radius + 80.0)
+        far = len(self.world.skipped) - near
+        return (f", {near} left beside the goal" if near else "") + (f", {far} could not be reached" if far else "")
 
     def _deliver(self, now):
         options, place = {}, self._home
@@ -3481,7 +4177,17 @@ class CollectWindow:
             return ""
         return "Camera distances are not calibrated: balls near the goal area may be missed or collected again (do step 1 first)."
 
+    def _fit_arena(self):
+        """In an arena balls go to the goal and the search is remembered: those two choices are put away."""
+        in_arena = bool(getattr(self.app, "arena_on", False))
+        if getattr(self, "_fitted_for", False) == in_arena:
+            return
+        self._fitted_for = in_arena
+        show_only(self.release_row, [] if in_arena else None)
+        show_only(self.forget_button.master, [self.forget_button, self.search_button] if in_arena else None)
+
     def _show_choices(self):
+        self._fit_arena()
         state = "normal" if self.bring_var.get() and self.release_to_var.get() == "goal" else "disabled"
         for choice in (self.auto_button, self.count_button, self.count_box, self.home_box):
             if str(choice.cget("state")) != state:
@@ -3493,7 +4199,7 @@ class CollectWindow:
     @staticmethod
     def _way_out(pose, goal, dims):
         """The straight drive (signed cm) that takes a car standing too close to the goal area back out of it; 0 when it is not
-        too close, or faces so far sideways that driving straight would not help."""
+        (or hardly) too close; None when it is too close and faces so far sideways that driving straight would not help."""
         x, y, heading = pose
         away = math.hypot(x - goal.x, y - goal.y)
         short = keepout(goal, dims) - away
@@ -3501,7 +4207,371 @@ class CollectWindow:
             return 0.0
         fx, fy = forward(heading)
         outward = ((x - goal.x) * fx + (y - goal.y) * fy) / away        # + = driving forward leads out
-        return 0.0 if abs(outward) < 0.3 else round(max(-40.0, min(40.0, short / outward)), 1)
+        if abs(outward) < 0.3:
+            return None if short > 2.0 else 0.0        # sideways: a straight drive does not help, and turning here could swing into it
+        return round(max(-40.0, min(40.0, short / outward)), 1)
+
+    # ---- the memory: where to go next -------------------------------------
+    STILL_S = 0.5                    # the car must have stood still this long, and the picture be taken after, to count as a look
+    TURNED_S = 0.6                   # ... and for this long after it has turned, until a picture from the new heading comes
+    BALL_ECHO_CM = 15.0              # a distance reading this close to a ball's distance is taken to be that ball
+    TURNING_DEG_S = 6.0              # turning faster than this, a picture is too far from where the car is to note a ball from
+
+    def _remember(self, now):
+        """While the car stands still looking, every new picture marks the floor it shows and the balls in it."""
+        memory, approach = self.memory, self.approach
+        carrying = self.delivery is not None or self._to_spot       # driving with a ball to the goal, or to a spot
+        if memory is None or (approach is None and not carrying):
+            return
+        pose = self.car.position()
+        if self._last_heading is not None and abs(wrap180(pose[2] - self._last_heading)) > 0.5:
+            self._turned_at = now                                  # the car is turning: the newest picture is from another heading
+        self._last_heading = pose[2]
+        still, moving = self._still_pose, False
+        if still is None:
+            self._still_pose = pose                           # as Collect is pressed the car stands still
+        elif (self.car.motion_active() or math.hypot(pose[0] - still[0], pose[1] - still[1]) > 0.8
+                or abs(wrap180(pose[2] - still[2])) > 0.8):
+            self._still_pose, self._still_since = pose, now
+            moving = True
+        picture = self.world.picture()
+        if picture is None or picture[0] == self._remembered_frame:
+            return
+        if moving:
+            # Driving: the floor in the picture counts as searched and its balls are noted (the ball picked up is not in the picture,
+            # and a ball seen on the way is one more to come back for), but no ball is counted missing: where the car was is less sure.
+            if abs(self.app.gz) > self.TURNING_DEG_S or now - self._turned_at < self.TURNED_S:
+                if abs(self.app.gz) > self.TURNING_DEG_S:
+                    self._glimpse_while_turning(picture, pose)
+                return
+            self._remembered_frame = picture[0]
+            self._note_balls(pose, moving=True)
+            return
+        if (approach is None or not approach.looking() or now - self._still_since < self.STILL_S
+                or picture[1] < self._still_since + 0.3):
+            return
+        self._remembered_frame = picture[0]
+        self._note_balls(pose, moving=False)
+
+    # ---- a ball seen while turning ----
+    SAME_GLIMPSE_CM = 30.0           # a glimpse this near one already checked is not checked again
+    _glimpse, _confirming, _glimpsed = None, False, ()
+
+    def _glimpse_while_turning(self, picture, pose):
+        """A picture from a turning car is blurred and late: a ball in it is not believed, only checked. Only a turn that is part
+        of searching is broken off for it, never one that is lining up on a ball or taking one away."""
+        approach = self.approach
+        searching = (self._to_spot and self._probe is None) or (
+            not self._to_spot and approach is not None and approach.active and approach._state == "moving" and approach._searched > 0)
+        if self._confirming or self._glimpse is not None or self.delivery is not None or self._returning or self._detour \
+                or not searching or picture[0] == self._remembered_frame:
+            return
+        self._remembered_frame = picture[0]
+        for x, y, ahead, _ in self.world.places():
+            if ahead >= MOVING_NEAR_CM and all(math.dist((x, y), old) > self.SAME_GLIMPSE_CM for old in self._glimpsed):
+                self._glimpse = (x, y)
+                return
+
+    def _turn_back_to_glimpse(self):
+        """Stop the turn and turn slowly back to where the ball was seen."""
+        place, self._glimpse = self._glimpse, None
+        if self._to_spot:
+            self.travel.stop()
+        elif self.approach.active:
+            self.approach.abort("turning back to check something seen", show=False)
+        else:
+            return
+        self._glimpsed = [*self._glimpsed, place]
+        x, y = self.car.position()[:2]
+        self._confirm_speed(MOTION["confirm_turn_speed_pct"])
+        self._confirming, self._to_spot = True, True
+        if not self.travel.start_return(x, y, heading_to((x, y), place)):
+            return self._end_confirm_turn()
+        self._log("  camera : something like a ball seen while turning: turning back slowly to check")
+
+    def _confirm_speed(self, pct):
+        """Set the car's turn speed; None: back to the slider's."""
+        send = getattr(self.app, "_send", None)
+        if send is None:
+            return
+        if pct is None:
+            slider = getattr(self.app, "car_turn", None)
+            pct = CAR_TURN_SPEED_DEFAULT if slider is None else slider.get()
+        was = getattr(self.app, "_runner_sending", False)
+        self.app._runner_sending = True                  # the program's own command, not you touching the controls
+        try:
+            send(f"Q{int(pct)}")
+        finally:
+            self.app._runner_sending = was
+
+    def _end_confirm_turn(self):
+        self._confirming, self._to_spot = False, False
+        self._confirm_speed(None)
+
+    def _note_balls(self, pose, moving):
+        fence = self._fence()
+        t = self.app.tracker
+        hides = None if fence is None else (lambda place: fence.hides(place, (t.x, t.y, t.heading)))
+        places = self.world.places()
+        if moving:                       # a ball right by the claw seen from a driving car is the one being picked or let go: not a new one
+            places = [p for p in places if p[2] >= MOVING_NEAR_CM]
+        self.memory.look(pose, self.app.dims, places, hides, moving=moving, sight_cm=self._sight_cm(places))
+
+    def _sight_cm(self, places):
+        """How far from the camera the floor can be seen: to what the distance sensor reads ahead; None when it reads nothing, or
+        what it reads is a ball in the picture (a ball hides next to nothing)."""
+        reading = self.world.reading()
+        if reading is None or reading.cm is None:
+            return None
+        sight = reading.cm + self.app.dims.ultrasonic - self.app.dims.camera
+        return None if any(abs(p[2] - sight) <= self.BALL_ECHO_CM for p in places) else sight
+
+    def _memory_text(self):
+        area = getattr(self.app, "work_area", None)
+        return f"{self.memory.coverage(area):.0%} searched, {len(self.memory.balls)} ball{'' if len(self.memory.balls) == 1 else 's'} remembered"
+
+    _probe = None
+    temporary = ()
+
+    NEXT_TO_CM = 50.0                # a ball this near the one picked is gone to before any other
+    _neighbours = ()
+
+    def _neighbour_ball(self, here):
+        """The nearest still remembered of the balls that lay beside the last one picked; None when there is none."""
+        left = [ball for ball in self.memory.balls if any(ball is other for other in self._neighbours)]
+        return min(left, key=lambda ball: math.dist(ball.place, here), default=None)
+
+    def _forget_picked(self):
+        """A ball was picked up: it is no longer where it was seen, and what was near it is to be searched again."""
+        self._probe, self._probe_looking = None, False
+        self._target = None
+        if self.memory is None:
+            return
+        x, y, heading = self.car.position()
+        fx, fy = forward(heading)
+        claw = (x + fx * self.app.dims.claw, y + fy * self.app.dims.claw)
+        # (the held ball is not among world.places(): what is there is still lying)
+        gone = self.memory.picked(claw, still_there=[(bx, by) for bx, by, _, _ in self.world.places()])
+        # the balls that lay beside it come first once this one is delivered
+        self._neighbours = [ball for ball in self.memory.balls if math.dist(ball.place, claw) <= self.NEXT_TO_CM]
+        self._log("  memory : the picked ball is forgotten" if gone is not None else "  memory : a ball was picked that was not remembered")
+
+    # what "Edit settings" shows: (heading, column, [(where it is kept, name, label)])
+    SETTING_GROUPS = (
+        ("Moving", 0, (("motion", "drive_speed_pct", "Drive speed (%)"),
+                       ("motion", "turn_speed_pct", "Turn speed (%)"),
+                       ("motion", "confirm_turn_speed_pct", "Turning back to check a ball (%)"),
+                       ("path", "fast_pct", "Speed on the way to a node (%)"),
+                       ("path", "slow_pct", "Speed close to a node (%)"),
+                       ("path", "slow_within_cm", "Slow down this near a node (cm)"),
+                       ("path", "arrive_cm", "A node is reached within (cm)"),
+                       ("path", "turn_within_deg", "No turn when within (degrees)"),
+                       ("path", "turn_extra_deg", "Extra asked on a turn (degrees)"))),
+        ("Waiting", 1, (("motion", "turn_quiet_s", "Turn is over after still for (s)"),
+                        ("motion", "turn_settle_s", "Rest after a turn (s)"),
+                        ("motion", "drive_settle_s", "Rest after a drive (s)"),
+                        ("motion", "camera_settle_s", "Rest before looking (s)"),
+                        ("motion", "no_ball_s", "No ball at a node after (s)"),
+                        ("motion", "goal_wait_s", "Wait when the goal is shut (s)"),
+                        ("motion", "goal_waits", "How many such waits"))),
+        ("Searching", 1, (("search", "look_range_cm", "Floor counts as seen up to (cm)"),
+                          ("search", "skip_seen_cm", "Skip a node: floor seen this near (cm)"),
+                          ("search", "standing_only", "Count only looks while standing still"),
+                          ("search", "never_skip", "Never skip a node"))),
+    )
+
+    def _settings_now(self):
+        path = calibration_file("motion.json")
+        return {"motion": load_motion(path) if path.exists() else dict(MOTION),
+                "path": asdict(getattr(self.app, "path_settings", None) or PathSettings()),
+                "search": load_search(calibration_file("search.json"))}
+
+    @staticmethod
+    def _allowed(where, name):
+        """The choices of a setting, or its (lowest, highest, bounds_included)."""
+        if where == "search":
+            return None if name in SEARCH_SWITCHES else (*SEARCH_NUMBERS[name][1:], True)
+        if where == "path":
+            return CHOICES[name] if name in CHOICES else (*RANGES[name], True)
+        low, high = MOTION_RANGES[name][1:]
+        if name.endswith("_pct") or name == "goal_waits":
+            return low + 1, high - 1, True
+        return low, high, False
+
+    @staticmethod
+    def _shown(value):
+        return value if isinstance(value, bool) else f"{value:g}"
+
+    def edit_search(self):
+        """The button: speeds, waits and how the floor is searched. The simulation keeps its own, apart from the real car's."""
+        if self.search_dialog is not None and self.search_dialog.winfo_exists():
+            return self.search_dialog.lift()
+        win = self.search_dialog = tk.Toplevel(self.search_button)
+        win.title("Settings (simulated car)" if getattr(self.app, "sim", None) is not None else "Settings (real car)")
+        win.configure(bg=BG, padx=14, pady=12)
+        win.resizable(False, False)
+        values, self.search_vars = self._settings_now(), {}
+        columns = [tk.Frame(win, bg=BG) for _ in range(2)]
+        for i, column in enumerate(columns):
+            column.grid(row=0, column=i, sticky="n", padx=(0 if i == 0 else 20, 0))
+        for heading, column, settings in self.SETTING_GROUPS:
+            group = tk.Frame(columns[column], bg=BG)
+            group.pack(fill="x", pady=(0, 10))
+            tk.Label(group, text=heading, bg=BG, fg=ACCENT, font=(FONT, 10, "bold")).grid(row=0, column=0, sticky="w")
+            group.columnconfigure(0, weight=1)
+            for row, (where, name, label) in enumerate(settings, 1):
+                allowed = self._allowed(where, name)
+                if allowed is None:
+                    var = tk.BooleanVar(master=win, value=values[where][name])
+                    tk.Checkbutton(group, text=label, variable=var, bg=BG, fg=TEXT, selectcolor=CARD, activebackground=BG,
+                                   activeforeground=TEXT, font=(FONT, 9)).grid(row=row, column=0, columnspan=2, sticky="w")
+                else:
+                    hint = " or ".join(map(str, allowed)) if where == "path" and name in CHOICES \
+                        else f"{allowed[0]:g}-{allowed[1]:g}"
+                    var = tk.StringVar(master=win, value=self._shown(values[where][name]))
+                    tk.Label(group, text=f"{label}, {hint}", bg=BG, fg=TEXT, font=(FONT, 9)).grid(row=row, column=0, sticky="w",
+                                                                                                pady=1)
+                    tk.Entry(group, textvariable=var, width=6, bg=CARD, fg=TEXT, insertbackground=TEXT, relief="flat").grid(
+                        row=row, column=1, padx=(10, 0))
+                self.search_vars[name] = var
+        self.search_note = tk.StringVar(master=win, value="")
+        tk.Label(win, textvariable=self.search_note, bg=BG, fg=WARN, font=(FONT, 9)).grid(row=1, column=0, columnspan=2, sticky="w")
+        row = tk.Frame(win, bg=BG)
+        row.grid(row=2, column=0, columnspan=2, sticky="e", pady=(6, 0))
+        self.app._button(row, "Defaults", self.default_search).pack(side="left", padx=(0, 8))
+        self.app._button(row, "Save", self.save_search_settings).pack(side="left")
+
+    def default_search(self):
+        """Put the usual values in the boxes (Save keeps them)."""
+        defaults = {"motion": {name: default for name, (default, _, _) in MOTION_RANGES.items()},
+                    "path": asdict(PathSettings()), "search": load_search("")}
+        for _, _, settings in self.SETTING_GROUPS:
+            for where, name, _ in settings:
+                self.search_vars[name].set(self._shown(defaults[where][name]))
+
+    def save_search_settings(self):
+        """Check every box, then keep the values and use them from now on. Nothing is saved when one is wrong."""
+        values = self._settings_now()
+        for _, _, settings in self.SETTING_GROUPS:
+            for where, name, label in settings:
+                allowed = self._allowed(where, name)
+                if allowed is None:
+                    values[where][name] = bool(self.search_vars[name].get())
+                    continue
+                try:
+                    value = float(self.search_vars[name].get().replace(",", "."))
+                except ValueError:
+                    value = math.nan
+                if where == "path" and name in CHOICES:
+                    if value not in allowed:
+                        return self.search_note.set(f"{label}: give {' or '.join(map(str, allowed))}")
+                    value = int(value)
+                else:
+                    low, high, included = allowed
+                    if not (low <= value <= high if included else low < value < high):
+                        words = "from {:g} to {:g}" if included else "between {:g} and {:g}"
+                        return self.search_note.set(f"{label}: give a number " + words.format(low, high))
+                    if where == "motion" and (name.endswith("_pct") or name == "goal_waits"):
+                        value = int(value)
+                values[where][name] = value
+        try:
+            save_motion(calibration_file("motion.json"), values["motion"])
+            save_search(calibration_file("search.json"), values["search"])
+        except OSError as error:
+            return self.search_note.set(f"Could not save: {error}")
+        self.app.apply_path_settings(**{name: values["path"][name] for _, _, settings in self.SETTING_GROUPS
+                                        for where, name, _ in settings if where == "path"})
+        self.apply_motion(values["motion"])
+        self.search = values["search"]
+        if self.memory is not None:                            # also for the run going on now
+            self.memory.look_range_cm = self.search["look_range_cm"]
+            self.memory.standing_only = self.search["standing_only"]
+        self.search_dialog.destroy()
+        self._status("Saved the settings.")
+
+    def apply_motion(self, values):
+        """Use these speeds and waits from now on, without starting the program again."""
+        global CAR_SPEED_DEFAULT, CAR_TURN_SPEED_DEFAULT
+        before = dict(MOTION)
+        MOTION.update(values)
+        CAR_SPEED_DEFAULT, CAR_TURN_SPEED_DEFAULT = MOTION["drive_speed_pct"], MOTION["turn_speed_pct"]
+        PathRunner.TURN_QUIET_S, PathRunner.SETTLE_S = MOTION["turn_quiet_s"], MOTION["turn_settle_s"]
+        PathRunner.DRIVE_SETTLE_S = MOTION["drive_settle_s"]
+        Approach.SETTLE_S = MOTION["camera_settle_s"]
+        CollectWindow.GOAL_WAIT_S, CollectWindow.GOAL_WAITS = MOTION["goal_wait_s"], MOTION["goal_waits"]
+        for name, slider, changed, send in (("drive_speed_pct", "car_speed", "_speed_changed", "_send_speed"),
+                                            ("turn_speed_pct", "car_turn", "_turn_speed_changed", "_send_turn_speed")):
+            if MOTION[name] == before[name] or getattr(self.app, slider, None) is None:
+                continue                                       # (a slider moved by hand is left as it is)
+            getattr(self.app, slider).set(MOTION[name])
+            getattr(self.app, changed)(MOTION[name])
+            was = getattr(self.app, "_runner_sending", False)
+            self.app._runner_sending = True                    # not you touching the controls
+            try:
+                getattr(self.app, send)()
+            finally:
+                self.app._runner_sending = was
+
+    def forget_search(self):
+        """The button: what was searched and seen is forgotten."""
+        self.point_states = {}
+        if self.memory is None:
+            self._status("Nothing is remembered: it starts when Collect is pressed.")
+            return
+        self.memory.forget()
+        self._target = None
+        self._status("Forgot what was searched and where balls were seen.")
+        self._log("  memory : forgotten by you")
+
+    def _search_on(self, now):
+        """The approach found no more balls here: drive on to where to look next. True when the car is on its way."""
+        if self._probe is not None:
+            return self._not_a_ball()
+        if self._arena() is not None and self._target is None:
+            self._mark_point("searched")
+            self._arena_current = None                        # that search point has had its look
+        if self.memory is None:
+            return self._next_spot()
+        if self._target is not None:
+            self.memory.drop(self._target)
+            self._log(f"  memory : no ball at the remembered place x {self._target.x:.0f}, y {self._target.y:.0f} cm: forgotten")
+            self._target = None
+        return self._next_target()
+
+    def _next_target(self):
+        """By the memory: to the nearest remembered ball, else to where most floor is not yet searched. True when the car is on its
+        way; False when there is nowhere left (or no way to it)."""
+        memory, fence = self.memory, self._fence()
+        stand = (lambda place: tuple(place)) if fence is None else fence.clamp
+        x, y = self.car.position()[:2]
+        if self._arena() is not None:
+            return self._next_arena_target(stand, (x, y))
+        for _ in range(len(memory.balls) + 1):
+            ball = self._neighbour_ball((x, y)) or memory.nearest_ball((x, y))
+            if ball is None:
+                break
+            sx, sy, heading = memory.view_spot(ball, (x, y))
+            place = stand((sx, sy))
+            if place is not None and self.travel.start_return(place[0], place[1], heading):
+                self._target, self._to_spot = ball, True
+                self._log_progress()
+                self._log(f"  memory : driving to a remembered ball at x {ball.x:.0f}, y {ball.y:.0f} cm ({self._memory_text()})")
+                return True
+            memory.drop(ball)
+            self._log(f"  memory : no way to the remembered ball at x {ball.x:.0f}, y {ball.y:.0f} cm: forgotten")
+        area = getattr(self.app, "work_area", None)
+        for _ in range(8):
+            spot = memory.next_spot(area, self.app.dims, (x, y), valid=stand)
+            if spot is None:
+                return False
+            if self.travel.start_return(*spot):
+                self._target, self._to_spot = None, True
+                self._log_progress()
+                self._log(f"  memory : driving to a place not searched yet at x {spot[0]:.0f}, y {spot[1]:.0f} cm ({self._memory_text()})")
+                return True
+            memory.mark_disc(spot[0], spot[1], 60.0)              # no way there: not tried again
+            self._log(f"  memory : no way to the place at x {spot[0]:.0f}, y {spot[1]:.0f} cm")
+        return False
 
     # ---- the work area is searched from spot to spot -----------------------
     def _next_spot(self):
@@ -3513,25 +4583,469 @@ class CollectWindow:
         self._spots = len(spots)
         x, y = self.car.position()[:2]
         self._visited |= {i for i, spot in enumerate(spots) if math.dist(spot, (x, y)) <= self.SPOT_SEEN_CM}
+        if self._spot_start is None:
+            self._spot_start = len(self._visited)             # the spots it has looked round from are not ones to drive to
         for i in sorted((i for i in range(len(spots)) if i not in self._visited), key=lambda i: math.dist(spots[i], (x, y))):
             self._visited.add(i)
             spot = spots[i]
             if self.travel.start_return(spot[0], spot[1], heading_to((x, y), spot)):
                 self._log_progress()
                 self._to_spot = True
-                self._log(f"  search : driving to search spot {len(self._visited)} of {self._spots} "
+                self._log(f"  search : driving to search spot {len(self._visited) - self._spot_start} of "
+                          f"{self._spots - self._spot_start} "
                           f"(x {spot[0]:.0f}, y {spot[1]:.0f} cm)")
                 return True
         return False
 
+    # ---- in an arena: from search point to search point along its graph ----
+    point_states = {}
+    search = None                                              # load_search(): set as Collect starts
+
+    @staticmethod
+    def point_key(place):
+        return round(place[0], 1), round(place[1], 1)
+
+    def _mark_point(self, state):
+        """What became of the search point being gone to. One already searched stays so."""
+        if self._arena_current is None:
+            return
+        key = self.point_key(self._arena_current[0])
+        if self.point_states.get(key) != "searched":
+            self.point_states[key] = state
+
+    ARENA_CELL_CM = 10.0             # the searched floor is counted in squares this wide in an arena
+
+    def _arena(self):
+        app = self.app
+        return app.arena_site if getattr(app, "arena_on", False) and getattr(app, "arena_site", None) is not None \
+            and app.arena_site.ready else None
+
+    def _arena_looked(self, place):
+        if self.search["never_skip"]:
+            return False
+        site, size, seen_cm = self._arena(), self.memory.cell_cm, self.search["skip_seen_cm"]
+        reach = int(seen_cm // size) + 1
+        ci, cj = self.memory.cell_of(*place)
+        for i in range(ci - reach, ci + reach + 1):
+            for j in range(cj - reach, cj + reach + 1):
+                centre = self.memory.center((i, j))
+                if (i, j) not in self.memory.cells and math.dist(centre, place) <= seen_cm and site.contains(centre):
+                    return False
+        return True
+
+    def _arena_ball(self, here):
+        """A remembered ball whose nearest search point has had its turn already (the others wait until the route gets there).
+        A ball that lay beside the last one picked does not wait."""
+        beside = self._neighbour_ball(here)
+        if beside is not None:
+            return beside
+        later = [place for place, _ in self._arena_queue]
+        done = self._arena_done + ([self._arena_current[0]] if self._arena_current else [])
+        due = [ball for ball in self.memory.balls
+               if not later or min((math.dist(ball.place, p) for p in done), default=math.inf)
+               <= min(math.dist(ball.place, p) for p in later)]
+        return min(due, key=lambda ball: math.dist(ball.place, here), default=None)
+
+    # ---- a ball beside an obstacle: from another side ----
+    BESIDE_CM = 25.0                 # a ball this near a listed obstacle may be had from another side
+    SIDE_STAGE_CM = 10.0             # the car starts this far short of the pick distance, so that it drives in
+    SIDE_STEP_DEG = 15
+    SIDE_APART_DEG = 45.0            # another side is at least this far round from the one that failed
+    SIDE_TRIES = 2                   # sides tried for one ball
+    _side, _sides = None, ()
+
+    def _side_places(self, ball, heading):
+        """[(x, y, heading)] to pick the ball from, nearest the failed side first: the car's body is clear where it stands, all
+        the way round (it turns there), and through the drive in and the pick-up move; the graph has a way there."""
+        fence, site, dims = self._fence(), self._arena(), self.app.dims
+        here = self.car.position()[:2]
+        reach = dims.ultrasonic + self.app.grab_spot.ultrasonic_cm
+        player = GoalGuardPlayer(None, self.car, self._fence, None)
+
+        def apart(h):
+            return abs(wrap180(h - heading))
+
+        out = []
+        for h in sorted((wrap180(heading + d) for d in range(0, 360, self.SIDE_STEP_DEG)), key=apart):
+            if apart(h) < self.SIDE_APART_DEG:
+                continue
+            fx, fy = forward(h)
+            x, y = (ball[0] - fx * (reach + self.SIDE_STAGE_CM), ball[1] - fy * (reach + self.SIDE_STAGE_CM))
+            if fence.area is not None and not fence.area.contains((x, y), inset(dims)):
+                continue
+            if any(overlap(body_at(x, y, turned, dims), solid) for turned in range(0, 360, 30) for solid in fence.solids):
+                continue
+            in_cm = self.SIDE_STAGE_CM + 1.5
+            if abs(fence.allowed_drive((x, y, h), in_cm)) < in_cm - 1e-9:
+                continue
+            at_pick = (x + fx * self.SIDE_STAGE_CM, y + fy * self.SIDE_STAGE_CM, h)
+            if player._reaches_over(fence, self.move, at_pick):
+                continue
+            way = site.way(here, (x, y))
+            if way is None:
+                continue
+            corners = [here, *way]
+            if any(abs(fence.allowed_drive((*a, heading_to(a, b)), math.dist(a, b))) < math.dist(a, b) - 1e-6
+                   for a, b in zip(corners, corners[1:]) if math.dist(a, b) > 3.0):
+                continue
+            out.append((x, y, h))
+        return out
+
+    def _try_other_side(self, ball):
+        """The pick from here failed. When the ball lies beside an obstacle, drive round and try it from another side. True when
+        the car is on its way."""
+        fence = self._fence()
+        if ball is None or fence is None or not fence.solids:
+            return False
+        solid = [np.float32(polygon) for polygon in fence.solids]
+        if all(-cv2.pointPolygonTest(p, (float(ball[0]), float(ball[1])), True) > self.BESIDE_CM for p in solid):
+            return False
+        tries = sum(1 for old in self._sides if math.dist(old, ball) <= self.SAME_GLIMPSE_CM)
+        if tries >= self.SIDE_TRIES:
+            return False
+        places = self._side_places(ball, self.car.position()[2])
+        for x, y, heading in places:
+            if self.travel.start_return(x, y, heading):
+                self._sides = [*self._sides, ball]
+                self._side, self._to_spot, self._blocked = ball, True, False
+                self._log_progress()
+                self._log(f"  arena  : the ball at x {ball[0]:.0f}, y {ball[1]:.0f} cm is beside an obstacle: trying from another "
+                          f"side (heading {heading:.0f})")
+                return True
+        self._log("  arena  : obstacle too close on every side of the ball")
+        return False
+
+    def _leave_in_arena(self, now):
+        """A ball that cannot be had from here (an obstacle by it, missed too often): leave it where it lies and go on with the
+        route. The run does not end over one ball."""
+        ball = (self._blocked_ball if self._blocked else None) or self.world.ball()
+        if isinstance(ball, tuple) and len(ball) == 2:
+            place = ball
+        elif ball is not None:
+            place = self.world.place_of(ball.x_ratio, ball.bottom_y, ball.bottom_ratio)
+        else:                                             # no ball in view: nothing to write down as one left behind
+            place = None
+        if self._try_other_side(place):
+            return
+        self._blocked = False
+        self._log_progress()
+        if place is None:
+            self._log(f"  arena  : no ball in view, going on ({self.approach.status})")
+        else:
+            self.world.skipped.append(place)
+            if self.memory is not None:
+                self.memory.forget_near(place, 30.0)
+            self._log(f"  arena  : the ball at x {place[0]:.0f}, y {place[1]:.0f} cm is left ({self.approach.status})")
+        self._target, self._arena_current = None, None
+        if not self._next_target():
+            self._no_more_balls()
+
+    AT_POINT_CM = 15.0               # this near a search point, it has been got to
+    ARENA_TRIES = 3                  # ways planned afresh to one place before it is given up
+
+    def _not_a_ball(self):
+        """Backed off and no ball there: it is an obstacle that is not listed. Leave that stretch out and plan again."""
+        hit, self._probe, self._probe_looking = self._probe, None, False
+        self._arena().strike(hit)
+        if all(math.dist(hit, other) > self.SAME_TEMPORARY_CM for other in self.temporary):
+            self.temporary.append(hit)
+            self._log(f"  arena  : something temporary at x {hit[0]:.0f}, y {hit[1]:.0f} cm: noted, to come back to at the end")
+        self._probes += 1
+        self._arena_tries += 1
+        if self._arena_tries > self.ARENA_TRIES or self._probes > self.MAX_PROBES:     # this place cannot be got to: give it up
+            self._arena_tries = 0
+            if self._target is not None:
+                self.memory.drop(self._target)
+            self._try_later()
+            self._mark_point("missed")
+            self._target, self._arena_current = None, None
+            self._log("  arena  : no ball there, and no way to that place for now")
+        else:
+            self._log("  arena  : no ball there: that stretch is left out, planning again")
+            reading = self.world.reading()
+            if reading is not None and reading.cm is not None:
+                return self._look_sides(reading.cm, self._go_on_searching)
+        return self._next_target()
+
+    def _replan_arena(self):
+        """Something stood on the way that the graph does not know of: leave that edge out and plan the way again."""
+        reading = self.world.reading()
+        self._arena_tries += 1
+        if self._arena_tries > self.ARENA_TRIES or reading is None or reading.cm is None:
+            self._arena_tries = 0
+            if self._target is not None:
+                self.memory.drop(self._target)
+            self._try_later()
+            self._mark_point("missed")
+            self._target, self._arena_current = None, None
+            return self._next_target()
+        x, y, heading = self.car.position()
+        fx, fy = forward(heading)
+        reach = self.app.dims.ultrasonic + reading.cm
+        self._arena().strike((x + fx * reach, y + fy * reach))
+        self._log("  arena  : something unexpected on the way: that stretch is left out, planning again")
+        return self._look_sides(reading.cm, self._go_on_searching)
+
+    def _go_on_searching(self, now):
+        if not self._next_target():
+            self._no_more_balls()
+
+    # ---- something unlisted: how wide is it? ----
+    LOOK_SIDE_DEG = 30.0             # looked at this far to each side
+    LOOK_BACK_CM = 25.0              # backed off this far before turning
+    SAME_DEPTH_CM = 25.0             # a reading at most this much farther than the first is taken to be the same thing
+    LOOK_SETTLE_S, LOOK_WAIT_S = 0.6, 3.0
+
+    def _look_sides(self, cm, then):
+        """The sensor saw one point of it, cm ahead. Back off, so that no corner swings into it, turn left, right and back, leaving out of the graph whatever shows there at
+        a like depth, then go on with then(now). Always True: the car is busy."""
+        turns = [self.LOOK_SIDE_DEG, -2.0 * self.LOOK_SIDE_DEG, self.LOOK_SIDE_DEG]
+        fence = self._fence()
+        back = self.LOOK_BACK_CM if fence is None else abs(fence.allowed_drive(self.car.position(), -self.LOOK_BACK_CM))
+        moving = back >= 1.0 and self.car.connected() and self.travel.start_drive(-round(back, 1), 50, 3)
+        self._widen = dict(turns=turns, cm=cm + (back if moving else 0.0), then=then, moving=moving, ready=None, look=False)
+        return True
+
+    def _tick_widening(self, now):
+        look = self._widen
+        if look["moving"]:
+            if self.travel.motion_active():
+                return
+            look["moving"], look["ready"] = False, now
+        look["ready"] = now if look["ready"] is None else look["ready"]
+        if look["look"]:
+            reading = self.world.reading()
+            fresh = reading is not None and reading.stamp >= look["ready"] + 0.3
+            if now < look["ready"] + self.LOOK_SETTLE_S or (not fresh and now < look["ready"] + self.LOOK_WAIT_S):
+                return
+            if fresh and reading.cm is not None and reading.cm <= look["cm"] + self.SAME_DEPTH_CM:
+                self._strike_ahead(reading.cm)
+            look["look"] = False
+        if look["turns"]:
+            turn = look["turns"].pop(0)
+            if self.car.connected() and self.travel.start_turn(turn):
+                look["moving"], look["look"] = True, bool(look["turns"])        # the last turn only faces ahead again
+            return
+        self._widen = None
+        look["then"](now)
+
+    def _strike_ahead(self, cm):
+        """Leave out of the graph what stands cm ahead of the sensor, unless it is something listed."""
+        x, y, heading = self.car.position()
+        fx, fy = forward(heading)
+        reach = self.app.dims.ultrasonic + cm
+        hit = (x + fx * reach, y + fy * reach)
+        fence = self._fence()
+        body = body_at(hit[0], hit[1], 0.0, self.app.dims)
+        site = self._arena()
+        if site.contains(hit) and not (fence is not None and any(overlap(body, solid) for solid in fence.solids)):
+            site.strike(hit)
+
+    def _next_arena_target(self, stand, here):
+        return self._to_arena_ball(stand, here) or self._to_arena_point(here) or self._to_arena_ball(stand, here)
+
+    def _view_place(self, ball, here, stand):
+        """Where to stand to look at a remembered ball in an arena: as view_spot says, unless the car would stand in a listed
+        obstacle there or have one between it and the ball: then nearer, farther or round to the side. None when nowhere will do."""
+        fence = self._fence()
+        solids = () if fence is None else fence.solids
+        back = heading_to(ball.place, here)
+        for turn in (0, 30, -30, 60, -60, 90, -90, 120, -120, 150, -150, 180):
+            for away in (None, 50.0, 40.0, 90.0):
+                if turn == 0 and away is None:
+                    spot = self.memory.view_spot(ball, here)[:2]
+                else:
+                    fx, fy = forward(back + turn)
+                    away_cm = VIEW_CM if away is None else away
+                    spot = (ball.x + fx * away_cm, ball.y + fy * away_cm)
+                place = stand(spot)
+                if place is None:
+                    continue
+                body = body_at(place[0], place[1], heading_to(place, ball.place), self.app.dims)
+                if any(overlap(body, solid) for solid in solids) or not self.memory.sees(place, ball.place):
+                    continue
+                return place
+        return None
+
+    def _to_arena_ball(self, stand, here):
+        memory = self.memory
+        while True:
+            ball = self._arena_ball(here)
+            if ball is None:
+                break
+            place = self._view_place(ball, here, stand)
+            if place is not None and self.travel.start_return(place[0], place[1], heading_to(place, ball.place)):
+                self._target, self._to_spot = ball, True              # it arrives facing the ball
+                self._log_progress()
+                self._log(f"  memory : driving to a remembered ball at x {ball.x:.0f}, y {ball.y:.0f} cm")
+                return True
+            memory.drop(ball)
+            self._log(f"  memory : no way to the remembered ball at x {ball.x:.0f}, y {ball.y:.0f} cm: forgotten")
+        return False
+
+    def _to_arena_point(self, here):
+        while self._arena_current is not None or self._arena_queue:
+            if self._arena_current is None:
+                self._arena_current = self._arena_queue.pop(0)
+                if self._arena_looked(self._arena_current[0]):
+                    self._mark_point("seen")
+                    self._log(f"  arena  : the search point at x {self._arena_current[0][0]:.0f}, y "
+                              f"{self._arena_current[0][1]:.0f} cm is skipped: the floor round it has been seen")
+                    self._arena_done.append(self._arena_current[0])
+                    self._arena_current = None
+                    continue
+                self._arena_done.append(self._arena_current[0])
+            place = self._arena_current[0]
+            way = self._arena().way(here, place) if math.dist(here, place) > 3.0 else None
+            if way:                                           # arrive facing the way it drove: no turn on the spot
+                heading = heading_to(way[-2] if len(way) > 1 else here, way[-1])
+            else:
+                heading = self.car.position()[2]
+            if self.travel.start_return(place[0], place[1], heading):
+                self._target, self._to_spot = None, True
+                self._log_progress()
+                self._log(f"  arena  : driving to the search point at x {place[0]:.0f}, y {place[1]:.0f} cm "
+                          f"({len(self._arena_queue)} after it)")
+                return True
+            self._log(f"  arena  : no way to the search point at x {place[0]:.0f}, y {place[1]:.0f} cm")
+            self._try_later()
+            self._mark_point("missed")
+            self._arena_current = None
+        if not self._came_back and (self.temporary or self._arena_later):
+            return self._come_back_to_temporary(here)
+        return False
+
+    SAME_TEMPORARY_CM = 25.0         # readings this near each other are of one thing
+
+    def _try_later(self):
+        """The search point being driven to cannot be got to now: if something temporary may be why, keep it for later."""
+        if self._arena_current is not None and self.temporary and not self._came_back \
+                and self._arena_current not in self._arena_later:
+            self._arena_later.append(self._arena_current)
+
+    def _come_back_to_temporary(self, here):
+        """The route is done. What stood in the way may have gone: the stretches left out are used again, and the places that
+        could not be got to (or the one nearest each thing noted) are tried once more."""
+        self._came_back = True
+        site = self._arena()
+        again = list(self._arena_later)
+        if not again:
+            points = [(p, True) for p in site.search_points()[0]]
+            for hit in self.temporary:
+                nearest = min(points, key=lambda entry: math.dist(entry[0], hit))
+                if nearest not in again:
+                    again.append(nearest)
+        site.clear_struck()
+        self.temporary, self._arena_later, self._probes = [], [], 0
+        for place, _ in again:                                 # to be looked at again, whatever was seen from there before
+            self.memory.unmark_disc(place[0], place[1], self.search["skip_seen_cm"])
+        self._arena_queue = again
+        self._log(f"  arena  : the route is done: coming back to {len(again)} place{'' if len(again) == 1 else 's'} where "
+                  "something temporary stood")
+        return self._to_arena_point(here)
+
+    MAX_PROBES = 12                  # in one run, so that something in the way can never keep the car going to and fro
+    PROBE_BACK_CM = 15.0             # backed off this far, a ball that was too close for the camera comes into view
+    SAME_SOLID_CM = 8.0              # a reading this close to a listed obstacle (or the goal box) is that obstacle
+
+    def _back_off_to_look(self):
+        """A drive in an arena was stopped by something near. When it is nothing listed it may be a ball, too close under the
+        camera to be seen: back off and look. True when backing."""
+        reading = self.world.reading()
+        if reading is None or reading.cm is None:
+            return False
+        x, y, heading = self.car.position()
+        fx, fy = forward(heading)
+        reach = self.app.dims.ultrasonic + reading.cm
+        hit = (x + fx * reach, y + fy * reach)
+        site, margin = self._arena(), self.SAME_SOLID_CM
+        near = [(hit[0] + dx, hit[1] + dy) for dx, dy in ((0, 0), (margin, 0), (-margin, 0), (0, margin), (0, -margin))]
+        solid = [np.float32(polygon) for polygon in site.obstacles_map()]
+        if any(cv2.pointPolygonTest(polygon, (float(px_), float(py_)), False) >= 0 for polygon in solid for px_, py_ in near):
+            return False
+        fence = self._fence()
+        back = -self.PROBE_BACK_CM if fence is None else fence.allowed_drive((x, y, heading), -self.PROBE_BACK_CM)
+        if abs(back) < 5.0 or not self.travel.start_drive(back, 50, 3):
+            return False
+        marks = getattr(self.app.tracker, "obstacles", None)
+        if marks:
+            marks.pop()                                       # no red line yet: it is not known to be an obstacle
+        self._probe, self._to_spot = hit, True
+        self._log("  arena  : something near that is not listed: backing off to see whether it is a ball")
+        return True
+
     def _tick_to_spot(self, now):
         if self.car.connected() and self.travel.motion_active():
             return
+        if self._side is not None:                            # round at the other side: face the ball and pick it
+            ball, self._side, self._to_spot = self._side, None, False
+            if self.car.connected() and not self.travel.motion_ok():
+                self._log(f"  arena  : the other side was not reached ({self.travel.failure()})")
+                self.world.skipped.append(ball)
+                if not self._next_target():
+                    self._no_more_balls()
+            elif not self._new_approach(now, 2):
+                self._final = "Stopped: could not go on, is the car connected?"
+            return
+        if self._confirming:                                  # turned back: look, and pick it if it is there
+            self._end_confirm_turn()
+            if not self._new_approach(now, 2):
+                self._final = "Stopped: could not go on, is the car connected?"
+            return
+        if self._probe is not None and not self._probe_looking:      # backed off: look
+            self._to_spot, self._probe_looking = False, True
+            if not self._new_approach(now, 0):
+                self._final = "Stopped: could not go on, is the car connected?"
+            return
         self._to_spot = False
+        current = self._arena_current if self._arena() is not None and self._target is None else None
+        if current is not None and math.dist(self.car.position()[:2], current[0]) <= self.AT_POINT_CM:
+            self._mark_point("searched")
         if self.car.connected() and not self.travel.motion_ok():        # look round from where it stopped
             self._log(f"  search : the spot was not reached ({self.travel.failure()})")
-        if not self._new_approach(now):
+            if self._arena() is not None:
+                if (self._probe is None and self._probes < self.MAX_PROBES and "obstacle" in self.travel.failure()
+                        and self._back_off_to_look()):
+                    return
+                if self._replan_arena():
+                    return
+        turns = 3 if self._target is not None else None
+        if self._arena() is not None:                          # in an arena it looks ahead only: no turning on the spot
+            turns = 2 if self._target is not None else 0      # (a remembered ball not quite where noted: a small look round)
+        if not self._new_approach(now, turns):
             self._final = "Stopped: could not go on, is the car connected?"
+
+    GOAL_REPLANS = 6                 # ways planned afresh to the goal for one ball, before it waits
+    _goal_replans = 0
+
+    def _replan_to_goal(self, now):
+        """Carrying a ball, something not listed stopped the car: leave that stretch of the graph out and take another way. True
+        when a new way is being driven."""
+        arena, reading = self._arena(), self.world.reading()
+        if (arena is None or not self._to_goal or self._first_place is None or not self.travel.blocked
+                or self._goal_replans >= self.GOAL_REPLANS or reading is None or reading.cm is None):
+            return False
+        x, y, heading = self.car.position()
+        fx, fy = forward(heading)
+        reach = self.app.dims.ultrasonic + reading.cm
+        self._goal_replans += 1
+        arena.strike((x + fx * reach, y + fy * reach))
+        self.app.tracker.obstacles.clear()                       # the graph knows now: a red line would stop every new way
+        return self._look_sides(reading.cm, self._detour_to_goal)
+
+    def _detour_to_goal(self, now):
+        """Looked at (from backed off): take another way to the goal, else try another side of it."""
+        arena = self._arena()
+        x, y = self.car.position()[:2]
+        if arena.way((x, y), self._first_place[:2]) is None:
+            return self._release_from_another_side(now)
+        self._log_progress()
+        self._log("  return : something unexpected on the way: planning another way to the goal")
+        self._start_delivery(now, self._first_place, dict(goal=True, near_cm=0.0, back_off_cm=self.GOAL_BACK_OFF_CM,
+                                                          stage_cm=self.GOAL_STAGE_CM, way_out=self._way_out_now))
+        if not self.delivery.active:
+            self._log(self.delivery.status)
+            self._release_from_another_side(now)
 
     def _release_from_another_side(self, now):
         """The way to the release place is shut: try the next place round the goal area, the ball still in the jaws."""
@@ -3548,20 +5062,51 @@ class CollectWindow:
             self._log_progress()
             options = dict(goal=True, near_cm=0.0, back_off_cm=self.GOAL_BACK_OFF_CM, stage_cm=self.GOAL_STAGE_CM,
                            way_out=self._way_out_now)
-            return self._start_delivery(now, place, options)
+            self._start_delivery(now, place, options)
+            if self.delivery.active:
+                return
+            self._log(self.delivery.status)        # no way there at all: it never set off, so nothing else will follow this up
+        if self._arena() is not None and self._goal_waits < self.GOAL_WAITS and self.car.connected():
+            self._goal_waits += 1
+            self._goal_wait = now + self.GOAL_WAIT_S
+            self._log(f"  return : every way to the goal area is shut, trying again in {self.GOAL_WAIT_S:.0f} s "
+                      f"({self._goal_waits} of {self.GOAL_WAITS})")
+            return
         self._final = "Stopped: no way to the goal area, the ball is still held"
         self._log(self._final)
 
+    def _tick_goal_wait(self, now):
+        if now < self._goal_wait:
+            return
+        self._goal_wait, self._goal_replans = None, 0
+        if self._arena() is not None:
+            self.app.tracker.obstacles.clear()
+            self._arena().clear_struck()                   # it may have gone: the sensor still stops the car if not
+        self._deliver(now)
+
     def _after_delivery(self, now):
         if not self.delivery.ok:
+            if self._replan_to_goal(now):
+                return
             if self._to_goal and self.travel.blocked and self._first_place is not None:
                 self._log_progress()
                 self._release_from_another_side(now)
             return
         self.delivered += 1
+        self._goal_waits = self._goal_replans = 0
+        if self._to_goal:                                     # a ball let go outside the goal area's margin is not a new ball
+            x, y, heading = self.delivery.home
+            fx, fy = forward(heading)
+            self.world.released.append((x + fx * self.app.dims.claw, y + fy * self.app.dims.claw))
         self._blocks, self._tried, self._visited, self._in_the_way = 0, [], set(), 0
+        self._spot_start = None
         self._log_progress()
         if self._limit is None or self.delivered < self._limit:
+            if self.memory is not None:
+                if self._next_target():
+                    return
+                if getattr(self.app, "work_area", None) is not None:
+                    return self._no_more_balls()                  # nothing remembered and all of the area searched
             if not self._new_approach(now):
                 self._final = f"Stopped: could not go on after {self.delivered} delivered"
             return
@@ -3601,10 +5146,26 @@ class CollectWindow:
         """The goal area is between the car and the ball: try once more from the ball's other side, else leave the ball."""
         ball, area = self._blocked_ball, self._area()
         self._blocked = False
+        if ball is None and self._arena() is not None and self.memory is not None:
+            self._blocks += 1                                 # in an arena there is a route to go on with: no turning to and fro
+            if self._blocks <= 1:
+                self._new_approach(now, 0)
+            else:
+                self._blocks, self._target, self._arena_current = 0, None, None
+                if not self._next_target():
+                    self._no_more_balls()
+            return
         if ball is None:                                  # refused with no ball in sight (backing up near an edge): look on
             self._blocks += 1
-            if getattr(self.app, "work_area", None) is not None and self._blocks <= self.MAX_BLOCKS:
+            if getattr(self.app, "work_area", None) is None:
+                return
+            if self._blocks <= self.MAX_BLOCKS:
                 self._new_approach(now)
+            elif self.memory is not None and self._moved_on < self.MAX_MOVED_ON:
+                self._blocks, self._moved_on = 0, self._moved_on + 1      # hemmed in here: the rest of the area is still to be searched
+                self._log("  search : cannot move on from here by turning: going to the next place")
+                if not self._search_on(now):
+                    self._no_more_balls()
             return
         self._blocks += 1
         if self._blocks > self.MAX_BLOCKS:
@@ -3621,6 +5182,8 @@ class CollectWindow:
                 self._detour = True
                 return self._log(f"  round  : driving to the other side of the ball at x {ball[0]:.0f}, y {ball[1]:.0f} cm")
         self.world.skipped.append(ball)
+        if self.memory is not None:
+            self.memory.forget_near(ball, 30.0)                   # not a ball to go back to
         self._log(f"  round  : the ball at x {ball[0]:.0f}, y {ball[1]:.0f} cm is left where it is: it cannot be reached")
         self._new_approach(now)
 
@@ -3632,12 +5195,29 @@ class CollectWindow:
             self._final = "Stopped: could not go on, is the car connected?"
 
     def _current_status(self):
+        if self._goal_wait is not None:
+            return "The way to the goal area is shut: waiting to try again"
+        if self._confirming:
+            return "Turning back to check something seen"
+        if self._side is not None:
+            return "Driving round to take the ball from another side"
         if self._returning:
             return "Coming back to the start"
         if self._to_spot:
-            return f"Driving to search spot {len(self._visited)} of {self._spots}"
+            if self.approach is None:
+                return "Driving back inside the work area first"
+            if self.memory is not None:
+                if self._target is not None:
+                    return "Driving to a remembered ball"
+                if self._arena() is not None and self._arena_current is not None:
+                    return f"Driving to a search point ({len(self._arena_queue)} after it)"
+                return "Driving to a place not searched yet"
+            start = self._spot_start or 0
+            return f"Driving to search spot {len(self._visited) - start} of {self._spots - start}"
         if self._final:
             return self._final
+        if self._widen is not None:
+            return "Looking how wide the thing in the way is"
         if self._detour:
             return "Driving round to the other side of the ball"
         return (self.approach if self.delivery is None else self.delivery).status
@@ -3648,14 +5228,21 @@ class CollectWindow:
         self._feed()
         if self.calibration is not None:
             self._tick_calibration(now)
-        if self.approach is None:
+        self._remember(now)
+        if self.approach is None and not self._to_spot:
             return
         was_active = self.active
         self.travel.tick(now)
         for line in self.travel.log:
             self._log(line)
         self.travel.log.clear()
-        if self._detour:
+        if self._glimpse is not None:
+            self._turn_back_to_glimpse()
+        elif self._widen is not None:
+            self._tick_widening(now)
+        elif self._goal_wait is not None:
+            self._tick_goal_wait(now)
+        elif self._detour:
             self._tick_detour(now)
         elif self._returning:
             self._tick_returning()
@@ -3671,6 +5258,8 @@ class CollectWindow:
                 self._after_delivery(now)
         if was_active or self.active:
             self._status(self._current_status())
+        if was_active and not self.active:
+            self._log_distance()
         self._log_progress()
         if show:
             self.show_log()
@@ -3692,8 +5281,16 @@ class CollectWindow:
     def _loop(self):
         if self.win is None:
             return
-        self.tick(time.monotonic())
-        self.win.after(50, self._loop)
+        try:
+            self.tick(time.monotonic())
+        except Exception:                     # a stopped loop leaves the car driving with nothing watching it: stop the run instead
+            log_error("Collect")
+            try:
+                self._abort("an error in the program (see data/errors.log)")
+            except Exception:
+                log_error("stopping Collect after an error")
+        if self.win is not None:
+            self.win.after(50, self._loop)
 
     def close(self):
         if self.win is None:
@@ -3797,6 +5394,9 @@ class Dashboard:
         self.goal_file = calibration_file("goal_area.json")      # "Save as default" keeps the goal here; calibration/goal_area.json is the shipped one
         place = load_goal(self.goal_file, constants_file("goal_area.json"))
         self.goal = None if place is None else Goal(*place)      # goal_area.Goal: the circle to release balls into, placed on the path map
+        self.arena_site = ArenaSite(data_file("arena"))          # a measured arena: its picture, graph, start and goal
+        self.arena_site.use_dims(self.dims)
+        self.arena_on = self.arena_site.shown                    # the arena is the way of working once one is loaded
         if self.sim is not None:
             self.sim.goal = self.goal
         # work_area.WorkArea: the rectangle the car never leaves, placed from where the car starts; None = no limit
@@ -3897,8 +5497,9 @@ class Dashboard:
         self.hand_slowed = False       # hand driving is limited to HAND_SLOW_PCT because of an obstacle
         self.guard_bypassed = False    # the drive pad's button: hand driving ignores the front sensor (never saved)
         self.runner = PathRunner(self.tracker, self._runner_send, lambda: self._runner_distance(time.monotonic()), RunnerCar(self),
-                                 lambda: self.path_settings, self._runner_finished,
+                                 self._drive_settings, self._runner_finished,
                                  self.pose)
+        self.runner.close_quarters = self.arena_active       # in an arena no room is asked for stepping round: the graph is the way
         self.runner_ok = True          # how the last drive/turn run ended (the Moves player reads this)
         # the car's own encoder drive (command M<cm> <speed>): it reports a state number with every encoder reading
         self.encoder_seq = 0           # encoder readings received so far
@@ -3944,6 +5545,7 @@ class Dashboard:
         root.bind_all("<KeyPress>", self._on_key_press)
         root.bind_all("<KeyRelease>", self._on_key_release)
         root.protocol("WM_DELETE_WINDOW", self._close)
+        self.apply_arena()
         self._pump()
 
     # ---- simulation ---------------------------------------------------
@@ -4073,9 +5675,73 @@ class Dashboard:
         if self.path_window is not None:
             self.path_window.refresh(force=True)
 
+    # ---- a measured arena ---------------------------------------------
+    ARENA_STOP_CM = 6.0              # the graph runs close by the obstacles: only something nearer than this stops a drive
+
+    def _drive_settings(self):
+        if not self.arena_active():
+            return self.path_settings
+        stop = self.ARENA_STOP_CM
+        return self.path_settings.changed(stop_other_cm=stop, stop_default_cm=stop, stop_closed_cm=stop)
+
+    def arena_active(self):
+        return self.arena_on and self.arena_site.ready
+
+    def apply_arena(self):
+        """The car stands at the arena's start: put the arena round it (work area, goal, and on the pretend floor the obstacles and
+        the goal box). Also while the goal is still to be set, so that it can be clicked on the arena."""
+        if not (self.arena_on and self.arena_site.shown):
+            return
+        site = self.arena_site
+        site.use_dims(self.dims)
+        self.tracker.recording = True
+        self.tracker.reset()
+        if self.collect_window is not None and not self.collect_window.active:
+            self.collect_window._run_cm = None
+            self.collect_window._start_total_cm = 0.0
+            self.collect_window.temporary = []
+            self.collect_window.point_states = {}
+        if self.sim is not None:
+            self.sim.x = self.sim.y = self.sim.h = self.sim._yaw_zero = 0.0
+            self.sim.touched = self.sim.left_area = False
+            self._yaw_resync = True
+        self.work_area = site.work_area()
+        if self.sim is not None:
+            self.sim.area = self.work_area
+        self.set_goal(None if site.goal is None else Goal(*site.goal_map(), ARENA_GOAL_RADIUS))
+        if self.sim is not None:
+            self.sim.obstacles = [list(polygon) for polygon in site.obstacles_map()]
+            self.sim.box = None
+            if site.goal is not None:
+                self.sim.stand_box(*site.goal_map(), site.box_heading())
+        if self.path_window is not None:
+            self.path_window.refresh(force=True)
+
+    def set_arena_mode(self, on):
+        """Arena or open floor. False when it cannot be changed now."""
+        if self.collect_window is not None and self.collect_window.active:
+            self.runner.status = "The map cannot be changed while Collect is running"
+            return False
+        was, self.arena_on = self.arena_on and self.arena_site.shown, bool(on)
+        if self.arena_on and self.arena_site.shown:
+            self.apply_arena()
+        elif was:
+            if self.sim is not None:
+                self.sim.obstacles, self.sim.temp_obstacles, self.sim.box = [], [], None
+                self.sim.balls.clear()
+            if self.path_window is not None and self.path_window.click_mode == "temp_obstacle":
+                self.path_window.click_mode = "ball"
+                self.path_window._show_mode()
+            self.work_area = None
+            self.set_work_area(*self.area_settings)
+            place = load_goal(self.goal_file, constants_file("goal_area.json"))
+            self.set_goal(None if place is None else Goal(*place))
+        return True
+
     def set_dims(self, dims):
         """Take new dimensions of the car (from the simulation's map) and keep them."""
         old, self.dims = self.dims, dims
+        self.arena_site.use_dims(dims)
         try:
             save_dims(DIMS_FILE, dims)
         except OSError:
@@ -4156,6 +5822,16 @@ class Dashboard:
         """These places to drive through one after another from `start`, each moved to where the car may stand, with the points
         added that lead round the goal area; None when there is no way round it inside the work area."""
         fence = fence_of(self)
+        if getattr(self, "arena_on", False) and self.arena_site.ready:       # in an arena the way goes along its graph
+            out, here = [], start
+            for place in places:
+                place = tuple(place) if fence is None else fence.clamp(tuple(place))
+                by = None if place is None else self.arena_site.way(here, place)
+                if by is None:
+                    return None
+                out += by
+                here = place
+            return out
         if fence is None:
             return [tuple(p) for p in places]
         out, here = [], start
@@ -4537,13 +6213,16 @@ class Dashboard:
         if self.interrupted:                  # Ctrl+C in the terminal: close like the window's X button does
             self._close()
             return
-        if getattr(self, "sim", None) is not None:
-            self._sim_frame()
-        else:
-            Dashboard._run_posted(self)
-            self._refresh_camera()
-            self._refresh_badges()
-            Dashboard._run_timers(self)
+        try:
+            if getattr(self, "sim", None) is not None:
+                self._sim_frame()
+            else:
+                Dashboard._run_posted(self)
+                self._refresh_camera()
+                self._refresh_badges()
+                Dashboard._run_timers(self)
+        except Exception:                     # one bad round must not stop every round after it: written down, and on we go
+            log_error("the dashboard's loop")
         if not self.closing:
             clock = getattr(self, "clock", None)      # the simulation, behind its chosen speed, hardly waits between frames
             self.root.after(5 if clock is not None and clock.behind else 30, self._pump)
@@ -5357,11 +7036,12 @@ class Dashboard:
             asyncio.run_coroutine_threadsafe(self._write(message), self.loop)
 
     def _runner_send(self, message):
+        was = getattr(self, "_runner_sending", False)
         self._runner_sending = True
         try:
             self._send(message)
         finally:
-            self._runner_sending = False
+            self._runner_sending = was
 
     def _drive_button(self, cmd):
         self._pressed_button = True
@@ -5444,18 +7124,21 @@ class Dashboard:
             return
         steps = [["goto", x, y] for x, y in round_goal] + steps[len(places):]
         self.runner.start(steps, "Return", time.monotonic(), path=True)
-        self.runner.via = set(round_goal) - set(places)
+        fence = fence_of(self)
+        corners = set(places) if fence is None else {fence.clamp(tuple(place)) for place in places}        # (a corner may be moved out)
+        self.runner.via = set(round_goal) - set(places) - corners
 
     def return_to(self, x, y, heading, stage=0.0):
         """Drive to the place (x, y) on the path map, round the goal area if need be, then turn to `heading`: Collect bringing a
         ball back. `stage`: arrive from this far straight behind the place, so that the last drive is a short one."""
         if not self._path_ready() or self.runner.active:
             return False
+        was = getattr(self, "_runner_sending", False)
         self._runner_sending = True                     # this stop is ours: it must not count as "you touched the controls"
         try:
             self._send("S")
         finally:
-            self._runner_sending = False
+            self._runner_sending = was
         self.tracker.settle_corner()
         self.tracker.recording, self.tracker.phase = False, "back"
         t, places = self.tracker, [(x, y)]
@@ -5463,7 +7146,7 @@ class Dashboard:
         far = math.hypot(x - t.x, y - t.y)
         lined_up = around is not None and len(around) == 1 and far > 0 and \
             abs(wrap180(math.degrees(math.atan2(t.x - x, y - t.y)) - heading)) <= LINED_UP_DEG
-        if stage and far > stage + 1.0 and not lined_up:
+        if stage and far > stage + 1.0 and not lined_up and not getattr(self, "arena_on", False):      # (an arena lines up by its graph)
             fx, fy = forward(heading)
             before = (x - fx * stage, y - fy * stage)
             work = getattr(self, "work_area", None)
@@ -5556,19 +7239,31 @@ class Dashboard:
             self.collect_window.stop()                  # the place it would drive back to is about to be forgotten
         self.runner.abort("path cleared")
         goal, sim, here = getattr(self, "goal", None), getattr(self, "sim", None), None
+        in_arena = bool(getattr(self, "arena_on", False) and getattr(getattr(self, "arena_site", None), "shown", False))
         if sim is not None:
-            here = (sim.x, sim.y, sim.h)                # the pretend floor, goal and all, keeps to the map
-            sim.rebase()
+            if in_arena:
+                sim.x = sim.y = sim.h = sim._yaw_zero = 0.0
+                sim.touched = sim.left_area = False
+            else:
+                here = (sim.x, sim.y, sim.h)                # the pretend floor, goal and all, keeps to the map
+                sim.rebase()
             self._yaw_resync = True
         elif goal is not None:
             here = (self.tracker.x, self.tracker.y, self.tracker.heading)
         self.tracker.recording = True
         self.tracker.reset()
+        if self.collect_window is not None:
+            self.collect_window._run_cm = None
+            self.collect_window._start_total_cm = 0.0
+            self.collect_window.temporary = []
+            self.collect_window.point_states = {}
         if getattr(self, "work_area", None) is not None:          # the car stands at the start of the area again
             self.work_area = None
             self.set_work_area(*self.area_settings)
-        if goal is not None:                            # a place on the floor: it stays where it is
+        if goal is not None and here is not None:       # a place on the floor: it stays where it is
             self.set_goal(Goal(*in_frame((goal.x, goal.y), here), goal.radius))
+        if getattr(self, "arena_on", False):                    # in an arena: the car stands at its start again
+            self.apply_arena()
         if self.path_window is not None:
             self.path_window.refresh(force=True)
 

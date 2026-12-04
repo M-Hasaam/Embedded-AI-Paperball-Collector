@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import dashboard  # noqa: E402
+from helpers.ball_approach import Ball  # noqa: E402
 from helpers.ball_detector import Detection, DetectionResult  # noqa: E402
 from helpers.car_dims import CarDims  # noqa: E402
 from helpers.goal_area import Goal, forward, heading_to, release_pose  # noqa: E402
@@ -81,6 +82,7 @@ class CollectBase(unittest.TestCase):
         self.car = HomingCar()
         self.log_path = self.dir / "collect_log.txt"
         self.window = dashboard.CollectWindow(self.app, self.car, moves_dir=self.dir, log_path=self.log_path)
+        self.window.memory_var.set(False)                               # these tests are of the plain search (the memory has its own)
         self.addCleanup(self.window.close)
         self.now = time.monotonic()
         self.frame = 0
@@ -138,6 +140,7 @@ class CollectBase(unittest.TestCase):
             self.write_move(name)
         self.window.close()
         self.window = dashboard.CollectWindow(self.app, self.car, moves_dir=self.dir, log_path=self.log_path)
+        self.window.memory_var.set(False)                               # these tests are of the plain search (the memory has its own)
         self.addCleanup(self.window.close)
         return self.window
 
@@ -489,6 +492,27 @@ class GoalBase(CollectBase):
 
 
 class GoalAreaTest(GoalBase):
+    def test_a_picture_from_before_the_last_move_places_no_ball(self):                             # pending test 12
+        self.goal_collect(goal=Goal(0.0, 100.0, 20.0))
+        self.pose(0.0, 0.0)
+        self.assertTrue(self.window.collect(self.now))
+        approach = self.window.approach
+        approach._ready_since = self.now                              # the car stopped now ...
+        approach._last_ball = Ball(0.5, 300.0, self.now - 2.0, bottom_ratio=0.6)      # ... and the last ball was seen before
+        self.assertIsNone(self.window.world.ball())
+        self.window._note_block()
+        self.assertIsNone(self.window._blocked_ball)
+
+    def test_a_picture_from_after_the_car_stopped_places_the_ball(self):
+        self.goal_collect(goal=Goal(0.0, 100.0, 20.0))
+        self.pose(0.0, 0.0)
+        self.assertTrue(self.window.collect(self.now))
+        approach = self.window.approach
+        approach._ready_since = self.now - 1.0
+        approach._last_ball = Ball(0.5, 300.0, self.now, bottom_ratio=0.6)
+        self.window._note_block()
+        self.assertIsNotNone(self.window._blocked_ball)
+
     def test_it_releases_at_the_start_and_stops_after_one_ball_unless_told(self):
         self.assertEqual((self.window.release_to_var.get(), self.window.mode_var.get(), self.window.count_var.get(),
                           self.window.home_var.get()), ("start", "count", "1", True))
@@ -766,6 +790,43 @@ class WorkAreaCollectTest(GoalBase):
         self.assertEqual(len(self.window.world.skipped), 1)
         self.assertNotIn("start_drive", self.car.kinds())
 
+    def test_starting_past_the_margin_it_drives_back_in_before_it_turns(self):                    # pending test 1
+        self.ready_to_collect()
+        self.area()
+        self.pose(190.0, 100.0, 0.0)                                  # driven by hand past the margin: x 175 is the most
+        self.assertTrue(self.window.collect(self.now))
+        for _ in range(50):
+            self.now += 0.1
+            self.reading(None)
+            self.feed(boxes=())
+        moves = [c for c in self.car.calls if c[0] in ("start_return", "start_turn", "start_drive")]
+        self.assertEqual(moves[0][0], "start_return", moves)
+        self.assertLessEqual(moves[0][1], 176.5)                       # (the nearest the turning point may be)
+        self.assertTrue(self.window.active)
+
+    def test_a_ball_that_cannot_be_reached_is_not_said_to_be_beside_the_goal(self):               # pending test 6
+        self.ready_to_collect()
+        self.area()
+        self.pose(175.0, 100.0, -45.0)                                # by the right edge, facing it: 2 cm of room ahead
+        self.assertTrue(self.window.collect(self.now))
+        first = self.window.approach
+        for _ in range(40):
+            self.now += 0.1
+            self.reading(40.0)
+            self.feed(boxes=((300, 326, 340, 366),))
+            if self.window.approach is not first:
+                break
+        self.assertEqual(self.window._left_text(), ", 1 could not be reached")
+        self.window._no_more_balls()
+        self.assertIn("1 could not be reached", self.window._final)
+        self.assertNotIn("goal", self.window._final)
+
+    def test_a_ball_left_beside_the_goal_area_is_said_to_be(self):
+        self.goal_collect(goal=Goal(0.0, 100.0, 20.0))
+        self.assertTrue(self.window.collect(self.now))
+        self.window.world.skipped.append((10.0, 140.0))
+        self.assertEqual(self.window._left_text(), ", 1 left beside the goal")
+
     def test_the_release_place_is_chosen_inside_the_area(self):
         self.goal_collect(goal=Goal(175.0, 150.0, 20.0))
         self.area()
@@ -909,7 +970,15 @@ class SearchSpotTest(GoalBase):
         self.assertAlmostEqual(y, 45.0, delta=0.5)
         self.assertAlmostEqual(heading, heading_to((0, 0), (x, y)))
         self.assertTrue(self.window.active)
-        self.assertEqual(self.window.status_var.get(), "Driving to search spot 2 of 12")
+        self.assertEqual(self.window.status_var.get(), "Driving to search spot 1 of 11")
+
+    def test_the_first_drive_counts_the_spots_it_drives_to_not_the_one_it_looked_round_from(self):    # pending test 7
+        self.start_looking()
+        self.look_round()
+        self.assertEqual(self.window.status_var.get(), "Driving to search spot 1 of 11")
+        self.arrive()
+        self.look_round()
+        self.assertEqual(self.window.status_var.get(), "Driving to search spot 2 of 11")
 
     def test_there_it_looks_round_again(self):
         self.start_looking()
@@ -1048,6 +1117,25 @@ class HowManyAndComingBackTest(GoalBase):
         self.assertFalse(self.window.active)
         self.assertIs(self.window.approach, last)                     # no third approach
         self.assertEqual(self.window.status_var.get(), "Done: 2 balls delivered")
+
+    def test_an_error_after_a_delivery_still_says_how_many(self):                                  # pending test 11
+        self.start_run(mode="auto")
+        self.finish_delivery()
+        self.assertTrue(self.window.active)
+        self.window.approach._started -= 1000.0                        # (it ends by the time limit, in its own tick)
+        self.run_for(0.3)
+        self.assertFalse(self.window.active)
+        self.assertIn("took too long", self.window.status_var.get())
+        self.assertIn("1 ball delivered", self.window.status_var.get())
+
+    def test_the_place_a_ball_was_released_at_is_left_alone_afterwards(self):                      # pending test 13
+        self.start_run(mode="auto")
+        place = self.window.delivery.home
+        self.finish_delivery()
+        fx, fy = forward(place[2])
+        claw = (place[0] + fx * CarDims().claw, place[1] + fy * CarDims().claw)
+        self.assertTrue(any(math.dist(claw, left) < 5.0 for left in self.window.world.released), self.window.world.released)
+        self.assertEqual(self.window.world.skipped, [])                # it is not one of the balls that were left
 
     def test_one_ball_asked_for_ends_as_before(self):
         self.start_run(count="1")

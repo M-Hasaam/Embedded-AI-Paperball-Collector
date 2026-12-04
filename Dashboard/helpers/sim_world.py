@@ -26,6 +26,8 @@ GRIPPER_MAX_MM = 1200
 HOLDING_MM = 60
 ARM_ECHO_CM = 2.5                # what the ultrasonic reads with the arm reached down in front of it
 BLOCK_SIDES_CM = (20.0, 60.0)    # random obstacles are this long on a side
+BOX_IDS = (10, 11, 12, 13)       # the goal box's ArUco markers: side A, then clockwise seen from above
+BOX_SIDE_CM, BOX_MARKER_CM = 9.6, 8.0
 
 
 def edges(corners):
@@ -68,6 +70,8 @@ class SimWorld:
         self.x = self.y = self.h = 0.0
         self.balls = []                      # [x, y] of every ball on the floor
         self.obstacles = []                  # four corners of every rectangle standing on the floor
+        self.temp_obstacles = []             # temporary obstacles added on top of the floor (not in the arena map)
+        self.box = None                      # (x, y, heading side A faces): the goal box with a marker on each side
         self.touched = self.left_area = False        # the body has run into an obstacle / has left the work area
         self.goal = None                     # goal_area.Goal, only to keep random balls out of it
         self.area = None                     # work_area.WorkArea: random balls land inside it
@@ -163,7 +167,7 @@ class SimWorld:
             deg = TURN_DPS * self.turn_pct / 100.0 * dt
             self._turn(deg if self._manual == "L" else -deg, dt)
         self._step_arm(dt)
-        if self._wheel_speed != (0.0, 0.0) and (self.obstacles or self.area is not None):
+        if self._wheel_speed != (0.0, 0.0) and (self.obstacles or self.temp_obstacles or self.box or self.area is not None):
             self._check_body()
 
     def body(self):
@@ -175,7 +179,7 @@ class SimWorld:
 
     def _check_body(self):
         body = self.body()
-        if any(overlap(body, corners) for corners in self.obstacles):
+        if any(overlap(body, corners) for corners in self.solids()):
             self.touched = True
         if self.area is not None and not all(self.area.contains(corner) for corner in body):
             self.left_area = True
@@ -230,7 +234,7 @@ class SimWorld:
     def _nearest_ahead(self, from_cm):
         """Distance to the nearest ball in a sensor's cone, the sensor `from_cm` in front; None when there is none."""
         sensor, seen = self.ahead(from_cm), []
-        for corners in self.obstacles:
+        for corners in self.solids():
             for off in (-SENSOR_CONE_DEG, -SENSOR_CONE_DEG / 2, 0.0, SENSOR_CONE_DEG / 2, SENSOR_CONE_DEG):
                 away = along_ray(sensor, self.h + off, corners)
                 if away is not None:
@@ -246,7 +250,33 @@ class SimWorld:
 
     def hidden(self, from_place, place):
         """Does an obstacle stand between these two places?"""
-        return any(cross(from_place, place, a, b) for corners in self.obstacles for a, b in edges(corners))
+        return any(cross(from_place, place, a, b) for corners in self.solids() for a, b in edges(corners))
+
+    # -- the goal box --
+    def stand_box(self, x, y, heading):
+        """Stand the goal box here, its side A facing `heading`."""
+        self.box = (x, y, heading)
+
+    def box_faces(self):
+        """[(left corner, right corner, marker id)] of the box's sides, left and right as seen from outside that side."""
+        if self.box is None:
+            return []
+        x, y, heading = self.box
+        half, out = BOX_SIDE_CM / 2.0, []
+        for turn, marker in enumerate(BOX_IDS):
+            facing = heading - 90.0 * turn                      # + is counter-clockwise, so the next side is clockwise
+            nx, ny = forward(facing)
+            lx, ly = forward(facing - 90.0)                     # the left of someone looking at this side
+            mx, my = x + nx * half, y + ny * half
+            out.append(((mx + lx * half, my + ly * half), (mx - lx * half, my - ly * half), marker))
+        return out
+
+    def solids(self):
+        """Everything the car and the sensor can meet: the obstacles, temporary obstacles, and the goal box."""
+        blocks = self.obstacles + self.temp_obstacles
+        if self.box is None:
+            return blocks
+        return blocks + [[corner for left, right, _ in self.box_faces()[::2] for corner in (left, right)]]
 
     # -- what the car sends --
     def distance_text(self):
@@ -277,17 +307,32 @@ class SimWorld:
         here = (self.x, self.y, self.h)
         self.balls = [list(in_frame(ball, here)) for ball in self.balls]
         self.obstacles = [[in_frame(corner, here) for corner in corners] for corners in self.obstacles]
+        self.temp_obstacles = [[in_frame(corner, here) for corner in corners] for corners in self.temp_obstacles]
+        if self.box is not None:
+            self.box = (*in_frame(self.box[:2], here), self.box[2] - here[2])
         self.x = self.y = self.h = self._yaw_zero = 0.0
         self.touched = self.left_area = False
 
+    @staticmethod
+    def _rect_corners(corner_a, corner_b):
+        (x0, x1), (y0, y1) = sorted((corner_a[0], corner_b[0])), sorted((corner_a[1], corner_b[1]))
+        return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
     def add_obstacle(self, corner_a, corner_b):
         """A rectangle between two opposite corners."""
-        (x0, x1), (y0, y1) = sorted((corner_a[0], corner_b[0])), sorted((corner_a[1], corner_b[1]))
-        self.obstacles.append([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+        self.obstacles.append(self._rect_corners(corner_a, corner_b))
+
+    def add_temp_obstacle(self, corner_a, corner_b):
+        """A temporary obstacle rectangle between two opposite corners."""
+        self.temp_obstacles.append(self._rect_corners(corner_a, corner_b))
 
     def obstacle_at(self, place):
         """The number of the obstacle at this place, else None."""
         return next((i for i, corners in enumerate(self.obstacles) if inside(corners, place)), None)
+
+    def temp_obstacle_at(self, place):
+        """The number of the temporary obstacle at this place, else None."""
+        return next((i for i, corners in enumerate(self.temp_obstacles) if inside(corners, place)), None)
 
     def place_random_obstacles(self, n, area=150.0):
         """Stand `n` more rectangles on the work area (or near the car without one), clear of the car, the balls and the goal."""
@@ -308,7 +353,7 @@ class SimWorld:
             if (math.dist((x, y), (self.x, self.y)) < 80.0 or any(inside(wide, ball) for ball in self.balls)
                     or (self.area is not None and not all(self.area.contains(c) for c in corners))
                     or (self.goal is not None and math.dist((x, y), (self.goal.x, self.goal.y)) < self.goal.radius + 75.0)
-                    or any(overlap(wide, other) for other in self.obstacles)):
+                    or any(overlap(wide, other) for other in self.obstacles + self.temp_obstacles)):
                 continue
             self.obstacles.append(corners)
             placed += 1
@@ -326,7 +371,7 @@ class SimWorld:
                 half = self.area.width / 2.0 - 10.0
                 ball = list(self.area.to_map(self.random.uniform(10.0, self.area.length - 10.0), self.random.uniform(-half, half)))
             if (math.dist(ball, (self.x, self.y)) < 35.0 or any(math.dist(ball, other) < 15.0 for other in self.balls)
-                    or self.obstacle_at(ball) is not None
+                    or self.obstacle_at(ball) is not None or self.temp_obstacle_at(ball) is not None
                     or (self.goal is not None and in_goal(self.goal, *ball, margin=5.0))):
                 continue
             self.balls.append(ball)

@@ -4,15 +4,29 @@ import math
 
 from helpers import obstacles
 
-from helpers.goal_area import allowed_drive, heading_to, in_goal, keepout, release_pose, way_round
+from helpers.goal_area import allowed_drive, forward, heading_to, in_goal, keepout, release_pose, way_round
+from helpers.sim_world import overlap
 from helpers.work_area import inset
 
 GOAL_MARGIN_CM = 8.0          # a ball judged this close outside the goal area counts as in it (the estimate is rough)
 BACK_OFF_CM = 6.0             # the car backs off this far after releasing: the release place must leave room for that
 TRY_EVERY_DEG = 15            # looking for a release place round the goal area
+SOLID_SPARE_CM = 1.0          # the car's body stays this far off a known obstacle
+CLAMP_SPARE_CM = 3.0          # a place moved out of the goal area is put this far beyond its keep-out (the car stops a little off)
+
+
+def body_at(x, y, heading, dims, spare=SOLID_SPARE_CM):
+    """The four corners of the car's body standing there, `spare` cm bigger all round."""
+    fx, fy = forward(heading)
+    long, wide = dims.length / 2.0 + spare, dims.width / 2.0 + spare
+    return [(x + fx * a * long + fy * s * wide, y + fy * a * long - fx * s * wide)
+            for a, s in ((1, 1), (1, -1), (-1, -1), (-1, 1))]
 
 
 class Fence:
+    solids = ()                  # obstacles whose places are known (an arena's), each a list of corners on the map
+    releases = ()                # the only places to release from (an arena's lines into its goal node): (x, y, heading)
+
     def __init__(self, dims, goal=None, area=None, marks=()):
         self.dims, self.goal, self.area, self.marks = dims, goal, area, marks
 
@@ -25,7 +39,25 @@ class Fence:
             most = min(most, self.area.allowed_drive(pose, cm, self.dims), key=abs)
         if self.marks:
             most = min(most, obstacles.allowed_drive(self.marks, pose, cm, self.dims), key=abs)
+        if self.solids:
+            most = min(most, self._short_of_solids(pose, cm), key=abs)
         return most
+
+    def _short_of_solids(self, pose, cm):
+        """How much of a straight drive keeps the car's body off the known obstacles, checked every 2 cm."""
+        x, y, heading = pose
+        fx, fy = forward(heading)
+        long, wide = self.dims.length / 2.0 + SOLID_SPARE_CM, self.dims.width / 2.0 + SOLID_SPARE_CM
+        sign, gone = (1.0 if cm >= 0 else -1.0), 0.0
+        while gone < abs(cm):
+            ahead = min(gone + 2.0, abs(cm))
+            cx, cy = x + fx * ahead * sign, y + fy * ahead * sign
+            body = [(cx + fx * a * long + fy * s * wide, cy + fy * a * long - fx * s * wide)
+                    for a, s in ((1, 1), (1, -1), (-1, -1), (-1, 1))]
+            if any(overlap(body, solid) for solid in self.solids):
+                return sign * gone
+            gone = ahead
+        return cm
 
     def hides(self, place, pose=None):
         """Is a ball judged to be at this map place one to leave alone: delivered already, outside the work area, or - seen from
@@ -48,7 +80,14 @@ class Fence:
         """The nearest place the car may drive to; None when the goal area and the work area leave none by it."""
         wanted = tuple(place)
         if self._in_goal(place):
-            place = release_pose((place[0], place[1], 0.0), self.goal, self.dims)[:2]
+            # out to the keep-out and a little beyond it: a car that stops a centimetre short, or turns on the spot there, must not
+            # reach into the circle with a corner
+            ux, uy = place[0] - self.goal.x, place[1] - self.goal.y
+            away = math.hypot(ux, uy)
+            if away < 1e-6:
+                ux, uy, away = 0.0, -1.0, 1.0
+            radius = keepout(self.goal, self.dims) + CLAMP_SPARE_CM
+            place = (self.goal.x + ux / away * radius, self.goal.y + uy / away * radius)
         if self.area is None:
             return tuple(place)
         place = self.area.clamp(place, self.dims)
@@ -72,6 +111,8 @@ class Fence:
         """Where to stand to release into the goal area, coming from `pose`: on the car's side if the work area allows, else the
         nearest place round the circle that it does, with room to back off. None when there is none."""
         goal = self.goal
+        if self.releases:
+            return min(self.releases, key=lambda place: math.dist(place[:2], pose[:2]))
         x, y, heading = release_pose(pose, goal, self.dims)
         first = math.atan2(y - goal.y, x - goal.x)
         radius = keepout(goal, self.dims)
@@ -93,4 +134,10 @@ def fence_of(app):
     goal, area = getattr(app, "goal", None), getattr(app, "work_area", None)
     marks = getattr(getattr(app, "tracker", None), "obstacles", None)
     marks = marks if isinstance(marks, list) else []
-    return None if goal is None and area is None and not marks else Fence(app.dims, goal, area, marks)
+    if goal is None and area is None and not marks:
+        return None
+    fence = Fence(app.dims, goal, area, marks)
+    if getattr(app, "arena_on", False) and app.arena_site.ready:
+        fence.solids = app.arena_site.obstacles_map()
+        fence.releases = app.arena_site.release_places()
+    return fence

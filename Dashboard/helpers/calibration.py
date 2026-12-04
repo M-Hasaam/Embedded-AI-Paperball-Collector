@@ -8,7 +8,12 @@ from helpers.paths import constants_file
 
 SPEED_AT_100_CM_S = 30.0                  # the car's speed at 100% until the Test drive says otherwise
 RAILS = (1.0, 0.951)                      # the servo supply display scale: arm, gripper (meter voltage / voltage shown)
-APPROACH = {"size_cm_px": 3000.0, "turn_short_deg": 1.0, "camera_margin_cm": 5.0}
+APPROACH = {"size_cm_px": 3000.0, "turn_short_deg": 1.0, "camera_margin_cm": 5.0, "look_range_cm": 100.0}
+# how fast the car moves and how long it waits: name -> (default, above, below)
+MOTION = {"drive_speed_pct": (100, 19, 101), "turn_speed_pct": (90, 19, 101), "confirm_turn_speed_pct": (40, 19, 101),
+          "turn_quiet_s": (0.15, 0.0, 5.0), "turn_settle_s": (0.2, 0.0, 5.0), "drive_settle_s": (0.25, 0.0, 5.0),
+          "camera_settle_s": (0.25, 0.0, 5.0), "no_ball_s": (1.5, 0.3, 30.0), "goal_wait_s": (10.0, 0.0, 600.0),
+          "goal_waits": (6, -1, 100)}
 VIEW = (55.0, 18.0)                       # the camera's view angle (degrees) and how far ahead of the turning point it sits (cm)
 
 
@@ -46,7 +51,42 @@ def load_approach(path=None):
     data = _read(constants_file("approach.json") if path is None else path)
     return {"size_cm_px": _number(data, "size_cm_px", APPROACH["size_cm_px"], 100.0, 100000.0),
             "turn_short_deg": _number(data, "turn_short_deg", APPROACH["turn_short_deg"], 0.0, 10.0),
-            "camera_margin_cm": _number(data, "camera_margin_cm", APPROACH["camera_margin_cm"], 0.0, 50.0)}
+            "camera_margin_cm": _number(data, "camera_margin_cm", APPROACH["camera_margin_cm"], 0.0, 50.0),
+            "look_range_cm": _number(data, "look_range_cm", APPROACH["look_range_cm"], 30.0, 400.0)}
+
+
+# how the floor is searched, set by "Edit search": name -> (default, lowest, highest). The two switches are True/False
+SEARCH_NUMBERS = {"look_range_cm": (None, 30.0, 400.0), "skip_seen_cm": (70.0, 20.0, 200.0)}      # (None: approach.json's)
+SEARCH_SWITCHES = {"standing_only": False, "never_skip": False}
+
+
+def load_search(path):
+    data = _read(path)
+    values = {}
+    for name, (default, low, high) in SEARCH_NUMBERS.items():
+        default = load_approach()[name] if default is None else default
+        value = _number(data, name, None, -math.inf, math.inf)
+        values[name] = value if value is not None and low <= value <= high else default
+    for name, default in SEARCH_SWITCHES.items():
+        values[name] = data[name] if isinstance(data.get(name), bool) else default
+    return values
+
+
+def save_search(path, values):
+    Path(path).write_text(json.dumps(values, indent=2) + "\n", encoding="utf-8")
+
+
+def load_motion(path=None):
+    data = _read(constants_file("motion.json") if path is None else path)
+    values = {name: _number(data, name, float(default), low, high) for name, (default, low, high) in MOTION.items()}
+    for name in values:
+        if name.endswith("_pct") or name == "goal_waits":
+            values[name] = int(values[name])
+    return values
+
+
+def save_motion(path, values):
+    Path(path).write_text(json.dumps(values, indent=2) + "\n", encoding="utf-8")
 
 
 def load_goal(*paths):

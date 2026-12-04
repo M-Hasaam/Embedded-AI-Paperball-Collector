@@ -101,7 +101,7 @@ from typing import NamedTuple, Optional, Protocol          # noqa: E402
 
 from helpers.ball_distance import ball_angle_deg, turn_to_ball   # noqa: E402
 from helpers.moves import front_text                          # noqa: E402
-from helpers.calibration import load_approach              # noqa: E402
+from helpers.calibration import load_motion, load_approach              # noqa: E402
 from helpers.path_settings import BRAKE_CM, ROLL_AHEAD_CM, ROLL_LAG_CM, ROLL_MIN_CM      # noqa: E402
 
 NUMBERS = load_approach()              # the measured numbers of the approach, from calibration/approach.json
@@ -152,7 +152,7 @@ class Approach:
     TURN_SHORT_DEG = NUMBERS["turn_short_deg"]            # the car stops this much short of a turn (median of 106 logged turns): ask for this much more
     SENSOR_SEES_DEG = 10.0          # the sensor's reading is the ball's distance only with the ball this close to straight ahead
     ASSUMED_CM = 40.0               # distance used for a turn when neither the sensor nor the camera can say
-    SETTLE_S = 0.4
+    SETTLE_S = load_motion()["camera_settle_s"]
     FRAME_AFTER_S = 0.3
     READING_AFTER_S = 0.35
     BRAKE_ROLL_S = 0.6              # after stopping a fast drive: the car rolls on this long before it stands still
@@ -198,7 +198,10 @@ class Approach:
         self._started = 0.0                         # when this attempt began (the time limit is per attempt)
         self._verify_since = 0.0
         self.attempts = 0
+        self.search_turns = self.SEARCH_TURNS       # a look for a ball turns this many times at most (fewer where a ball is expected)
+        self.leave_search = None                     # callable: True once a ball is known elsewhere, so there is no need to turn on
         self._ready_since = float("-inf")           # when the last motion ended and the car stood still
+        self.no_ball_s = self.NO_BALL_S
         self._last_ball_seen = 0.0
         self._decisions = 0
         self._recoveries = 0                        # back-ups to find the ball again, in this attempt
@@ -362,6 +365,10 @@ class Approach:
         self.car.stop()
         self._ready_since, self._state = now + self.BRAKE_ROLL_S, "deciding"
 
+    def looking(self):
+        """Is the car standing, looking at the floor for what to do next (not driving, turning, picking or checking)?"""
+        return self.active and self._state == "deciding"
+
     def _tick_picking(self, now):
         self.player.tick(now)
         if self.player.active:
@@ -452,7 +459,7 @@ class Approach:
             self._last_ball_seen = now
         elif self._too_close(now, reading):
             return self._back_up_to_look(now, reading.cm)
-        elif now - max(self._last_ball_seen, self._ready_since, self._eyes_since) > self.NO_BALL_S:   # while standing, and seeing
+        elif now - max(self._last_ball_seen, self._ready_since, self._eyes_since) > self.no_ball_s:   # while standing, and seeing
             if self._recoveries and reading is not None and reading.cm is not None \
                     and reading.cm < self.spot.pick_max + self.IN_THE_WAY_CM:
                 return self.abort("something is closer than the ball")     # backed off, no ball, and still something there
@@ -499,20 +506,20 @@ class Approach:
     def _search(self, now):
         """Turn a step to the left and look again; after once round there is no ball to be had. The car does not drive off to
         look elsewhere."""
-        if self._searched >= self.SEARCH_TURNS:
+        if self._searched >= self.search_turns or (self._searched and self.leave_search is not None and self.leave_search()):
             return self.abort("no more balls")
         self._searched += 1
         self._log_result()
         self._log_scene(now, None, self.world.reading())
         self.log.append(f"no ball in view: looking for a ball, turning left {self.SEARCH_STEP_DEG:g} deg "
-                        f"(turn {self._searched} of {self.SEARCH_TURNS})")
+                        f"(turn {self._searched} of {self.search_turns})")
         before = self.world.telemetry()
         if not self.car.start_turn(self.SEARCH_STEP_DEG):
             return self.abort("could not start the turn", show=False)
         self._motion = ("turn", self.SEARCH_STEP_DEG, before)
         self._started = self._last_ball_seen = now          # the time limit is for getting to a ball, not for looking
         self._drove_forward, self._last_ball = False, None
-        self._state, self.status = "moving", f"Looking for a ball: turn {self._searched} of {self.SEARCH_TURNS}"
+        self._state, self.status = "moving", f"Looking for a ball: turn {self._searched} of {self.search_turns}"
 
     # -- the decision table: returns (action, value, speed, why) --
     def _decide(self, ball, r):
