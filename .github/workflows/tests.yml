@@ -27,6 +27,13 @@ jobs:
           cache: pip
           cache-dependency-path: Dashboard/requirements.txt
       - run: pip install -r Dashboard/requirements.txt
+      # the layout tests open windows up to 1510 x 875: the runner's own screen is smaller than that
+      - name: Enlarge the screen
+        shell: powershell
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
       - run: python tools/run_tests.py --all
       - uses: actions/upload-artifact@v4
         if: failure()
