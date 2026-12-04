@@ -7,8 +7,9 @@
 //   py camera_serial.py tcp:192.168.4.1:8080
 //
 // Frame format from the camera: A5 5A C3 3C | uint32 length (little-endian) | JPEG bytes.
-// The bridge re-assembles whole frames, drops any frame that is already out of date
-// (a newer one is waiting), and forwards the rest unchanged.
+// The bridge re-assembles whole frames and forwards them unchanged. Reading the camera never waits for WiFi: loop()
+// (core 1) only reads, a second task (core 0) only sends. While a frame is being sent, newer ones are skipped whole,
+// so a busy or crowded WiFi lowers the frame rate but does not damage pictures.
 #include <WiFi.h>
 
 const char *AP_SSID = "ESP32-BRIDGE";
@@ -17,13 +18,17 @@ const char *AP_PASS = "12345678";  // at least 8 characters
 #define CAM_BAUD 3000000
 #define RX_PIN 34  // connect to ESP32-CAM U0T (GPIO34 is input-only, which is fine for receiving)
 #define TX_PIN 17  // not used
-#define MAX_FRAME 60000
+#define MAX_FRAME 55000  // two of these are kept: one being received, one being sent
 #define TCP_PORT 8080
 #define MAGIC 0xA55AC33Cu
 
 WiFiServer server(TCP_PORT);
 WiFiClient client;
-static uint8_t frameBuf[MAX_FRAME];
+static uint8_t *frameBuf = nullptr;         // being filled from the camera
+static uint8_t *sendBuf = nullptr;          // being sent: belongs to the sender task while sendLen > 0
+static volatile uint32_t sendLen = 0;
+static volatile bool viewerOn = false;      // the client itself is touched by the sender task only
+static TaskHandle_t senderTask = nullptr;
 static uint8_t rxTmp[2048];
 
 enum State { S_SYNC, S_LEN, S_BODY };
@@ -111,17 +116,45 @@ static void finishFrame() {
   }
   lastGoodMs = millis();
   framesIn++;
-  if (!(client && client.connected())) return;
-
-  // If another whole frame is already waiting, this one is stale: skip it to stay low-latency.
-  if (Serial2.available() > (int)need) {
+  if (!viewerOn) return;
+  if (sendLen != 0) {  // the last one is still going out: skip this one whole
     framesDropped++;
     return;
   }
-  const uint8_t hdr[8] = {0xA5, 0x5A, 0xC3, 0x3C, lenBytes[0], lenBytes[1], lenBytes[2], lenBytes[3]};
-  client.write(hdr, sizeof(hdr));
-  client.write(frameBuf, need);
-  framesSent++;
+  uint8_t *t = sendBuf;
+  sendBuf = frameBuf;
+  frameBuf = t;
+  __sync_synchronize();  // the buffer is handed over before the sender is told
+  sendLen = need;
+  xTaskNotifyGive(senderTask);
+}
+
+// Takes viewers and sends them frames. It may wait for WiFi as long as it likes: the camera is read on the other core.
+static void sender(void *) {
+  for (;;) {
+    if (!client || !client.connected()) {
+      viewerOn = false;
+      WiFiClient c = server.available();
+      if (c) {
+        client = c;
+        client.setNoDelay(true);
+        Serial.println("viewer connected");
+      }
+    }
+    viewerOn = client && client.connected();
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
+    uint32_t n = sendLen;
+    if (n == 0) continue;
+    if (viewerOn) {
+      const uint8_t hdr[8] = {0xA5, 0x5A, 0xC3, 0x3C, (uint8_t)n, (uint8_t)(n >> 8), (uint8_t)(n >> 16), (uint8_t)(n >> 24)};
+      if (client.write(hdr, sizeof(hdr)) == sizeof(hdr) && client.write(sendBuf, n) == n) {
+        framesSent++;
+      } else {
+        client.stop();  // a part-sent frame would garble the stream: the viewer reconnects
+      }
+    }
+    sendLen = 0;
+  }
 }
 
 // Process a block of received bytes entirely from memory.
@@ -169,6 +202,13 @@ void setup() {
   Serial.println();
   Serial.println("--- ESP32 WiFi bridge ---");
 
+  frameBuf = (uint8_t *)malloc(MAX_FRAME);
+  sendBuf = (uint8_t *)malloc(MAX_FRAME);
+  if (!frameBuf || !sendBuf) {
+    Serial.println("not enough memory for the frame buffers");
+    delay(5000);
+    ESP.restart();
+  }
   startCamUart(RX_PIN);
 
   WiFi.mode(WIFI_AP);
@@ -177,6 +217,7 @@ void setup() {
   WiFi.setSleep(false);
   server.begin();
   server.setNoDelay(true);
+  xTaskCreatePinnedToCore(sender, "sender", 4096, nullptr, 1, &senderTask, 0);
 
   Serial.printf("WiFi '%s' (password %s), connect to %s:%d\n", AP_SSID, AP_PASS, WiFi.softAPIP().toString().c_str(), TCP_PORT);
 }
@@ -219,15 +260,6 @@ void loop() {
     int p = scanPins();
     startCamUart(p >= 0 ? p : rxPin);
   }
-  if (!client || !client.connected()) {
-    WiFiClient c = server.available();
-    if (c) {
-      client = c;
-      client.setNoDelay(true);
-      Serial.println("viewer connected");
-    }
-  }
-
   int avail = Serial2.available();
   if (avail > 0) {
     size_t n = Serial2.read(rxTmp, min((size_t)avail, sizeof(rxTmp)));
@@ -248,8 +280,8 @@ void loop() {
 
   if (millis() - lastStats > 2000) {
     Serial.printf("[BRIDGE] raw=%u in=%u sent=%u dropped=%u bad=%u viewer=%s clients_on_ap=%d heap=%u\n", rawBytes, framesIn, framesSent, framesDropped, framesBad,
-                  (client && client.connected()) ? "yes" : "no", WiFi.softAPgetStationNum(), ESP.getFreeHeap());
-    Serial.printf("[UART] errors none/data_break/parity/fifo_ovf/frame/buf_ovf = %u/%u/%u/%u/%u/%u  first bytes:", uartErr[0], uartErr[1], uartErr[2],
+                  viewerOn ? "yes" : "no", WiFi.softAPgetStationNum(), ESP.getFreeHeap());
+    Serial.printf("[UART] errors none/break/buf_full/fifo_ovf/frame/parity = %u/%u/%u/%u/%u/%u  first bytes:", uartErr[0], uartErr[1], uartErr[2],
                   uartErr[3], uartErr[4], uartErr[5]);
     for (int k = 0; k < snapN; k++) Serial.printf(" %02X", snap[k]);
     Serial.println();
