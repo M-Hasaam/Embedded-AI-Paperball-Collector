@@ -1,12 +1,12 @@
 {
   "drive_speed_pct": 100,
-  "turn_speed_pct": 90,
+  "turn_speed_pct": 50,
   "confirm_turn_speed_pct": 40,
   "turn_quiet_s": 0.15,
   "turn_settle_s": 0.2,
   "drive_settle_s": 0.25,
   "camera_settle_s": 0.25,
   "no_ball_s": 1.5,
-  "goal_wait_s": 10,
+  "goal_wait_s": 10.0,
   "goal_waits": 6
 }

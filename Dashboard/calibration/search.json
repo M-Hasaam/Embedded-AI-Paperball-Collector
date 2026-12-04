@@ -1,0 +1,6 @@
+{
+  "look_range_cm": 100.0,
+  "skip_seen_cm": 70.0,
+  "standing_only": false,
+  "never_skip": false
+}
