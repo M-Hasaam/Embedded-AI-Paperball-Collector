@@ -7,7 +7,8 @@
 #include <VL53L0X.h>   // Arduino library "VL53L0X" by Pololu (Library Manager)
 #include <math.h>
 #include "gyro_still.h" // decides from the readings whether the car really stands still (for the gyro's zero point)
-#include "drive_wheels.h" // how far a straight drive has gone when the two wheel counts differ
+#include "drive_wheels.h"
+#include "encoder_filter.h" // how far a straight drive has gone when the two wheel counts differ
 #include "tof_recover.h" // getting the gripper's distance sensor going again after a loose plug
 
 // HC-SR04 ultrasonic sensor pins.
@@ -135,7 +136,6 @@ const int ENCODER_RIGHT_PIN = 3;   // GPIO 3 is a strapping pin: if the board fa
 const int ENCODER_SLOTS_PER_REV = 40;             // 40 pulses per turn (checked: 5 hand turns = 199-201 pulses on each wheel)
 const float WHEEL_DIAMETER_CM = 7.0f;             // measured; 100 cm of travel gives about 182-186 pulses = 0.55 cm per pulse
 const float ENCODER_CM_PER_TICK = 3.14159265f * WHEEL_DIAMETER_CM / ENCODER_SLOTS_PER_REV;
-const unsigned long ENCODER_DEBOUNCE_US = 300;    // ignore pulses closer together than this (noise)
 const unsigned long ENCODER_NOTIFY_INTERVAL_MS = 200;
 const char* ENCODER_CHAR_UUID = "33445566-7788-99AA-BBCC-DDEEFF001122";
 
@@ -159,11 +159,16 @@ volatile uint32_t pulseWriteL = 0, pulseWriteR = 0;   // pulses recorded so far;
 unsigned long lastEncoderNotify = 0;
 long lastEncoderLeftTicks = 0, lastEncoderRightTicks = 0;
 
+// What encoder_filter.h needs to know: motors() keeps the first two, command K sets the third.
+volatile bool motorsPowered = false;
+volatile unsigned long motorsOffMs = 0;
+volatile bool countIdlePulses = false;      // K1: count with the motors off too (turning the wheels by hand)
+
 // A single-channel encoder cannot sense direction, so the sign comes from the motor command.
 void IRAM_ATTR encoderLeftIsr() {
   unsigned long now = micros();
   unsigned long gap = now - encoderLeftLastUs;
-  if (gap < ENCODER_DEBOUNCE_US) { encoderLeftRejected++; return; }
+  if (!pulseIsReal(gap, motorsPowered, millis() - motorsOffMs, countIdlePulses)) { encoderLeftRejected++; return; }
   encoderLeftLastUs = now;
   if (gap < encoderLeftMinGapUs) encoderLeftMinGapUs = gap;
   if (gap < 200000UL && gap > encoderLeftMaxGapUs) encoderLeftMaxGapUs = gap;   // ignore the gap after standing still
@@ -175,7 +180,7 @@ void IRAM_ATTR encoderLeftIsr() {
 void IRAM_ATTR encoderRightIsr() {
   unsigned long now = micros();
   unsigned long gap = now - encoderRightLastUs;
-  if (gap < ENCODER_DEBOUNCE_US) { encoderRightRejected++; return; }
+  if (!pulseIsReal(gap, motorsPowered, millis() - motorsOffMs, countIdlePulses)) { encoderRightRejected++; return; }
   encoderRightLastUs = now;
   if (gap < encoderRightMinGapUs) encoderRightMinGapUs = gap;
   if (gap < 200000UL && gap > encoderRightMaxGapUs) encoderRightMaxGapUs = gap;
@@ -437,6 +442,9 @@ void motors(int lu, int ld, int ru, int rd) {
   // Remember each side's direction for the encoders (kept while stopped so coasting counts the same way).
   if (lu || ld) encoderLeftDir = lu ? 1 : -1;
   if (ru || rd) encoderRightDir = ru ? 1 : -1;
+  bool powered = lu || ld || ru || rd;
+  if (!powered && motorsPowered) motorsOffMs = millis();
+  motorsPowered = powered;
 
   bool turning = (lu && rd) || (ld && ru);   // the two sides run in opposite directions: turning on the spot
   int signature = (lu ? 1 : 0) | (ld ? 2 : 0) | (ru ? 4 : 0) | (rd ? 8 : 0);
@@ -701,6 +709,13 @@ void handleCommand(String message) {
     } else {
       Serial.println("Invalid wheel command. Use: W1 4 15");
     }
+    return;
+  }
+
+  // Encoder filter bypass: K1 = count pulses with the motors off too (testing by hand), K0 = ignore them (as at start-up).
+  if (message.charAt(0) == 'K' && message.length() == 2 && (message.charAt(1) == '0' || message.charAt(1) == '1')) {
+    countIdlePulses = (message.charAt(1) == '1');
+    Serial.printf("Pulses with the motors off: %s\n", countIdlePulses ? "counted" : "ignored");
     return;
   }
 

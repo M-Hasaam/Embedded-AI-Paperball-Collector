@@ -6263,7 +6263,7 @@ class Dashboard:
         wrow.pack(fill="x")
         tk.Label(wrow, textvariable=self.enc_wheels_var, bg=CARD, fg=MUTED, font=(FONT, 10)).pack(side="left")
         self._button(wrow, "Reset to 0", self._reset_encoders).pack(side="right")
-        tk.Checkbutton(wrow, text="Count when stopped", variable=self.count_idle_var, bg=CARD, fg=MUTED, selectcolor=CARD_HI,
+        tk.Checkbutton(wrow, text="Count when stopped", variable=self.count_idle_var, command=self._send_count_idle, bg=CARD, fg=MUTED, selectcolor=CARD_HI,
                        activebackground=CARD, activeforeground=TEXT, highlightthickness=0, bd=0, takefocus=0,
                        font=(FONT, 9), cursor="hand2").pack(side="right", padx=6)
 
@@ -7075,6 +7075,7 @@ class Dashboard:
                 self._post(self._send_straight)   # and the straight-drive checkbox
                 self._post(self._send_guard)      # and the overload guard settings
                 self._post(self._send_wheel_rule)  # and which wheel counter to trust
+                self._post(self._send_count_idle)
                 self._post(self._reset_elbow_bypass)   # and the elbow limit is on (a bypass never survives a reconnect)
                 self._post(self._reset_guard_bypass)   # and so is the distance guard of hand driving
                 self._post(lambda s=time.monotonic() - started: self.car_text.set(f"Connected to AI_Car ({s:.1f} s)"))
@@ -7522,6 +7523,10 @@ class Dashboard:
         except OSError:
             pass
         self._send_wheel_rule()
+
+    def _send_count_idle(self):
+        """The car ignores pulses while its motors are off, unless told to count them (K1)."""
+        self._send(f"K{int(self.count_idle_var.get())}")
 
     def _send_wheel_rule(self):
         self._send(self.path_settings.wheel_command())
