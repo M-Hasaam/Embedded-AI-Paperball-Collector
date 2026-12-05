@@ -2,7 +2,7 @@
   "slow_within_cm": 20.0,
   "fast_pct": 100,
   "slow_pct": 50,
-  "arrive_cm": 3.0,
+  "arrive_cm": 8.0,
   "turn_within_deg": 2.0,
   "turn_extra_deg": 1.0,
   "trust": "left",
