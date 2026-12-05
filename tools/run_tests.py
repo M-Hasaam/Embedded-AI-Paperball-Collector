@@ -3,10 +3,12 @@
     python tools/run_tests.py           the quick tests that match what you changed (against the last commit)
     python tools/run_tests.py --quick   every quick test
     python tools/run_tests.py --all     everything, the slow simulation runs too (before pushing; CI runs this)
-    python tools/run_tests.py --hook    for Claude Code's Stop hook: silent when nothing fails
+    python tools/run_tests.py --hook    for Claude Code's Stop hook: silent when nothing fails, and does nothing when no file
+                                        has changed since it last passed
 
 Each test file runs on its own, several at once. The full output of each is in .test-logs/."""
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -19,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DASHBOARD = ROOT / "Dashboard"
 TESTS = DASHBOARD / "tests"
 LOGS = ROOT / ".test-logs"
+PASSED = LOGS / "hook-passed.txt"       # what the hook last tested with success
 SLOW = ("test_sim_dashboard", "test_sim_end_to_end", "test_sim_obstacle_runs", "test_sim_speed", "test_arena_dashboard",
         "test_search_memory_runs")       # whole simulated runs: minutes
 TIMEOUT_S = 1800
@@ -56,6 +59,17 @@ def tests_for(files):
     return sorted(chosen & set(every_test()))
 
 
+def fingerprint(files):
+    """A hash of the changed dashboard files as they are now: the same one means there is nothing new to test."""
+    digest = hashlib.sha256()
+    for name in sorted(set(files)):
+        if not name.startswith("Dashboard/") or name.endswith(".md") or name.startswith("Dashboard/data/"):
+            continue
+        path = ROOT / name
+        digest.update(name.encode("utf-8") + b"\0" + (path.read_bytes() if path.is_file() else b"deleted") + b"\0")
+    return digest.hexdigest()
+
+
 def run(name):
     """(name, passed, the lines saying what failed)."""
     log = LOGS / f"{name}.log"
@@ -88,13 +102,18 @@ def main():
                 return 0
         except ValueError:
             pass
+    seen = None
     if args.all:
         names = every_test()
     elif args.quick:
         names = [name for name in every_test() if name not in SLOW]
     else:
-        names = tests_for(changed_files())
+        files = changed_files()
+        names = tests_for(files)
         if args.hook:
+            seen = fingerprint(files)
+            if PASSED.is_file() and PASSED.read_text(encoding="utf-8") == seen:
+                return 0
             names = [name for name in names if name not in SLOW]
     if not names:
         if not args.hook:
@@ -106,6 +125,8 @@ def main():
         results = list(pool.map(run, names))
     failed = [(name, why) for name, passed, why in results if not passed]
     if not failed:
+        if seen is not None:
+            PASSED.write_text(seen, encoding="utf-8")
         if not args.hook:
             print(f"passed: {len(names)} test files")
         return 0
