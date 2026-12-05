@@ -107,7 +107,7 @@ class TheFolderTest(unittest.TestCase):
         self.assertEqual((Approach.SIZE_CM_PX, Approach.TURN_SHORT_DEG, Approach.CAMERA_MARGIN_CM), (3000.0, 1.0, 5.0))
 
     def test_the_car_dimensions_are_the_default_ones(self):
-        self.assertEqual(load_dims(FOLDER / "car_dims.json"), CarDims())
+        self.assertEqual(load_dims(FOLDER / "car_dims.json"), CarDims(length=40.0))   # the arm counts when it turns
         self.assertEqual((FOV_DEG, CAMERA_AHEAD_CM), (CarDims().fov, CarDims().camera))
 
     def test_the_moved_files_can_be_read(self):

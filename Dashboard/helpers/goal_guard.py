@@ -19,11 +19,13 @@ class GoalGuardCar:
 
     def __init__(self, car, fence, on_block):
         self.car, self.fence, self.on_block = car, fence, on_block
+        self.why = ""                # why the last drive was not started, for the log
 
     def __getattr__(self, name):
         return getattr(self.car, name)
 
     def start_drive(self, cm, speed, assist):
+        self.why = ""
         fence = self.fence()
         if fence is not None:
             if speed > SLOW_PCT:
@@ -33,10 +35,14 @@ class GoalGuardCar:
                 speed = SLOW_PCT
             room = self._room(fence, cm, OVERSHOOT_CM)
             if room < min(abs(cm), LEAST_DRIVE_CM) - 1e-9:
+                self.why = f"only {max(room, 0.0):.1f} cm of room before {fence.limited_by(self.car.position(), cm)}"
                 self.on_block()
                 return False
             cm = self._cut(cm, room)
-        return self.car.start_drive(cm, speed, assist)
+        started = self.car.start_drive(cm, speed, assist)
+        if not started:
+            self.why = "the car did not take the command (not connected, or a path is running)"
+        return started
 
     def _room(self, fence, cm, past):
         """How far of this drive may be asked for, leaving `past` cm to run on beyond it."""

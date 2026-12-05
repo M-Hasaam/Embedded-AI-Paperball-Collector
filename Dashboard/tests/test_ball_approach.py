@@ -531,11 +531,14 @@ class ApproachTest(unittest.TestCase):
         self.assertEqual(self.player.started, [])
 
     def test_something_closer_than_the_ball_stops(self):
-        for r, c in ((30, 60), (10, 40)):
-            self.setUp()
-            self.go(r, camera=c)
-            self.assertFalse(self.approach.active, msg=f"{r}/{c}")
-            self.assertIn("closer", self.approach.status)
+        self.go(30, camera=60)
+        self.assertFalse(self.approach.active)
+        self.assertIn("closer", self.approach.status)
+
+    def test_something_under_the_camera_and_a_ball_seen_beyond_it_backs_off_to_see(self):
+        self.go(10, camera=40)
+        self.assertTrue(self.approach.active)
+        self.assertLess(self.drives()[0][1], 0)
 
     def test_beam_beyond_the_ball_uses_the_camera(self):
         self.go(50, camera=30)
@@ -877,11 +880,13 @@ class ApproachTest(unittest.TestCase):
 
     def test_something_still_close_after_backing_up_ends_it_as_something_in_the_way(self):
         self.hop_then_lose_the_ball(25.0)
-        self.advance(4.5)                                             # it backs up to look
-        self.car.finish_motion()
-        self.world.reading_value = Reading(25.0, self.now)
+        for _ in range(3):                                            # it backs up to look, three times over
+            self.advance(4.5)
+            self.car.finish_motion()
+            self.world.reading_value = Reading(25.0, self.now)
         self.advance(4.5)
         self.assertEqual(self.approach.status, "Stopped: something is closer than the ball")
+        self.assertEqual(sum(1 for d in self.drives() if d[1] < 0), 3)
         self.assertEqual(self.searches(), [])
 
     def test_it_gives_up_after_backing_up_three_times(self):

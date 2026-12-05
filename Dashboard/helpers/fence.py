@@ -43,6 +43,19 @@ class Fence:
             most = min(most, self._short_of_solids(pose, cm), key=abs)
         return most
 
+    def limited_by(self, pose, cm):
+        """What cuts a drive of `cm` from `pose` shortest, in words for the log."""
+        parts = []
+        if self.goal is not None:
+            parts.append((abs(allowed_drive(pose, cm, self.goal, self.dims)), "the goal area"))
+        if self.area is not None:
+            parts.append((abs(self.area.allowed_drive(pose, cm, self.dims)), "the work area's edge"))
+        if self.marks:
+            parts.append((abs(obstacles.allowed_drive(self.marks, pose, cm, self.dims)), "a seen obstacle (red line)"))
+        if self.solids:
+            parts.append((abs(self._short_of_solids(pose, cm)), "a listed obstacle"))
+        return min(parts)[1] if parts else "nothing"
+
     def _short_of_solids(self, pose, cm):
         """How much of a straight drive keeps the car's body off the known obstacles, checked every 2 cm."""
         x, y, heading = pose

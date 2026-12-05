@@ -106,6 +106,38 @@ class PathDriveTest(unittest.TestCase):
         self.assertLess(self.off((0.0, 80.0)), 3.0)
         self.assertEqual(self.finished, [True])
 
+    def test_after_turning_it_looks_again_and_aims_from_the_corrected_place(self):
+        looked = []
+
+        def look(now, key):                      # the look after the turn finds the car 10 cm off to the side
+            if key[0] == "turned" and not looked:
+                looked.append(key)
+                self.tracker.y += 10.0
+            return False
+
+        self.runner.look = look
+        self.run_path([(60.0, 0.0)])
+        self.assertEqual(len(looked), 1)
+        self.assertIn("AIM again", self.log())
+        self.assertLess(self.off((60.0, 0.0)), 3.5)
+
+    def test_in_an_arena_a_point_just_behind_is_backed_to_without_turning_round(self):
+        self.runner.close_quarters = lambda: True
+        self.run_path([(0.0, -18.0)], label="Bring back")
+        self.assertEqual(self.car.turns, [])
+        self.assertLess(self.car.drives[0][0], 0)
+        self.assertLess(self.off((0.0, -18.0)), 3.0)
+
+    def test_in_an_arena_a_search_point_is_near_enough_when_the_travel_is_loose(self):
+        self.runner.loose = True
+        steps = [["goto", 0.0, 10.0], ["turn_to", 0.0]]              # as Collect's travel is made
+        self.assertTrue(self.runner.start(steps, "Bring back", self.car.now, path=True))
+        for _ in range(100):
+            self.car.now = round(self.car.now + 0.05, 2)
+            self.runner.tick(self.car.now, 0.0)
+        self.assertFalse(self.runner.active)
+        self.assertEqual(self.car.drives, [])
+
     def test_a_near_point_is_driven_slowly_in_one_go(self):
         self.run_path([(0.0, 18.0)])
         self.assertEqual(self.car.drives, [(18.0, 50, 1)])
