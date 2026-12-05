@@ -1553,8 +1553,9 @@ class PathWindow:
             for a, b in arena.edges:
                 ends = [(int(x * 3), int(height - y * 3)) for x, y in (arena.nodes[a], arena.nodes[b])]
                 cv2.line(base, ends[0], ends[1], (70, 150, 90), 1, cv2.LINE_AA)
-            for x, y in arena.nodes:
-                cv2.circle(base, (int(x * 3), int(height - y * 3)), 3, (25, 100, 45), -1, cv2.LINE_AA)
+            for (x, y), turn in zip(arena.nodes, arena.turns):          # small orange: the car can only pass, not turn there
+                cv2.circle(base, (int(x * 3), int(height - y * 3)), 4 if turn else 2, (25, 100, 45) if turn else (255, 140, 0),
+                           -1, cv2.LINE_AA)
             corners = [(0.0, arena.length), (arena.width, arena.length), (0.0, 0.0)]           # top left, top right, bottom left
             source = np.float32([(0, 0), (base.shape[1], 0), (0, base.shape[0])])
             target = np.float32([px(*site.to_map(corner)) for corner in corners])
