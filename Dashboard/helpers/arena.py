@@ -12,10 +12,10 @@ import numpy as np
 DARK = 80                       # grey below this is tape
 FAINT = 105                     # far-off thin tape can look this light
 SIZE_PART = (1.5e-5, 4e-3)      # a tape corner covers between these parts of the picture
-MOST_FILL = 0.62                # an L leaves much of its outline empty
+MOST_FILL = 0.65                # an L leaves much of its outline empty (small, thick-armed ones reach 0.64)
 RING_BRIGHT = 120               # the floor round a tape corner is lighter than this (median grey)
 ARM_COVER = 0.8                 # this much of each arm's side is tape
-ARM_OFF_DEG = 15.0              # an arm may point this far off the edge to the next corner
+ARM_OFF_DEG = 20.0              # an arm may point this far off the edge to the next corner (tape is stuck by hand)
 MOST_CANDIDATES = 30
 SAME_PX = 8.0                   # two L shapes with corners this close are the same piece of tape
 MARKER_IDS = (0, 1, 2, 3)       # far left, far right, near right, near left
