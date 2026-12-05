@@ -5664,6 +5664,7 @@ class Dashboard:
         self.detect_status_var = tk.StringVar(value="")
         self.detect_conf_var = tk.StringVar(value="50%")
         self.lines_var = tk.BooleanVar(value=False)       # "Distance lines": the reversing-camera guide lines, off until ticked
+        self.marker_var = tk.BooleanVar(value=True)       # "Detect ArUco": outline the marker in the picture
         self.distance_model = self.grab_spot = None       # the camera distance calibration and the taught grab spot (if saved)
         startup_problems = []
         for what, load, path, error in (("distance_model", load_model, CALIB_FILE, CalibrationError),
@@ -6498,9 +6499,14 @@ class Dashboard:
             selectcolor=CARD_HI, activebackground=CARD, activeforeground=TEXT, highlightthickness=0, bd=0, takefocus=0,
             anchor="w", font=(FONT, 9), cursor="hand2",
         ).pack(side="left", padx=(8, 0))
+        tk.Checkbutton(
+            det_row1, text="Detect ArUco", variable=self.marker_var, command=self._redraw_camera, bg=CARD, fg=TEXT,
+            selectcolor=CARD_HI, activebackground=CARD, activeforeground=TEXT, highlightthickness=0, bd=0, takefocus=0,
+            anchor="w", font=(FONT, 9), cursor="hand2",
+        ).pack(side="left", padx=(8, 0))
         tk.Label(det_row1, text="confidence", bg=CARD, fg=MUTED, font=(FONT, 9)).pack(side="left", padx=(8, 4))
         conf_scale = self._scale(det_row1, 25, 90, 50, self._detect_conf_changed, thin=True)
-        conf_scale.configure(length=100)
+        conf_scale.configure(length=84)
         conf_scale.pack(side="left")
         tk.Label(det_row1, textvariable=self.detect_conf_var, bg=CARD, fg=ACCENT, font=(FONT, 9, "bold"), width=4).pack(side="left")
         self._button(det_row2, "Test on a photo...", self._test_photo_dialog).pack(side="left")
@@ -6536,11 +6542,12 @@ class Dashboard:
                     rgb = draw_detections(rgb, result[1])
                 self.detect_status_var.set(summarize(result[1], result[2]))
         if not showing_photo:
+            # looked for before anything is drawn: a distance line across the marker hides it from the detector
+            found = find_marker(rgb, 0.0) if self.marker_var.get() else None
             if self.lines_var.get() and self.distance_model is not None:
                 rgb = draw_guides(rgb, self.distance_model)
             if self.collect_window is not None and self.grab_spot is not None:
                 rgb = draw_spot_marker(rgb, self.grab_spot.x_ratio)
-            found = find_marker(rgb, 0.0)                    # the calibration marker, on whichever tab
             if found is not None:
                 rgb = draw_marker(rgb, found)
         w, h = self.video.winfo_width(), self.video.winfo_height()
@@ -6558,6 +6565,10 @@ class Dashboard:
             kb = len(self.camera.last_jpeg or b"") / 1000
         # Link speed = frame size x FPS: big (detailed / close-up) frames mean few FPS on the same link.
         self.cam_info.configure(text=f"{iw}×{ih}  ·  {kb:.0f} KB/frame  ·  link {self.camera.link_kbps:.0f} KB/s")
+
+    def _redraw_camera(self):
+        """The same frame is drawn again, so that a ticked box shows at once even if no new picture comes."""
+        self.last_frame_id = None
 
     # ---- the trained paper-ball model ----------------------------------
     def _detect_toggled(self):
