@@ -75,13 +75,15 @@ class MarkerCalibration:
     LOST_S = 5.0
     MIN_POINTS, MAX_STOPS = 3, 30
     MAX_OFFSET_CM = 6.0                        # between the front sensor and the camera lens (the lens is about 4 cm ahead)
-    FIT_TRAVEL_CM, FIT_OFF_CM = 80.0, 6.0      # a wheel is corrected only from this much travel that agrees this well
+    FIT_TRAVEL_CM = 80.0                       # a wheel is corrected only from this much travel that can be believed ...
+    STEP_OFF_CM, STEP_OFF_SHARE = 4.0, 0.25    # ... a step off by more than both of these is not
     SPEED_RUNS = ((100, 100.0), (50, 80.0))    # percent, longest run toward the wall (cm)
     SPEED_END_CM, SPEED_MIN_CM = 60.0, 40.0    # the runs end no nearer than this; a shorter one measures nothing
     SPEED_STOP_CM = 40.0                       # the sensor reading less during a run: stop at once
 
-    def __init__(self, world, car, first_cm, save=None):
+    def __init__(self, world, car, first_cm, save=None, end_cm=END_CM):
         self.world, self.car, self.first_cm, self.save = world, car, float(first_cm), save
+        self.END_CM = float(end_cm)            # how far back from the marker this run goes
         self.active, self.ok, self.status, self.log = False, None, "Not started", []
         self.samples, self.model, self.factors, self.speeds = [], None, (None, None), {}
 
@@ -243,15 +245,24 @@ class MarkerCalibration:
         return -slope if -slope > 1.0 else None
 
     def _wheel_factor(self, index, name):
-        points = [(real, p[index]) for real, *p in self._wheel_points]
-        if len(points) < 2 or max(real for real, _ in points) < self.FIT_TRAVEL_CM:
+        """cm driven per cm counted, from the steps between sensor points; a step where the count jumps or stops is left out."""
+        points = [(0.0, 0.0)] + [(real, p[index]) for real, *p in self._wheel_points]
+        steps = [(b[0] - a[0], b[1] - a[1]) for a, b in zip(points, points[1:])]
+        good = [(real, c) for real, c in steps
+                if real > 0 and c > 0 and abs(c - real) <= max(self.STEP_OFF_CM, self.STEP_OFF_SHARE * real)]
+        if len(good) < len(steps):
+            self.log.append(f"{name} wheel: {len(steps) - len(good)} of {len(steps)} steps left out (the count did not "
+                            "follow the distance)")
+        if len(good) * 3 < len(steps) * 2:
+            self.log.append(f"{name} wheel: its counts do not follow the distance: check this encoder")
+            return None
+        real, counted = sum(r for r, _ in good), sum(c for _, c in good)
+        if len(good) < 2 or real < self.FIT_TRAVEL_CM:
             self.log.append(f"{name} wheel: not enough sensor points to correct it")
             return None
-        square = sum(c * c for _, c in points)
-        factor = sum(real * c for real, c in points) / square if square else 0.0
-        off = max(abs(real - factor * c) for real, c in points)
-        if not 0.8 <= factor <= 1.25 or off > self.FIT_OFF_CM:
-            self.log.append(f"{name} wheel: its counts do not follow the distance (off by up to {off:.0f} cm): check this encoder")
+        factor = real / counted
+        if not 0.8 <= factor <= 1.25:
+            self.log.append(f"{name} wheel: {factor:.3f} is not believable: check this encoder")
             return None
         self.log.append(f"{name} wheel: {factor:.3f} cm driven per cm counted")
         return factor

@@ -52,9 +52,9 @@ class Rig:
         return tuple(self.counts)
 
 
-def run(rig):
+def run(rig, end_cm=250.0):
     saved = []
-    cal = MarkerCalibration(rig, rig, 30.0, save=lambda *result: saved.append(result))
+    cal = MarkerCalibration(rig, rig, 30.0, save=lambda *result: saved.append(result), end_cm=end_cm)
     cal.start(rig.now)
     while cal.active and rig.now < 600.0:
         rig.now += 0.1
@@ -64,6 +64,11 @@ def run(rig):
 
 
 class MarkerCalibrationTest(unittest.TestCase):
+    def test_it_reverses_only_as_far_as_asked(self):
+        cal, _ = run(Rig(), end_cm=160.0)
+        self.assertTrue(cal.ok, cal.log)
+        self.assertAlmostEqual(cal.samples[-1][0], 160.0, delta=3.0)
+
     def test_it_reverses_to_250_and_corrects_the_camera_and_the_wheels(self):
         rig = Rig()
         cal, saved = run(rig)
@@ -97,6 +102,15 @@ class MarkerCalibrationTest(unittest.TestCase):
         self.assertTrue(cal.ok, cal.log)
         self.assertLess(max(farthest), 255.0)
         self.assertAlmostEqual(cal.samples[-1][0], 250.0, delta=4.0)
+
+    def test_one_jump_in_a_wheel_count_does_not_change_its_correction(self):
+        class Jumps(Rig):
+            def advance(self, dt):
+                super().advance(dt)
+                if self.at > 150.0 and not getattr(self, "jumped", False):
+                    self.jumped, self.counts[0] = True, self.counts[0] - 14.0      # (backing, the counts fall)
+        _, saved = run(Jumps())
+        self.assertAlmostEqual(saved[0][1][0], 1.0 / 0.9, places=3)
 
     def test_a_marker_too_far_to_be_seen_ends_it_with_the_points_so_far(self):
         rig = Rig()

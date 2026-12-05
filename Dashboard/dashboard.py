@@ -3580,8 +3580,12 @@ class CollectWindow:
         marker_row.pack(fill="x", padx=12, pady=2)
         self.marker_button = app._button(marker_row, "Full calibration with marker", self._marker_dialog)
         self.marker_button.pack(side="left")
-        tk.Label(marker_row, text="marker flat on a wall, the distance above typed; 2.5 m clear behind", bg=BG, fg=MUTED,
-                 font=(FONT, 9)).pack(side="left", padx=8)
+        tk.Label(marker_row, text="reverse to (cm from the marker)", bg=BG, fg=TEXT, font=(FONT, 9)).pack(side="left", padx=(8, 0))
+        self.back_var = tk.StringVar(master=win, value=f"{MarkerCalibration.END_CM:g}")
+        tk.Entry(marker_row, textvariable=self.back_var, width=6, bg=CARD, fg=TEXT, insertbackground=TEXT,
+                 relief="flat").pack(side="left", padx=6)
+        tk.Label(marker_row, text="marker flat on a wall; speeds need 150 or more", bg=BG, fg=MUTED,
+                 font=(FONT, 9)).pack(side="left")
         label("Or by hand: put the ball at a measured distance from the lens, type it, Record. Do three or more different "
               "distances, then Fit and save.", parent=setup, wraplength=wide).pack(fill="x", padx=12, pady=(6, 2))
         cal = tk.Frame(setup, bg=BG)
@@ -3812,14 +3816,14 @@ class CollectWindow:
 
     def _marker_dialog(self):
         if getattr(self.app, "sim", None) is None and not messagebox.askokcancel(
-                "Full calibration", "The car will drive backwards up to 2.5 m from the marker, then drive toward it "
-                "at 100% and 50%. Is the floor clear?",
+                "Full calibration", f"The car will drive backwards up to {self.back_var.get().strip()} cm from the marker, "
+                "then drive toward it at 100% and 50%. Is the floor clear?",
                 parent=self.win):
             return False
-        return self.calibrate_with_marker(self.first_var.get())
+        return self.calibrate_with_marker(self.first_var.get(), end_cm=self.back_var.get())
 
-    def calibrate_with_marker(self, first_cm, now=None, path=CALIB_FILE):
-        """The car reverses from a marker on a wall to 250 cm: camera distances and a correction for each wheel (see
+    def calibrate_with_marker(self, first_cm, now=None, path=CALIB_FILE, end_cm=MarkerCalibration.END_CM):
+        """The car reverses from a marker on a wall to end_cm (usually 250): camera distances and a correction for each wheel (see
         helpers/marker_calibration.py). Returns whether it started."""
         if self.active:
             self._status("Wait until the car has stopped first.")
@@ -3832,6 +3836,14 @@ class CollectWindow:
             self._status("Type how far the marker is from the camera lens: 15 to 100 cm.")
             return False
 
+        try:
+            end = float(str(end_cm).replace(",", ".").strip())
+        except ValueError:
+            end = None
+        if end is None or not max(80.0, cm + 30.0) <= end <= 300.0:
+            self._status("Type how far back the car may go: 80 to 300 cm from the marker.")
+            return False
+
         def save(model, factors, speeds):
             save_model(path, model)
             if speeds:
@@ -3842,7 +3854,7 @@ class CollectWindow:
             if any(f is not None for f in factors):
                 save_wheels(self.app.wheels_file, scale)
                 self.app.wheel_scale = scale
-        calibration = MarkerCalibration(self.world, self.car, cm, save=save)
+        calibration = MarkerCalibration(self.world, self.car, cm, save=save, end_cm=end)
         if not self.car.connected() or not calibration.start(time.monotonic() if now is None else now):
             self._status("The car is not connected.")
             return False
