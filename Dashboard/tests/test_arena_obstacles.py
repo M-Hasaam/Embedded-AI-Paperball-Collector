@@ -33,6 +33,11 @@ class Obstacles(unittest.TestCase):
         view = floor(joint_shift=4, glare_at=(130, 120), level=185)
         self.assertEqual(find_obstacles(floor(), view), [])
 
+    def test_a_white_box_with_a_crisp_outline_is_found(self):
+        view = floor(level=130)          # a floor as dark as the real one, next to white
+        cv2.rectangle(view, (300, 500), (389, 559), (255, 255, 255), -1)
+        self.assertEqual(len(find_obstacles(floor(level=130), view)), 1)
+
     def test_a_dark_thing_on_a_former_reflection_is_found(self):
         view = floor(glare_at=(400, 700))
         cv2.rectangle(view, (100, 100), (160, 160), (30, 30, 30), -1)

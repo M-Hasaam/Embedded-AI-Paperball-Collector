@@ -306,6 +306,31 @@ class GoalShutTest(ArenaTest):
         self.assertTrue(all(in_goal(self.app.goal, *ball) for ball in sim.balls), log[-2500:])
 
 
+class DroppedBallTest(ArenaTest):
+    def test_a_ball_dropped_on_the_way_is_gone_back_for_and_delivered(self):
+        self.set_up_arena()
+        self.put_balls((60.0, 45.0))
+        sim, window = self.app.sim, self.app.collect_window
+        self.assertTrue(window.collect(), window.status_var.get())
+        carried = []
+
+        def watch():
+            delivery = window.delivery
+            if delivery is None or not delivery.active or not sim.holding or carried == ["dropped"]:
+                return
+            if not carried:
+                carried.append((sim.x, sim.y))
+            elif math.dist((sim.x, sim.y), carried[0]) > 60.0:       # well on its way: the ball falls out
+                sim.holding = False
+                sim.balls.append(list(sim.claw_point()))
+                carried.clear()
+                carried.append("dropped")
+        self.step_until(lambda: not window.active, 1500.0, dt=0.05, watch=watch)
+        log = (self.folder / "collect_log.txt").read_text(encoding="utf-8")
+        self.assertIn("going back to look", log)
+        self.assertTrue(sim.balls and all(in_goal(self.app.goal, *ball) for ball in sim.balls), log[-2500:])
+
+
 class SearchPointStatesTest(ArenaTest):
     def test_each_search_point_is_shown_as_searched_or_skipped(self):
         self.set_up_arena()
@@ -366,6 +391,22 @@ class SearchSettingsTest(ArenaTest):
         window.default_search()
         self.assertEqual((window.search_vars["look_range_cm"].get(), window.search_vars["never_skip"].get()), ("100", False))
         window.search_dialog.destroy()
+
+
+class ArenaChoicesTest(ArenaTest):
+    def test_in_an_arena_every_ball_can_be_asked_for_before_the_first_collect(self):
+        window = self.app.collect_window
+        window.release_to_var.set("start")                  # as the real car's window starts
+        window.mode_var.set("count")
+        self.set_up_arena()
+        window._show_choices()
+        self.assertEqual((window.release_to_var.get(), window.mode_var.get()), ("goal", "auto"))
+        self.assertIsNone(window._balls_asked_for())
+        for choice in (window.auto_button, window.count_button, window.home_box):
+            self.assertEqual(str(choice.cget("state")), "normal")
+        window.mode_var.set("count")                        # a number can still be chosen
+        window._show_choices()
+        self.assertEqual(window.mode_var.get(), "count")
 
 
 class GlimpseTest(ArenaTest):

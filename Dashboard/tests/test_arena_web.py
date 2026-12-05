@@ -29,6 +29,17 @@ class Analyse(unittest.TestCase):
         self.assertEqual(len(json.loads(listed)), 1)
         self.assertTrue(photo.startswith(b"\xff\xd8") and view.startswith(b"\xff\xd8"))
 
+    def test_rotating_and_mirroring_move_the_obstacle_with_the_floor(self):
+        first = json.loads(self.boxed()[2])[0]
+        _, listed, width, length = arena_web.turn("rotate")
+        turned = json.loads(listed)[0]
+        self.assertEqual((width, length), (300.0, 180.0))
+        self.assertAlmostEqual(turned["x"], first["y"], places=3)
+        self.assertAlmostEqual(turned["y"], 180.0 - first["x"], places=3)
+        mirrored = json.loads(arena_web.turn("mirror")[1])[0]
+        self.assertAlmostEqual(mirrored["x"], 300.0 - turned["x"], places=3)
+        self.assertEqual(json.loads(arena_web.graph()[1])["area"], {"width": 300.0, "length": 180.0})
+
     def test_the_graph_follows_its_settings(self):
         self.boxed()
         picture, usual = arena_web.graph()
@@ -49,6 +60,10 @@ class Analyse(unittest.TestCase):
     def test_the_photo_without_corners_is_named(self):
         with self.assertRaisesRegex(ValueError, "Obstacle photo"):
             arena_web.analyse(png(tape_picture()), png(tape_picture(skip=(1,))))
+
+    def test_a_small_photo_is_enlarged_to_the_detector_size(self):
+        small = cv2.resize(tape_picture(), None, fx=0.25, fy=0.25)
+        self.assertEqual(max(arena_web._read(png(small), "Photo").shape[:2]), arena_web.LONGEST_PX)
 
     def test_a_file_that_is_no_picture_is_named(self):
         with self.assertRaisesRegex(ValueError, "Empty floor photo"):

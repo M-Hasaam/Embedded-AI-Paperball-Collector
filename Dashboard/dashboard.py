@@ -50,6 +50,8 @@ from helpers.gripper_warmup import GripperWarmup
 from helpers.front_distance import ARM_REACHED_SHOULDER, GRIPPER_AHEAD_CM, front_distance
 from helpers.ball_approach import Approach, BallTracker, Reading, Telemetry
 from helpers.camera_calibration import Calibration
+from helpers.idle_wheels import IdleWheels
+from helpers.marker_calibration import MarkerCalibration, draw_marker, find_marker, load_wheels, save_wheels
 from helpers.ball_distance import (CALIB_FILE, CalibrationError, DistanceModel, ball_angle_deg, draw_guides, draw_spot_marker, load_model,
                                    save_model, ball_position)
 from helpers.elbow_limit import elbow_window
@@ -1006,16 +1008,16 @@ class PathWindow:
     DIM_FIELDS = ((("length", "Body length"), ("width", "width"), ("claw", "claw ahead"), ("ultrasonic", "ultrasonic")),
                   (("gripper_sensor", "Gripper sensor"), ("camera", "camera"), ("fov", "view \u00b0"), ("camera_range", "sees to")))
 
-    def __init__(self, app, touch_log=None, host=None, controls=None):
+    def __init__(self, app, touch_log=None, host=None, controls=None, tabbed=False):
         """A window of its own; or, given `host` (the simulation's single window), the map fills it, the ball and goal controls go
         into `controls`, the car's dimensions open under the map and the path settings are not shown."""
         self.app = app
-        embedded = host is not None
+        embedded = host is not None and not tabbed
         self.touch_log = Path(touch_log) if touch_log else data_file("touchpad_log.txt")     # every gesture, to check them
         self.touch = None
         self.sim = getattr(app, "sim", None)
         self.click_mode = self._back_mode = "path" if self.sim is None else "ball"      # what a click on the map does
-        if embedded:
+        if embedded or tabbed:
             win = self.win = tk.Frame(host, bg=BG)
             win.pack(fill="both", expand=True)
         else:
@@ -1089,7 +1091,11 @@ class PathWindow:
             app._button(row1, "Clear path (here = origin)", app.path_clear).pack(side="right")
             app._button(row1, "Clear plan", self.clear_plan).pack(side="right", padx=6)
         # how paths are driven: not shown in the simulation, but its values are still read from these boxes
-        settings = tk.Frame(win, bg=BG) if embedded else win
+        settings = tk.Frame(win, bg=BG) if embedded or tabbed else win      # on the tab: folded away until asked for
+        self.settings_frame = settings
+        if tabbed:
+            self.fold_button = app._button(row1, "Drive settings\u2026", self.toggle_settings)
+            self.fold_button.pack(side="left", padx=(6, 0))
         self._build_settings(settings)
 
         row2 = tk.Frame(settings, bg=BG)
@@ -1103,6 +1109,15 @@ class PathWindow:
         entry.bind("<FocusOut>", lambda e: self.apply_speed())
         app._button(row2, f"Test drive {TEST_DRIVE_S:.0f} s (calibrate)", app.path_test_drive).pack(side="left", padx=6)
         self._hook_touch()
+
+    def toggle_settings(self):
+        """On the tab: show or fold away how paths are driven."""
+        if self.settings_frame.winfo_manager():
+            self.settings_frame.pack_forget()
+            self.fold_button.configure(text="Drive settings\u2026")
+        else:
+            self.settings_frame.pack(fill="x", side="bottom", before=self.canvas)
+            self.fold_button.configure(text="Hide drive settings")
 
     # -- the goal area, and in the simulation the balls and the car's dimensions --
     def _build_goal_controls(self, win, drawer=None):
@@ -1538,8 +1553,9 @@ class PathWindow:
             for a, b in arena.edges:
                 ends = [(int(x * 3), int(height - y * 3)) for x, y in (arena.nodes[a], arena.nodes[b])]
                 cv2.line(base, ends[0], ends[1], (70, 150, 90), 1, cv2.LINE_AA)
-            for x, y in arena.nodes:
-                cv2.circle(base, (int(x * 3), int(height - y * 3)), 3, (25, 100, 45), -1, cv2.LINE_AA)
+            for (x, y), turn in zip(arena.nodes, arena.turns):          # small orange: the car can only pass, not turn there
+                cv2.circle(base, (int(x * 3), int(height - y * 3)), 4 if turn else 2, (25, 100, 45) if turn else (255, 140, 0),
+                           -1, cv2.LINE_AA)
             corners = [(0.0, arena.length), (arena.width, arena.length), (0.0, 0.0)]           # top left, top right, bottom left
             source = np.float32([(0, 0), (base.shape[1], 0), (0, base.shape[0])])
             target = np.float32([px(*site.to_map(corner)) for corner in corners])
@@ -2701,7 +2717,7 @@ class PulseWindow:
     """Both wheels' encoder pulses against time, drawn like the path map so a screenshot of it can be shared.
     Runs are kept in memory only (nothing is saved to disk); the arrows step through them."""
 
-    def __init__(self, app):
+    def __init__(self, app, host=None):
         self.app = app
         self.runs, self.index = [], -1
         self.live = None                    # the run that is happening now (times in micros), None while the car is still
@@ -2709,13 +2725,17 @@ class PulseWindow:
         self.rejected_last = (0, 0)         # the car only reports its debounce counters when they change: keep the last ones
         self.out = queue.Queue()
         self.listener = None
-        win = self.win = tk.Toplevel(app.root)
-        win.title("Encoder pulses - left against right")
-        win.configure(bg=BG)
-        h = min(820, win.winfo_screenheight() - 110)
-        win.geometry(f"980x{h}+120+20")
-        win.minsize(760, 560)
-        win.protocol("WM_DELETE_WINDOW", self.close)
+        if host is not None:                 # a tab: the car's USB port is taken only between Start and Stop
+            win = self.win = tk.Frame(host, bg=BG)
+            win.pack(fill="both", expand=True)
+        else:
+            win = self.win = tk.Toplevel(app.root)
+            win.title("Encoder pulses - left against right")
+            win.configure(bg=BG)
+            h = min(820, win.winfo_screenheight() - 110)
+            win.geometry(f"980x{h}+120+20")
+            win.minsize(760, 560)
+            win.protocol("WM_DELETE_WINDOW", self.close)
 
         bar = tk.Frame(win, bg=BG)
         bar.pack(fill="x", padx=12, pady=(10, 4))
@@ -2737,20 +2757,42 @@ class PulseWindow:
         for var, colour in ((self.left_var, LEFT_COLOUR), (self.right_var, RIGHT_COLOUR), (self.noise_var, MUTED),
                             (self.status_var, MUTED)):
             tk.Label(info, textvariable=var, bg=BG, fg=colour, font=(FONT, 9), anchor="w", justify="left",
-                     wraplength=940).pack(anchor="w")
+                     wraplength=940 if host is None else 700).pack(anchor="w")
 
         if pyserial is None:
             self.status_var.set("pyserial is not installed, so the car's USB log cannot be read: "
                                 "run  python -m pip install pyserial  in the dashboard's environment.")
+        elif host is None:
+            self.start()
         else:
-            self.listener = PulseListener(PULSE_PORT, self.out)
-            self.listener.start()
+            self.read_button = app._button(bar, "Start reading", self.toggle_reading)
+            self.read_button.pack(side="right", padx=6)
+            self.status_var.set(f"Not reading: {PULSE_PORT} is free. Press Start reading.")
         win.after(200, self._poll)
 
-    def close(self):
+    def start(self):
+        if self.listener is None:
+            self.listener = PulseListener(PULSE_PORT, self.out)
+            self.listener.start()
+
+    def release(self):
+        """Stop reading and let go of the port (flashing needs it free)."""
         if self.listener is not None:
             self.listener.stop_event.set()
-            self.listener.join(timeout=1.5)         # lets go of the COM port (flashing needs it free)
+            self.listener.join(timeout=1.5)
+            self.listener = None
+
+    def toggle_reading(self):
+        if self.listener is None:
+            self.start()
+            self.read_button.configure(text="Stop reading")
+        else:
+            self.release()
+            self.read_button.configure(text="Start reading")
+            self.status_var.set(f"Not reading: {PULSE_PORT} is free.")
+
+    def close(self):
+        self.release()
         self.app.pulse_window = None
         win, self.win = self.win, None
         try:
@@ -2982,7 +3024,7 @@ class MovesWindow:
     """Record, edit, save and replay arm and car steps (see moves.py). 'Add arm pose' captures the four servo sliders and
     their speeds; drive, turn and wait steps ask for a number. Steps run one after another, top to bottom."""
 
-    def __init__(self, app, car=None, log_path=None):
+    def __init__(self, app, car=None, log_path=None, host=None):
         self.app = app
         self.car = car or DashboardCar(app)
         self.log_path = Path(log_path) if log_path else data_file("moves_log.txt")        # every test play is written here
@@ -2993,12 +3035,16 @@ class MovesWindow:
         self.move["assist_encoders"] = True
         self.player = RepeatPlayer(self.car, SERVO_NAMES)
         self._was_active = False
-        win = self.win = tk.Toplevel(app.root)
-        win.title("Moves - record and replay arm and car steps")
-        win.configure(bg=BG)
-        win.geometry("800x560+140+30")          # wide enough for a four-servo pose on one line
-        win.minsize(640, 440)
-        win.protocol("WM_DELETE_WINDOW", self.close)
+        if host is not None:                 # a tab of the dashboard's window
+            win = self.win = tk.Frame(host, bg=BG)
+            win.pack(fill="both", expand=True)
+        else:
+            win = self.win = tk.Toplevel(app.root)
+            win.title("Moves - record and replay arm and car steps")
+            win.configure(bg=BG)
+            win.geometry("800x560+140+30")          # wide enough for a four-servo pose on one line
+            win.minsize(640, 440)
+            win.protocol("WM_DELETE_WINDOW", self.close)
         self.smooth_var = tk.BooleanVar(master=win, value=True)
         self.assist_gyro_var = tk.BooleanVar(master=win, value=True)
         self.assist_enc_var = tk.BooleanVar(master=win, value=True)
@@ -3007,7 +3053,7 @@ class MovesWindow:
 
         tk.Label(win, text="Pose the arm with the sliders in the dashboard, then Add arm pose. Steps run one after another, "
                            "top to bottom. Drives run at 100% or 50% speed and are counted by the car's wheel encoders.",
-                 bg=BG, fg=MUTED, font=(FONT, 9), wraplength=760,
+                 bg=BG, fg=MUTED, font=(FONT, 9), wraplength=760 if host is None else 640,
                  justify="left").pack(anchor="w", padx=12, pady=(10, 4))
         self.listbox = tk.Listbox(win, bg=CARD, fg=TEXT, selectbackground=ACCENT, selectforeground="#ffffff", activestyle="none",
                                   highlightthickness=1, highlightbackground=LINE, relief="flat", font=(FONT, 10), height=5,
@@ -3384,6 +3430,18 @@ class DashboardWorld:
             cm = reading_outside_goal((t.x, t.y, t.heading), cm, goal, self.app.dims)
         return Reading(cm, stamp)
 
+    _marker_frame, _marker = None, None
+
+    def marker(self):
+        """The calibration marker in the newest camera picture, or None."""
+        frame_id, rgb = self.app.camera.snapshot()
+        if rgb is not None and frame_id != self._marker_frame:
+            self._marker_frame, self._marker = frame_id, find_marker(rgb, time.monotonic())
+        return self._marker
+
+    def wheels(self):
+        return self.app.wheel_raw
+
     def camera_cm(self, ball):
         model = self.app.distance_model
         return None if model is None else model.distance_cm(ball.bottom_y)
@@ -3444,11 +3502,11 @@ class CollectWindow:
     _goal_wait, _goal_waits = None, 0
     _widen = None
 
-    def __init__(self, app, car=None, moves_dir=MOVES_DIR, log_path=None, host=None):
+    def __init__(self, app, car=None, moves_dir=MOVES_DIR, log_path=None, host=None, tabbed=False):
         """A window of its own; or, given `host` (the simulation's single window), only what a simulation uses, shown inside it:
         where to release, Collect, STOP, the status and the log."""
         self.app = app
-        embedded = host is not None
+        embedded = host is not None and not tabbed      # embedded: the simulation's panel; tabbed: a tab of the real car's window
         self.car = car or DashboardCar(app)
         self.moves_dir = Path(moves_dir)
         self.log_path = Path(log_path) if log_path else data_file("collect_log.txt")     # every run is written here
@@ -3479,7 +3537,11 @@ class CollectWindow:
         self._still_since, self._still_pose, self._remembered_frame = 0.0, None, None
         self._start_total_cm, self._run_cm, self._distance_logged = 0.0, None, True
         self.move = None              # the selected pick-up move, validated
-        if embedded:
+        if tabbed:
+            win = self.win = tk.Frame(host, bg=BG)
+            win.pack(fill="both", expand=True)
+            hint = "Tick 'Detect paper balls' and put a ball in front of the camera."
+        elif embedded:
             win = self.win = tk.Frame(host, bg=BG)
             win.pack(fill="both", expand=True)
             hint = "Place the goal area on the map, add balls, then press Collect."
@@ -3493,46 +3555,58 @@ class CollectWindow:
             hint = "Tick 'Detect paper balls' and put a ball in front of the camera."
         # teaching the camera and the grab spot, and choosing the moves: not shown in the simulation, which has its own
         top = tk.Frame(win, bg=BG) if embedded else win
-        wide = 440 if embedded else 600
+        wide = 440 if embedded or tabbed else 600
+        setup = tk.Frame(win, bg=BG) if tabbed else top      # the camera and grab spot lessons: folded away on the tab
         self.status_var = tk.StringVar(master=win, value=hint)
         self.distance_var = tk.StringVar(master=win, value="")
         self.spot_var = tk.StringVar(master=win, value=self._spot_text())
         self.move_var = tk.StringVar(master=win)
         self.release_var = tk.StringVar(master=win)
 
-        def label(text, **kw):
-            return tk.Label(top, text=text, bg=BG, fg=kw.pop("fg", MUTED), font=(FONT, kw.pop("size", 9)), justify="left",
+        def label(text, parent=None, **kw):
+            return tk.Label(top if parent is None else parent, text=text, bg=BG, fg=kw.pop("fg", MUTED), font=(FONT, kw.pop("size", 9)), justify="left",
                             anchor="w", **kw)
 
         label("1. Camera distances (optional, makes it more accurate). Put one ball in front of the camera, type how far it is from "
               "the lens, and press Calibrate by driving back: the car reverses in steps and does the rest (it needs about 1.5 m of clear "
-              "floor behind it).", wraplength=600).pack(fill="x", padx=12, pady=(10, 2))
-        auto = tk.Frame(top, bg=BG)
+              "floor behind it).", parent=setup, wraplength=wide).pack(fill="x", padx=12, pady=(10, 2))
+        auto = tk.Frame(setup, bg=BG)
         auto.pack(fill="x", padx=12, pady=2)
         tk.Label(auto, text="Ball is this far from the lens (cm)", bg=BG, fg=TEXT, font=(FONT, 9)).pack(side="left")
         self.first_var = tk.StringVar(master=win, value="20")
         tk.Entry(auto, textvariable=self.first_var, width=6, bg=CARD, fg=TEXT, insertbackground=TEXT, relief="flat").pack(side="left", padx=6)
         self.calibrate_button = app._button(auto, "Calibrate by driving back", self._calibrate_dialog)
         self.calibrate_button.pack(side="left")
+        marker_row = tk.Frame(setup, bg=BG)
+        marker_row.pack(fill="x", padx=12, pady=2)
+        self.marker_button = app._button(marker_row, "Full calibration with marker", self._marker_dialog)
+        self.marker_button.pack(side="left")
+        tk.Label(marker_row, text="reverse to (cm from the marker)", bg=BG, fg=TEXT, font=(FONT, 9)).pack(side="left", padx=(8, 0))
+        self.back_var = tk.StringVar(master=win, value=f"{MarkerCalibration.END_CM:g}")
+        tk.Entry(marker_row, textvariable=self.back_var, width=6, bg=CARD, fg=TEXT, insertbackground=TEXT,
+                 relief="flat").pack(side="left", padx=6)
+        tk.Label(marker_row, text="marker flat on a wall; speeds need 150 or more", bg=BG, fg=MUTED,
+                 font=(FONT, 9)).pack(side="left")
         label("Or by hand: put the ball at a measured distance from the lens, type it, Record. Do three or more different "
-              "distances, then Fit and save.", wraplength=600).pack(fill="x", padx=12, pady=(6, 2))
-        cal = tk.Frame(top, bg=BG)
+              "distances, then Fit and save.", parent=setup, wraplength=wide).pack(fill="x", padx=12, pady=(6, 2))
+        cal = tk.Frame(setup, bg=BG)
         cal.pack(fill="x", padx=12, pady=2)
         tk.Label(cal, text="Distance (cm)", bg=BG, fg=TEXT, font=(FONT, 9)).pack(side="left")
         tk.Entry(cal, textvariable=self.distance_var, width=6, bg=CARD, fg=TEXT, insertbackground=TEXT, relief="flat").pack(side="left", padx=6)
         for text, command in (("Record", self._record_dialog), ("Clear", self.clear_samples), ("Fit and save", self.fit_and_save)):
             app._button(cal, text, command).pack(side="left", padx=(0, 6))
-        self.samples_box = tk.Listbox(top, bg=CARD, fg=TEXT, highlightthickness=1, highlightbackground=LINE, relief="flat",
+        self.samples_box = tk.Listbox(setup, bg=CARD, fg=TEXT, highlightthickness=1, highlightbackground=LINE, relief="flat",
                                       font=(FONT, 9), height=5, activestyle="none", exportselection=False)
         self.samples_box.pack(fill="x", padx=12, pady=4)
         label("2. Grab spot: put the ball where the pick-up move works (the car stopped, ball steady in the picture), then press Set grab spot.",
-              wraplength=600).pack(fill="x", padx=12, pady=(8, 2))
-        spot = tk.Frame(top, bg=BG)
+              parent=setup, wraplength=wide).pack(fill="x", padx=12, pady=(8, 2))
+        spot = tk.Frame(setup, bg=BG)
         spot.pack(fill="x", padx=12, pady=2)
         app._button(spot, "Set grab spot", self.set_grab_spot).pack(side="left")
         tk.Label(spot, textvariable=self.spot_var, bg=BG, fg=ACCENT, font=(FONT, 9, "bold")).pack(side="left", padx=10)
-        label("3. Choose the pick-up move and press Collect. The car moves by itself: STOP, the arrow keys or closing this window stop it.",
-              wraplength=600).pack(fill="x", padx=12, pady=(8, 2))
+        label("Choose the pick-up move and press Collect. The car moves by itself: STOP or the arrow keys stop it." if tabbed else
+              "3. Choose the pick-up move and press Collect. The car moves by itself: STOP, the arrow keys or closing this window stop it.",
+              wraplength=wide).pack(fill="x", padx=12, pady=(8, 2))
         run = tk.Frame(top, bg=BG)
         run.pack(fill="x", padx=12, pady=2)
         self.combo = ttk.Combobox(run, textvariable=self.move_var, values=self.move_names(), width=24, state="readonly",
@@ -3605,15 +3679,34 @@ class CollectWindow:
         else:                                       # the pretend camera never needs the warning
             tk.Label(win, textvariable=self.warn_var, bg=BG, fg=WARN, font=(FONT, 9, "bold"), wraplength=wide, justify="left",
                      anchor="w").pack(fill="x", padx=12)
-        tk.Label(win, textvariable=self.status_var, bg=BG, fg=TEXT, font=(FONT, 10, "bold"), wraplength=wide, justify="left",
-                 anchor="w").pack(fill="x", padx=12, pady=(10, 4))
+        status = tk.Label(win, textvariable=self.status_var, bg=BG, fg=TEXT, font=(FONT, 10, "bold"), wraplength=wide,
+                          justify="left", anchor="w")
+        status.pack(fill="x", padx=12, pady=(10, 4))
         self._log_shown = []
         self.log_box = tk.Listbox(win, bg=CARD, fg=TEXT, highlightthickness=1, highlightbackground=LINE, relief="flat",
                                   font=(FONT, 9), height=5 if embedded else 12, activestyle="none", exportselection=False)
         self.log_box.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        self.setup_frame, self.setup_button = setup, None
+        if tabbed:
+            first = win.pack_slaves()[0]
+            self.setup_button = app._button(win, "Camera setup\u2026", self.toggle_setup)
+            self.setup_button.pack(anchor="w", padx=12, pady=(10, 0), before=first)
+            setup.pack(fill="x", after=self.setup_button)
+            self._setup_open_keeps = [self.setup_button, setup, status, self.log_box]
+            show_only(win, [w for w in win.pack_slaves() if w is not setup])
         self._choose_the_usual_moves()
         if not embedded:               # in the simulation's window the dashboard ticks it, in step with the pretend car
             win.after(50, self._loop)
+
+    def toggle_setup(self):
+        """On the tab: the camera distance and grab spot lessons take the place of the run's controls, or give it back. The status
+        and the log stay either way."""
+        if self.setup_frame.winfo_manager():
+            show_only(self.win, [w for w, _ in self.win.all_packed if w is not self.setup_frame])
+            self.setup_button.configure(text="Camera setup" + chr(0x2026))
+        else:
+            show_only(self.win, self._setup_open_keeps)
+            self.setup_button.configure(text="Back to collecting")
 
     def _choose_the_usual_moves(self):
         """The usual pick-up and release moves are chosen already, where their files exist."""
@@ -3720,6 +3813,54 @@ class CollectWindow:
             return False
         self._calibration_over = False
         self._status(self.calibration.status)
+        return True
+
+    def _marker_dialog(self):
+        if getattr(self.app, "sim", None) is None and not messagebox.askokcancel(
+                "Full calibration", f"The car will drive backwards up to {self.back_var.get().strip()} cm from the marker, "
+                "then drive toward it at 100% and 50%. Is the floor clear?",
+                parent=self.win):
+            return False
+        return self.calibrate_with_marker(self.first_var.get(), end_cm=self.back_var.get())
+
+    def calibrate_with_marker(self, first_cm, now=None, path=CALIB_FILE, end_cm=MarkerCalibration.END_CM):
+        """The car reverses from a marker on a wall to end_cm (usually 250): camera distances and a correction for each wheel (see
+        helpers/marker_calibration.py). Returns whether it started."""
+        if self.active:
+            self._status("Wait until the car has stopped first.")
+            return False
+        try:
+            cm = float(str(first_cm).replace(",", ".").strip())
+        except ValueError:
+            cm = None
+        if cm is None or not 15.0 <= cm <= 100.0:
+            self._status("Type how far the marker is from the camera lens: 15 to 100 cm.")
+            return False
+
+        try:
+            end = float(str(end_cm).replace(",", ".").strip())
+        except ValueError:
+            end = None
+        if end is None or not max(80.0, cm + 30.0) <= end <= 300.0:
+            self._status("Type how far back the car may go: 80 to 300 cm from the marker.")
+            return False
+
+        def save(model, factors, speeds):
+            save_model(path, model)
+            if speeds:
+                full = speeds.get(100, self.app.tracker.cm_per_s_100)
+                save_speed(self.app.speed_file, full, speeds.get(50))
+                self.app.tracker.cm_per_s_100 = full
+            scale = tuple(old if new is None else new for new, old in zip(factors, self.app.wheel_scale))
+            if any(f is not None for f in factors):
+                save_wheels(self.app.wheels_file, scale)
+                self.app.wheel_scale = scale
+        calibration = MarkerCalibration(self.world, self.car, cm, save=save, end_cm=end)
+        if not self.car.connected() or not calibration.start(time.monotonic() if now is None else now):
+            self._status("The car is not connected.")
+            return False
+        self.calibration, self._calibration_over = calibration, False
+        self._status(calibration.status)
         return True
 
     def _tick_calibration(self, now):
@@ -3901,6 +4042,7 @@ class CollectWindow:
         self._run_cm = 0.0
         self._distance_logged = False
         self._goal_wait, self._goal_waits, self._goal_replans = None, 0, 0
+        self._held_at, self._empty_since, self._lost_looks = None, None, 0
         self._widen = None
         self._glimpse, self._confirming, self._glimpsed = None, False, []
         self._side, self._sides = None, []
@@ -4135,6 +4277,7 @@ class CollectWindow:
         return (f", {near} left beside the goal" if near else "") + (f", {far} could not be reached" if far else "")
 
     def _deliver(self, now):
+        self._held_at, self._empty_since = self.car.position(), None
         options, place = {}, self._home
         if self._to_goal:
             area = self._area()
@@ -4183,6 +4326,10 @@ class CollectWindow:
         if getattr(self, "_fitted_for", False) == in_arena:
             return
         self._fitted_for = in_arena
+        if in_arena:                  # set now, not at Collect: until then the number of balls could not be chosen
+            self.bring_var.set(True)
+            self.release_to_var.set("goal")
+            self.mode_var.set("auto")
         show_only(self.release_row, [] if in_arena else None)
         show_only(self.forget_button.master, [self.forget_button, self.search_button] if in_arena else None)
 
@@ -5084,8 +5231,47 @@ class CollectWindow:
             self._arena().clear_struck()                   # it may have gone: the sensor still stops the car if not
         self._deliver(now)
 
+    LOST_AFTER_S = 1.5               # the gripper empty for this long on the way: the ball has dropped
+    LOST_BACK_CM = 35.0              # it is looked for from this far short of where it was last held, so the camera sees it
+    MAX_LOST_LOOKS = 2               # times in a run that a dropped ball is gone back for
+    _held_at, _empty_since, _lost_looks = None, None, 0
+
+    def _watch_gripper(self, now):
+        """On the way to the release: note where the ball was last held, and stop when it has gone."""
+        if self.delivery.releasing():
+            return
+        holds = self.world.gripper_holds(now - 0.5)
+        if holds:
+            self._held_at, self._empty_since = self.car.position(), None
+        elif holds is False:
+            if self._empty_since is None:
+                self._empty_since = now
+            elif now - self._empty_since >= self.LOST_AFTER_S:
+                self.delivery.abort("the gripper is empty: the ball was lost on the way back")
+
+    def _search_lost(self):
+        """The ball dropped on the way: drive back to short of where it was last held and look there. True when on the way."""
+        if self._held_at is None or self._lost_looks >= self.MAX_LOST_LOOKS or not self.car.connected():
+            return False
+        x, y, heading = self._held_at
+        fx, fy = forward(heading)
+        place, fence = (x - fx * self.LOST_BACK_CM, y - fy * self.LOST_BACK_CM), self._fence()
+        if fence is not None:
+            place = fence.clamp(place)
+        self._log_progress()
+        if place is None or not self.travel.start_return(place[0], place[1], heading):
+            self._log("  return : the ball dropped, but there is no way back to where it was last held")
+            return False
+        self._lost_looks, self._held_at = self._lost_looks + 1, None
+        self._target, self._to_spot, self._side = (x + fx * self.app.dims.claw, y + fy * self.app.dims.claw), True, None
+        self._log(f"  return : the ball dropped: going back to look near x {x:.0f}, y {y:.0f} cm")
+        return True
+
     def _after_delivery(self, now):
         if not self.delivery.ok:
+            if "gripper is empty" in self.delivery.status:
+                self._search_lost()
+                return
             if self._replan_to_goal(now):
                 return
             if self._to_goal and self.travel.blocked and self._first_place is not None:
@@ -5253,7 +5439,9 @@ class CollectWindow:
             if not self.approach.active:
                 self._after_approach(now)
         elif self.delivery is not None and self.delivery.active:
-            self.delivery.tick(now)
+            self._watch_gripper(now)
+            if self.delivery.active:
+                self.delivery.tick(now)
             if not self.delivery.active:
                 self._after_delivery(now)
         if was_active or self.active:
@@ -5465,6 +5653,8 @@ class Dashboard:
         self.enc_dist_var = tk.StringVar(value="--")
         self.enc_speed_var = tk.StringVar(value="waiting for encoders")
         self.enc_wheels_var = tk.StringVar(value="L -- · R --")
+        self.idle_wheels = IdleWheels()                  # counts while nothing drives the car are noise ...
+        self.count_idle_var = tk.BooleanVar(value=False)  # ... unless this bypass is ticked (never saved)
         self.rotate_var = tk.StringVar(value=CAMERA_ROTATE)
         self.record_rate_var = tk.StringVar(value=DEFAULT_RATE)
         self.run_status_var = tk.StringVar(value="")       # progress of turns / planned path / return
@@ -5475,6 +5665,7 @@ class Dashboard:
         self.detect_status_var = tk.StringVar(value="")
         self.detect_conf_var = tk.StringVar(value="50%")
         self.lines_var = tk.BooleanVar(value=False)       # "Distance lines": the reversing-camera guide lines, off until ticked
+        self.marker_var = tk.BooleanVar(value=True)       # "Detect ArUco": outline the marker in the picture
         self.distance_model = self.grab_spot = None       # the camera distance calibration and the taught grab spot (if saved)
         startup_problems = []
         for what, load, path, error in (("distance_model", load_model, CALIB_FILE, CalibrationError),
@@ -5493,6 +5684,8 @@ class Dashboard:
         self.path_settings_file = calibration_file("path_settings.json")
         self.path_settings = load_settings(self.path_settings_file)
         self.odometer = Odometer()     # the distance along the way from the two wheel counters
+        self.wheels_file = calibration_file("wheels.json")       # real cm per counted cm, from the full calibration
+        self.wheel_scale, self.wheel_raw = load_wheels(self.wheels_file), None
         self.hand_stop = ""            # why driving forward by hand was just slowed, stopped or refused
         self.hand_slowed = False       # hand driving is limited to HAND_SLOW_PCT because of an obstacle
         self.guard_bypassed = False    # the drive pad's button: hand driving ignores the front sensor (never saved)
@@ -5891,13 +6084,17 @@ class Dashboard:
         tk.Label(header, text="LitterVision", bg=BG, fg=TEXT, font=(FONT, 20, "bold")).pack(side="left")
         tk.Label(header, text="  car dashboard", bg=BG, fg=MUTED, font=(FONT, 12)).pack(side="left", pady=(7, 0))
         if getattr(self, "sim", None) is None:
-            buttons =(("Collect", self.open_collect_window), ("Moves", self.open_moves_window),
+            buttons =(("Drive", self.show_drive), ("Collect", self.open_collect_window), ("Moves", self.open_moves_window),
                        ("Pulse chart", self.open_pulse_window), ("Path map", self.open_path_window),
                        ("Run simulation", self.run_simulation))
         else:       # no Moves window (it would change the real car's moves) and no pulse chart (it reads the car's USB cable)
             buttons = (("Collect", self.open_collect_window), ("Path map", self.open_path_window))
+        self.tab_buttons = {}
         for i, (label, command) in enumerate(buttons):
-            self._button(header, label, command).pack(side="left", padx=(16 if i == 0 else 8, 0))
+            button = self.tab_buttons[label] = self._button(header, label, command)
+            button.pack(side="left", padx=(16 if i == 0 else 8, 0))
+        if getattr(self, "sim", None) is None:           # whichever tab is open
+            self._button(header, "STOP", self.stop_everything, danger=True).pack(side="left", padx=(16, 0))
         self.car_badge = self._badge(header, "CAR (BLE)", self.car_text)
         self.car_badge.pack(side="right")
         self.cam_badge = self._badge(header, "CAMERA (WiFi)", self.cam_text)
@@ -5940,6 +6137,8 @@ class Dashboard:
         right = tk.Frame(root, bg=BG)
         right.grid(row=1, column=1, sticky="nsew", padx=(8, 16))
         right.columnconfigure(0, weight=1)
+        self.drive_tab, self.collect_tab = right, tk.Frame(root, bg=BG)
+        self.path_tab, self.moves_tab, self.pulse_tab = (tk.Frame(root, bg=BG) for _ in range(3))
 
         # top row: distance and wheel encoders side by side (the right column has no height to spare)
         top = tk.Frame(right, bg=BG)
@@ -6078,9 +6277,13 @@ class Dashboard:
         wrow.pack(fill="x")
         tk.Label(wrow, textvariable=self.enc_wheels_var, bg=CARD, fg=MUTED, font=(FONT, 10)).pack(side="left")
         self._button(wrow, "Reset to 0", self._reset_encoders).pack(side="right")
+        tk.Checkbutton(wrow, text="Count when stopped", variable=self.count_idle_var, command=self._send_count_idle, bg=CARD, fg=MUTED, selectcolor=CARD_HI,
+                       activebackground=CARD, activeforeground=TEXT, highlightthickness=0, bd=0, takefocus=0,
+                       font=(FONT, 9), cursor="hand2").pack(side="right", padx=6)
 
         # servos (full width)
         servo_card, s = self._card(root, "Robotic arm servos")
+        self.servo_card = servo_card
         servo_card.grid(row=2, column=0, columnspan=2, sticky="ew", padx=16, pady=(6, 8))
         self.servo_scales, self.speed_scales, self.servo_values = [], [], []
         self.dragging, self.last_servo_send, self.pending_servo_send = set(), {}, {}
@@ -6297,9 +6500,14 @@ class Dashboard:
             selectcolor=CARD_HI, activebackground=CARD, activeforeground=TEXT, highlightthickness=0, bd=0, takefocus=0,
             anchor="w", font=(FONT, 9), cursor="hand2",
         ).pack(side="left", padx=(8, 0))
+        tk.Checkbutton(
+            det_row1, text="Detect ArUco", variable=self.marker_var, command=self._redraw_camera, bg=CARD, fg=TEXT,
+            selectcolor=CARD_HI, activebackground=CARD, activeforeground=TEXT, highlightthickness=0, bd=0, takefocus=0,
+            anchor="w", font=(FONT, 9), cursor="hand2",
+        ).pack(side="left", padx=(8, 0))
         tk.Label(det_row1, text="confidence", bg=CARD, fg=MUTED, font=(FONT, 9)).pack(side="left", padx=(8, 4))
         conf_scale = self._scale(det_row1, 25, 90, 50, self._detect_conf_changed, thin=True)
-        conf_scale.configure(length=100)
+        conf_scale.configure(length=84)
         conf_scale.pack(side="left")
         tk.Label(det_row1, textvariable=self.detect_conf_var, bg=CARD, fg=ACCENT, font=(FONT, 9, "bold"), width=4).pack(side="left")
         self._button(det_row2, "Test on a photo...", self._test_photo_dialog).pack(side="left")
@@ -6335,10 +6543,14 @@ class Dashboard:
                     rgb = draw_detections(rgb, result[1])
                 self.detect_status_var.set(summarize(result[1], result[2]))
         if not showing_photo:
+            # looked for before anything is drawn: a distance line across the marker hides it from the detector
+            found = find_marker(rgb, 0.0) if self.marker_var.get() else None
             if self.lines_var.get() and self.distance_model is not None:
                 rgb = draw_guides(rgb, self.distance_model)
             if self.collect_window is not None and self.grab_spot is not None:
                 rgb = draw_spot_marker(rgb, self.grab_spot.x_ratio)
+            if found is not None:
+                rgb = draw_marker(rgb, found)
         w, h = self.video.winfo_width(), self.video.winfo_height()
         if w < 20 or h < 20:
             return
@@ -6354,6 +6566,10 @@ class Dashboard:
             kb = len(self.camera.last_jpeg or b"") / 1000
         # Link speed = frame size x FPS: big (detailed / close-up) frames mean few FPS on the same link.
         self.cam_info.configure(text=f"{iw}×{ih}  ·  {kb:.0f} KB/frame  ·  link {self.camera.link_kbps:.0f} KB/s")
+
+    def _redraw_camera(self):
+        """The same frame is drawn again, so that a ticked box shows at once even if no new picture comes."""
+        self.last_frame_id = None
 
     # ---- the trained paper-ball model ----------------------------------
     def _detect_toggled(self):
@@ -6747,11 +6963,24 @@ class Dashboard:
         self.enc_dist_var.set("0.0")
         self.enc_speed_var.set("stopped")
         self.enc_wheels_var.set("L 0.0 · R 0.0")
+        self.idle_wheels.reset()
         self._send("E")
 
     def _show_encoder(self, lcm, rcm, lv, rv, stamp):
         if stamp < self._enc_ignore_until:
             return
+        idle, ignored = getattr(self, "idle_wheels", None), False
+        if idle is not None:
+            now = time.monotonic()
+            if (self.tracker.cmd != "S" or self.drive_state in (1, 2) or getattr(self, "drive_wait_seq", None) is not None
+                    or getattr(getattr(self, "runner", None), "active", False)):
+                idle.driving(now)
+            lcm, rcm, ignored = idle.feed(lcm, rcm, now, self.count_idle_var.get())
+            if ignored:
+                lv = rv = 0.0
+        self.wheel_raw = (lcm, rcm)
+        scale = getattr(self, "wheel_scale", (1.0, 1.0))
+        lcm, rcm = lcm * scale[0], rcm * scale[1]
         self.wheel_cm = (lcm, rcm)
         self.wheel_speed = (lv + rv) / 2
         avg, speed = (lcm + rcm) / 2, (lv + rv) / 2
@@ -6760,7 +6989,7 @@ class Dashboard:
         if getattr(self, "sim", None) is not None:
             return
         self.enc_dist_var.set(f"{avg:.1f}")
-        self.enc_speed_var.set(f"{speed:.1f} cm/s" if abs(speed) >= 0.5 else "stopped")
+        self.enc_speed_var.set(f"{speed:.1f} cm/s" if abs(speed) >= 0.5 else "stopped (noise ignored)" if ignored else "stopped")
         self.enc_wheels_var.set(f"L {lcm:.1f} · R {rcm:.1f}")
 
     def _show_mpu(self, yaw, pitch, roll, gz, stamp=None, accel=None, rates=None):
@@ -6794,7 +7023,8 @@ class Dashboard:
         self.tof_var.set(TOF_WAITING)
         self.tof_label.configure(fg=MUTED)
         self.tof_mm = self.tof_stamp = None
-        self.wheel_cm = None
+        self.wheel_cm = self.wheel_raw = None
+        self.idle_wheels.reset()
         self.heading_var.set("--")
         self.spin_var.set("Turning speed: --")
         self.tilt_var.set("Tilt: --")
@@ -6869,6 +7099,7 @@ class Dashboard:
                 self._post(self._send_straight)   # and the straight-drive checkbox
                 self._post(self._send_guard)      # and the overload guard settings
                 self._post(self._send_wheel_rule)  # and which wheel counter to trust
+                self._post(self._send_count_idle)
                 self._post(self._reset_elbow_bypass)   # and the elbow limit is on (a bypass never survives a reconnect)
                 self._post(self._reset_guard_bypass)   # and so is the distance guard of hand driving
                 self._post(lambda s=time.monotonic() - started: self.car_text.set(f"Connected to AI_Car ({s:.1f} s)"))
@@ -7027,6 +7258,8 @@ class Dashboard:
         elif message in ("Z", "C"):
             self._yaw_resync = True                        # the car zeroes its heading on these
         Dashboard._log_command(self, message)
+        if message[:1] in ("U", "D", "L", "R", "M", "Y") and getattr(self, "idle_wheels", None) is not None:
+            self.idle_wheels.driving(time.monotonic())
         if sim is not None:
             if getattr(self, "_sim_later", None) or message[:1] == "M" and len(message) > 1:
                 self._sim_later.append((time.monotonic() + self.SIM_LATENCY_S, message))      # behind what is on its way
@@ -7053,29 +7286,64 @@ class Dashboard:
             self._send("S")
 
     # ---- path map: dead reckoning, plan, return -----------------------
+    def _open(self, attribute, tab, make):
+        """Show that part: its tab (built the first time), or in the simulation its own window."""
+        part = getattr(self, attribute)
+        tabbed = self._tabbed()
+        if part is None:
+            part = make(getattr(self, tab) if tabbed else None)
+            setattr(self, attribute, part)
+        elif not tabbed:
+            part.win.lift()
+        if tabbed:
+            self._show_tab(tab)
+
     def open_path_window(self):
-        if self.path_window is None:
-            self.path_window = PathWindow(self)
-        else:
-            self.path_window.win.lift()
+        self._open("path_window", "path_tab", lambda host: PathWindow(self, host=host, tabbed=host is not None))
 
     def open_pulse_window(self):
-        if self.pulse_window is None:
-            self.pulse_window = PulseWindow(self)
-        else:
-            self.pulse_window.win.lift()
+        self._open("pulse_window", "pulse_tab", lambda host: PulseWindow(self, host=host))
 
     def open_moves_window(self):
-        if self.moves_window is None:
-            self.moves_window = MovesWindow(self)
-        else:
-            self.moves_window.win.lift()
+        self._open("moves_window", "moves_tab", lambda host: MovesWindow(self, host=host))
 
     def open_collect_window(self):
-        if self.collect_window is None:
-            self.collect_window = CollectWindow(self)
-        else:
-            self.collect_window.win.lift()
+        self._open("collect_window", "collect_tab", lambda host: CollectWindow(self, host=host, tabbed=host is not None))
+
+    # tab -> (its button, wide: the camera gives it room, arm: the arm's sliders stay below)
+    TABS = {"drive_tab": ("Drive", False, True), "collect_tab": ("Collect", False, True), "path_tab": ("Path map", True, False),
+            "moves_tab": ("Moves", True, True), "pulse_tab": ("Pulse chart", True, False)}
+
+    def show_drive(self):
+        self._show_tab("drive_tab")
+
+    def _show_tab(self, name):
+        """Put one tab beside the camera. The others are only hidden: what runs in them goes on."""
+        label, wide, arm = self.TABS[name]
+        for other in self.TABS:
+            if other != name:
+                getattr(self, other).grid_remove()
+        root = self.root
+        root.columnconfigure(0, weight=2 if wide else 3)
+        root.columnconfigure(1, weight=3 if wide else 2)
+        servo = getattr(self, "servo_card", None)
+        if servo is not None:
+            servo.grid() if arm else servo.grid_remove()
+        getattr(self, name).grid(row=1, column=1, rowspan=1 if arm else 2, sticky="nsew", padx=(8, 16))
+        for text, button in getattr(self, "tab_buttons", {}).items():
+            if text != "Run simulation":
+                button.configure(bg=ACCENT if text == label else CARD_HI)
+
+    def _tabbed(self):
+        """The real car's window shows Collect, the map, Moves and the pulse chart as tabs; the simulation has its own layout."""
+        return getattr(self, "sim", None) is None and getattr(self, "drive_tab", None) is not None
+
+    def stop_everything(self):
+        """STOP: the car, a path being driven, Collect and a move being played."""
+        for part in (self.collect_window, self.moves_window):
+            if part is not None:
+                part.stop()
+        self.path_abort()
 
     def _path_ready(self):
         if not self.connected.is_set():
@@ -7178,6 +7446,10 @@ class Dashboard:
         self.drive_seen = False
         self.drive_start_by = time.monotonic() + DRIVE_START_S
         self.drive_deadline = time.monotonic() + 5.0 + abs(cm) / 3.0    # slower than 3 cm/s overall: something is wrong
+        left, right = getattr(self, "wheel_scale", (1.0, 1.0))
+        if (left, right) != (1.0, 1.0):                                 # the car counts uncorrected: ask in its counts
+            trust = self.path_settings.trust
+            cm = round(cm / (right if trust == "right" else left if trust == "left" else (left + right) / 2), 1)
         self._send(f"M{cm:g} {pct} {assist}")
         return True
 
@@ -7275,6 +7547,10 @@ class Dashboard:
         except OSError:
             pass
         self._send_wheel_rule()
+
+    def _send_count_idle(self):
+        """The car ignores pulses while its motors are off, unless told to count them (K1)."""
+        self._send(f"K{int(self.count_idle_var.get())}")
 
     def _send_wheel_rule(self):
         self._send(self.path_settings.wheel_command())

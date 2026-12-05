@@ -7,6 +7,6 @@
   "drive_settle_s": 0.25,
   "camera_settle_s": 0.25,
   "no_ball_s": 1.5,
-  "goal_wait_s": 10,
+  "goal_wait_s": 10.0,
   "goal_waits": 6
 }

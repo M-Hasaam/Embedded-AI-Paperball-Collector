@@ -2,7 +2,8 @@
 No screen or Bluetooth code.
 
 The two photos need not be from exactly the same place: each is flattened by its own corners. A ceiling light's
-reflection does move with the camera, so a change that is only glare coming or going is not counted.
+reflection does move with the camera, so a change that is only glare coming or going is not counted. A white thing is
+as light as glare: it is told apart by its crisp, filled outline, where a reflection fades out.
 
 A top view is only true at floor level: something tall is drawn stretched away from the camera, so its rectangle
 reaches further than the floor it stands on."""
@@ -18,6 +19,8 @@ EDGE_CM = 4.0           # the tape and what is just outside the rectangle are le
 LINE_CM = 1.8           # changes thinner than this are tile joints that did not line up
 JOIN_CM = 5.0           # gaps up to this inside one thing are closed
 LEAST_CM2 = 50.0        # smaller than this is not an obstacle
+SHARP = 35.0            # grey levels per pixel across a white thing's outline (the median round it)
+SOLID = 0.8             # a white thing fills this much of its own outline's hull
 
 
 @dataclass
@@ -49,7 +52,19 @@ def change_mask(empty_view, view, px_per_cm=PX_PER_CM):
         side = max(3, round(cm * px_per_cm) | 1)
         return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (side, side))
 
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel(LINE_CM))
+    def tidy(m):
+        return cv2.morphologyEx(cv2.morphologyEx(m, cv2.MORPH_OPEN, kernel(LINE_CM)), cv2.MORPH_CLOSE, kernel(JOIN_CM))
+
+    # lighter than glare starts: white things, kept only where the outline is crisp
+    bright = tidy((glare_now & (np.abs(light - was_light) > CHANGED)).astype(np.uint8) * 255)
+    step = np.hypot(cv2.Sobel(light, cv2.CV_32F, 1, 0), cv2.Sobel(light, cv2.CV_32F, 0, 1)) / 4
+    step = cv2.dilate(step, np.ones((7, 7), np.uint8))
+    white = np.zeros_like(mask)
+    for blob in cv2.findContours(bright, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]:
+        area, hull = cv2.contourArea(blob), cv2.contourArea(cv2.convexHull(blob))
+        if area >= LEAST_CM2 * px_per_cm ** 2 and area >= SOLID * hull and np.median(step[blob[:, 0, 1], blob[:, 0, 0]]) >= SHARP:
+            cv2.drawContours(white, [blob], -1, 255, -1)
+    mask = tidy(mask) | white
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel(JOIN_CM))
     edge = round(EDGE_CM * px_per_cm)
     mask[:edge], mask[-edge:], mask[:, :edge], mask[:, -edge:] = 0, 0, 0, 0

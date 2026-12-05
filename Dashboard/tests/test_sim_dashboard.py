@@ -108,7 +108,7 @@ class RunSimulationButtonTest(DashboardTest):
 
     def test_the_real_dashboard_has_the_button(self):
         self.assertIsNone(self.app.sim)
-        self.assertEqual(self.header_buttons(), ["Collect", "Moves", "Pulse chart", "Path map", "Run simulation"])
+        self.assertEqual(self.header_buttons(), ["Drive", "Collect", "Moves", "Pulse chart", "Path map", "Run simulation", "STOP"])
 
     def test_pressing_it_twice_opens_one_simulation(self):
         with mock.patch.object(dashboard.subprocess, "Popen") as popen:
@@ -833,11 +833,11 @@ class RealMapTest(DashboardTest):
         self.map.area_box.invoke()
         self.assertIsNotNone(self.app.work_area)
 
-    def test_on_the_real_dashboard_the_map_and_collect_are_still_windows_of_their_own(self):
+    def test_on_the_real_dashboard_the_map_and_collect_are_tabs(self):
         self.app.open_collect_window()
-        for window in (self.map.win, self.app.collect_window.win):
-            self.assertIsInstance(window, dashboard.tk.Toplevel)
-        self.assertEqual(self.header_buttons(), ["Collect", "Moves", "Pulse chart", "Path map", "Run simulation"])
+        self.assertNotIsInstance(self.map.win, dashboard.tk.Toplevel)
+        self.assertNotIsInstance(self.app.collect_window.win, dashboard.tk.Toplevel)
+        self.assertEqual(self.header_buttons(), ["Drive", "Collect", "Moves", "Pulse chart", "Path map", "Run simulation", "STOP"])
 
     def test_the_real_cars_map_has_the_goal_area_but_no_pretend_balls(self):
         self.assertEqual(self.map.click_mode, "path")

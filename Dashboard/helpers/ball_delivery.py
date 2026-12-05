@@ -96,6 +96,10 @@ class Delivery:
         self.status = "At the goal area" if self.goal else "Back at the start"
         self.log.append("  return : at the goal area" if self.goal else "  return : back at the start")
 
+    def releasing(self):
+        """Is the ball being let go, or already gone? An empty gripper is then as it should be."""
+        return self._state in ("releasing", "clearing")
+
     def tick(self, now):
         if not self.active:
             return
