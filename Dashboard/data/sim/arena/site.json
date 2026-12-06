@@ -9,5 +9,9 @@
   ],
   "spacing": 30,
   "method": "exact",
-  "algorithm": "astar"
+  "algorithm": "astar",
+  "drop": [
+    165.32281205164992,
+    308.1779053084648
+  ]
 }
