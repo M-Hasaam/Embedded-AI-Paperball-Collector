@@ -116,7 +116,23 @@
   @media (max-width:640px) { .only-mobile { display:inline-flex !important; } .only-desktop { display:none !important; } .row > button { flex:1 1 0; } }
   .bar { height:4px; border-radius:4px; background:var(--line); margin:8px 4px 0; overflow:hidden; }
   [hidden] { display:none !important; }
-  #swatch { display:inline-block; width:46px; height:46px; border-radius:12px; border:1px solid var(--line2); }
+  .how { margin:10px 0 0; padding-left:1.3em; color:var(--muted); font-size:.9rem; line-height:1.5; }
+  .how em { color:var(--fg); font-style:normal; font-weight:700; }
+  .stack { display:flex; flex-direction:column; gap:10px; margin-top:12px; }
+  .stack button { width:100%; }
+  .pair { display:flex; gap:10px; margin-top:10px; }
+  .pair > button { flex:1 1 0; min-width:0; padding:0 12px; line-height:1.25; }
+  .help { padding:0; }
+  .help > summary { cursor:pointer; padding:16px 20px; font-weight:700; font-size:.95rem; line-height:1.4; list-style:none; }
+  .help > summary::-webkit-details-marker { display:none; }
+  .help > summary::before { content:'▸'; display:inline-block; width:1.2em; transition:transform .15s; }
+  .help[open] > summary::before { transform:rotate(90deg); }
+  .help > :not(summary) { margin-left:20px; margin-right:20px; }
+  .help > :last-child { margin-bottom:18px; }
+  .help h3 { margin:18px 20px 0; font:700 12px 'Geist Mono',monospace; letter-spacing:.08em; text-transform:uppercase; }
+  .field { display:block; margin-top:10px; font:700 12px 'Geist Mono',monospace; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); }
+  .field select { display:block; width:100%; margin-top:6px; min-width:0; }
+  #swatch { display:inline-block; flex:0 0 46px; width:46px; height:46px; border-radius:12px; border:1px solid var(--line2); }
   .bar[hidden] { display:none; }
   .bar i { display:block; height:100%; width:0; background:var(--fg); transition:width .15s ease; }
 
@@ -241,7 +257,6 @@
     <div class="row">
       <button class="primary" id="take-empty">Take photo</button>
       <label class="btn">Upload<input type="file" id="empty" accept="image/*"></label>
-      <button id="place-empty" disabled>Place corners by hand</button>
     </div>
   </section>
   <section class="panel step" id="step-full">
@@ -252,34 +267,46 @@
     <div class="row">
       <button class="primary" id="take-full">Take photo</button>
       <label class="btn">Upload<input type="file" id="full" accept="image/*"></label>
-      <button id="place-full" disabled>Place corners by hand</button>
     </div>
   </section>
 
   <div class="panel" id="pick" hidden>
-    <b>Place the 4 corners</b>
+    <b id="pickTitle">Mark the 4 corners</b>
+    <ol class="how" id="pickHow">
+      <li>Tap the corner of each L of tape, in any order.</li>
+      <li>Check that the green outline lies on your tape.</li>
+      <li>Press <em>Use these corners</em>.</li>
+    </ol>
     <p class="note" id="pickNote"></p>
     <div class="pick" id="pickBox"><img id="pickImg" alt="Tap each corner of the marked floor area"></div>
-    <div class="row">
-      <button id="pickUndo">Undo last</button>
+    <div class="stack">
       <button class="primary" id="pickUse" disabled>Use these corners</button>
-      <button id="pickCancel">Cancel</button>
+      <div class="pair"><button id="pickUndo">Undo last</button><button id="pickCancel">Cancel</button></div>
     </div>
   </div>
 
-  <div class="panel">
-    <b>Tape colour</b>
-    <div class="slider"><span>Tape</span><select id="tape" aria-label="Colour of the tape at the corners">
-      <option value="any" selected>Automatic</option><option value="dark">Black / dark</option><option value="red">Red</option>
-      <option value="orange">Orange</option><option value="yellow">Yellow</option><option value="green">Green</option>
-      <option value="blue">Blue</option><option value="purple">Purple</option>
-      <option value="picked" hidden>Picked from a photo</option></select></div>
-    <div class="row" style="margin:12px 0 0">
-      <button id="dropper" style="flex:1">Pick the colour from a photo</button>
+  <details class="panel help" id="trouble">
+    <summary>Tape not found? Choose its colour or mark the corners yourself</summary>
+    <p class="note">The page looks for dark or coloured tape by itself. If it misses yours, try one of these, then press Find obstacles again.</p>
+    <h3>A. Tell it the tape colour</h3>
+    <label class="field">Tape colour
+      <select id="tape" aria-label="Colour of the tape at the corners">
+        <option value="any" selected>Automatic</option><option value="dark">Black / dark</option><option value="red">Red</option>
+        <option value="orange">Orange</option><option value="yellow">Yellow</option><option value="green">Green</option>
+        <option value="blue">Blue</option><option value="purple">Purple</option>
+        <option value="picked" hidden>Picked from a photo</option></select></label>
+    <div class="pair">
+      <button id="dropper">Pick the colour from my photo</button>
       <span id="swatch" hidden title="The colour picked"></span>
     </div>
-    <p class="note">A coloured tape works on any floor, even black tiles. Dark tape needs a light floor.</p>
-  </div>
+    <p class="note">Or pick the exact colour: press the button, then tap the tape in your photo, in good light and not on a glare. Coloured tape works on any floor, even black tiles. Dark tape needs a light floor.</p>
+    <h3>B. Mark the corners yourself</h3>
+    <p class="note">Tap the 4 corners on a photo. All 4 must be inside the photo.</p>
+    <div class="pair">
+      <button id="place-empty">On the empty floor photo</button>
+      <button id="place-full">On the obstacles photo</button>
+    </div>
+  </details>
 
   <div class="panel">
     <b>Area size</b>
@@ -525,6 +552,7 @@
       say(found ? found[1] : 'Something went wrong: ' + e.message.trim().split('\n').pop(), true);
       var bad = found && /^(Empty floor|Obstacle) photo:/.exec(found[1]);
       if (bad) {                                                         // the corners were not found: tap them instead
+        $('trouble').open = true;
         say(found[1] + ' Tap the 4 corners on the photo instead.', true);
         openPick(bad[1] === 'Empty floor' ? 'empty' : 'full');
       }
@@ -659,7 +687,12 @@
   function openPick(slot, dropper) {
     if (!shots[slot]) return;
     picking = slot; taps = []; dropping = !!dropper;
-    $('pickUndo').hidden = $('pickUse').hidden = dropping;
+    $('pickUse').hidden = dropping;
+    $('pickUndo').hidden = dropping;
+    $('pickTitle').textContent = dropping ? 'Pick the tape colour' : 'Mark the 4 corners';
+    $('pickHow').innerHTML = dropping
+      ? '<li>Tap the tape once.</li><li>Choose a spot in good light, not on a glare.</li><li>The page then looks for that colour.</li>'
+      : '<li>Tap the corner of each L of tape, in any order.</li><li>Check that the green outline lies on your tape.</li><li>Press <em>Use these corners</em>.</li>';
     $('pickBox').querySelectorAll('.dot').forEach(function (d) { d.remove(); });
     $('pickImg').src = $('thumb-' + slot).src;
     $('pick').hidden = false;
@@ -685,13 +718,21 @@
       var option = $('tape').querySelector('[value=picked]'); option.hidden = false; option.textContent = 'Picked from a photo (' + pickedHex + ')';
       $('tape').value = 'picked';
       picking = null; dropping = false; $('pick').hidden = true;
-      say('Tape colour ' + pickedHex + ' picked.');
+      clearHandCorners();
+      say('Tape colour ' + pickedHex + ' picked. Press Find obstacles.');
+      $('go').scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
     if (taps.length >= 4) return;
     taps.push([Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))]);
     drawTaps();
   };
+  function clearHandCorners() {              // a colour was chosen: the corners tapped before are no longer wanted
+    ['empty', 'full'].forEach(function (slot) {
+      if (manual[slot]) { manual[slot] = null; $('state-' + slot).textContent = '✓ photo kept'; }
+    });
+  }
+  $('tape').onchange = clearHandCorners;
   $('pickUndo').onclick = function () { taps.pop(); drawTaps(); };
   $('pickCancel').onclick = function () { picking = null; $('pick').hidden = true; };
   $('pickUse').onclick = function () {
@@ -707,7 +748,12 @@
     dropAfterPhoto = true; $('full').click();                            // no photo yet: choose one, then pick the colour in it
   };
   $('full').addEventListener('cancel', function () { dropAfterPhoto = false; });
-  ['empty', 'full'].forEach(function (which) { $('place-' + which).onclick = function () { openPick(which); }; });
+  ['empty', 'full'].forEach(function (which) {
+    $('place-' + which).onclick = function () {
+      if (!shots[which]) { say('Add the ' + (which === 'empty' ? 'empty floor' : 'obstacles') + ' photo first.', true); return; }
+      openPick(which);
+    };
+  });
   $('go').onclick = function () { run(shots.empty, shots.full); };
   $('demoBtn').onclick = async function () {
     try {
