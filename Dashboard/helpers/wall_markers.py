@@ -100,7 +100,7 @@ class Fixer:
 
     STILL_S, PICTURES = 0.4, 3
     NOTHING_S, MOST_S = 1.2, 2.2       # a path waits this long at a node when no marker is read, and at most
-    LEAST_CM, MOST_CM = 3.0, 15.0      # smaller is not worth moving for; larger is more likely a bad reading (35 was seen)
+    LEAST_CM, MOST_CM = 3.0, 80.0      # smaller is not worth moving for; larger is refused (the markers' places must be measured: a wrong place gives a wrong jump)
 
     def __init__(self):
         self._since, self._seen, self._frame, self._done = None, [], None, False

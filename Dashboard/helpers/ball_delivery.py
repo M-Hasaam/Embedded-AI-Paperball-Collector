@@ -25,6 +25,8 @@ class Delivery:
     NEAR_START_CM = 30.0         # stopped by an obstacle this near the start (the path's limit is 20 cm ahead) = close enough
     REST_S = 0.6                 # ... then the car rests this long before it turns
     SAME_WAY_DEG = 3.0           # a heading this close to the starting one needs no turn
+    EMPTY_CONFIRM_S = 2.5        # the gripper must read empty this long on arrival before the ball counts as lost
+    _empty_since = None
     MAX_BACK_OUTS = 2            # tries at getting clear of the goal area on arrival
     LOOK_S, LOOK_WAIT_S = 0.8, 3.0       # for the drop marker: stand this long, and give up on a view after this long
     SEARCH_TURNS = (20.0, -40.0)         # not seen: look a little left, then right
@@ -101,13 +103,14 @@ class Delivery:
             self._state, self.status = "adjusting", "Backing out of the goal area"
             return
         if self.aim is not None:
-            self._turns, self._aims, self._turned = list(self.SEARCH_TURNS), 0, 0.0
+            self._turns, self._aims, self._turned, self._net, self._blind = list(self.SEARCH_TURNS), 0, 0.0, 0.0, False
+            self._turned_out = self._turned_back = False
             self.log.append("  return : at the goal node, looking for the drop marker")
             return self._look(now)
         self._check(now)
 
     def _check(self, now):
-        self._state, self._arrived = "checking", now
+        self._state, self._arrived, self._empty_since = "checking", now, None
         self.status = "At the goal area" if self.goal else "Back at the start"
         self.log.append("  return : at the goal area" if self.goal else "  return : back at the start")
 
@@ -117,6 +120,7 @@ class Delivery:
     def _turn(self, deg):
         if not self.aim["car"].start_turn(deg):
             return self.abort("could not turn to the drop marker, the ball is still held")
+        self._net += deg                                              # how far from the way it first faced
         self._state = "aiming"
 
     def _tick_looking(self, now):
@@ -126,9 +130,9 @@ class Delivery:
         if seen is None:
             if now < self._arrived + self.LOOK_WAIT_S:
                 return
-            if not self._turns:
-                return self.abort("the drop marker is not seen, the ball is still held")
-            return self._turn(self._turns.pop(0))
+            if self._turns:
+                return self._turn(self._turns.pop(0))
+            return self._blind_run(now)
         ahead, right = seen
         off = -math.degrees(math.atan2(right, ahead))                # + = the marker is to the left
         if abs(off) > self.AIM_DEG and self._aims < self.MOST_AIMS:
@@ -142,6 +146,22 @@ class Delivery:
             return self.abort("could not drive to the drop point, the ball is still held")
         self.back_off_cm = cm                                         # and straight back to the goal node afterwards
         self._state, self.status = "running_in", "Driving to the drop point"
+
+    def _blind_run(self, now):
+        """The marker is not seen from any look (a ball released before may lie in front of it): face the way the map says the drop
+        point lies, and drive in as far as the map says."""
+        if not self._blind:
+            self._blind = True
+            self.log.append("  release: the drop marker is not seen (hidden by a ball?): driving to the drop point by the map")
+            if abs(self._net) > self.AIM_DEG:
+                return self._turn(-self._net)
+        run = self.aim["run"]
+        if run < self.LEAST_RUN_CM:
+            return self._check(now)
+        if not self.aim["car"].start_drive(round(run, 1), 50, 3):
+            return self.abort("could not drive to the drop point, the ball is still held")
+        self.back_off_cm = round(run, 1)
+        self._state, self.status = "running_in", "Driving to the drop point by the map"
 
     def releasing(self):
         """Is the ball being let go, or already gone? An empty gripper is then as it should be."""
@@ -171,6 +191,14 @@ class Delivery:
         elif self._state == "aiming":
             if not self.aim["car"].motion_active():
                 self._look(now)
+        elif self._state == "turning_out":
+            if self.aim["car"].motion_active():
+                return
+            self._state, self._arrived = "checking", now - self.CHECK_S      # looked at already: on to the release
+        elif self._state == "turning_back":
+            if self.aim["car"].motion_active():
+                return
+            self._state = "releasing"
         elif self._state == "running_in":
             if self.aim["car"].motion_active():
                 return
@@ -217,8 +245,21 @@ class Delivery:
             holds = self.world.gripper_holds(self._arrived + self.ARRIVED_AFTER_S)
             if holds is None and now < self._arrived + self.CHECK_WAIT_S:
                 return
-            if holds is False:
+            if holds is False:                                # one empty reading may be the ball shifting in the jaws: wait and see
+                if self._empty_since is None:
+                    self._empty_since = now
+                    self.log.append("  release: the gripper sensor reads no ball: waiting to see whether it stays so")
+                if now - self._empty_since < self.EMPTY_CONFIRM_S:
+                    return
                 return self.abort("the gripper is empty: the ball was lost on the way back")
+            self._empty_since = None
+            turn = 0.0 if self.aim is None else self.aim.get("turn", 0.0)
+            if turn and not self._turned_out:                 # at the drop point: face aside, so the ball lands off the marker's line
+                if self.aim["car"].start_turn(turn):
+                    self._turned_out = True
+                    self.log.append(f"  release: turning {turn:+.0f} deg so the ball lands beside the marker's line")
+                    self._state, self.status = "turning_out", "Turning aside to release"
+                    return
             self.log.append("  release: releasing the ball" + ("" if holds else " (no gripper reading)"))
             if not self.player.start(self.release_move, now):
                 return self.abort("could not play the release move")
@@ -229,6 +270,11 @@ class Delivery:
                 return
             if not self.player.ok:
                 return self.abort(self.player.status)
+            if self._turned_out and not self._turned_back:      # face the way it drove in again, to back straight out
+                self._turned_back = True
+                if self.aim["car"].start_turn(-self.aim["turn"]):
+                    self._state, self.status = "turning_back", "Turning back from the side"
+                    return
             if not self.back_off_cm:
                 return self._done()
             self.log.append(f"  release: backing away {self.back_off_cm:g} cm")

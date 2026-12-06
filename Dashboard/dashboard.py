@@ -17,6 +17,7 @@ import signal
 import socket
 import statistics
 import struct
+import os
 import subprocess
 import sys
 import textwrap
@@ -725,9 +726,13 @@ class PathRunner:
 
     # -- obstacles --
     TRAVEL_STOP_CM = 20.0      # while Collect travels it stops at least this short: room to turn and step round
+    DROP_STOP_CM = 6.0         # on the last stretch to the goal node of a drop point: balls let go before lie just past the node
+    drop_trip = False
 
     def _stop_cm(self):
         cm = self.get_settings().stop_cm(self.get_pose())
+        if getattr(self, "label", "") == "Bring back" and self.drop_trip and self.idx + 2 >= len(self.steps):
+            return min(cm, self.DROP_STOP_CM)         # a ball let go before lies just past the node: the node is still to be reached
         if getattr(self, "label", "") != "Bring back" or getattr(self, "close_quarters", lambda: False)():
             return cm
         return max(cm, self.TRAVEL_STOP_CM)
@@ -1122,6 +1127,7 @@ class PathWindow:
             self._show_mode()
         else:
             app._button(row1, "ABORT", app.path_abort, danger=True).pack(side="left")
+            app._button(row1, "Run simulation in this arena", lambda: app.run_simulation(this_arena=True)).pack(side="left", padx=6)
             app._button(row1, "Clear path (here = origin)", app.path_clear).pack(side="right")
             app._button(row1, "Clear plan", self.clear_plan).pack(side="right", padx=6)
         # how paths are driven: not shown in the simulation, but its values are still read from these boxes
@@ -1364,6 +1370,7 @@ class PathWindow:
             if var is self.marker_x:
                 label(typed, " y")
         app._button(typed, "Move marker", self.move_marker).pack(side="left", padx=(6, 0))
+        app._button(typed, "Measure it from here", self.measure_marker).pack(side="left", padx=(6, 0))
         label(typed, "   or corner diagonal")
         self.marker_diag = tk.StringVar(master=win)
         tk.Entry(typed, textvariable=self.marker_diag, width=5, bg=CARD, fg=TEXT, insertbackground=TEXT, relief="flat").pack(side="left", padx=3)
@@ -1686,6 +1693,28 @@ class PathWindow:
         self.marker_x.set(f"{corner[0] + (step if corner[0] else -step):.1f}")
         self.marker_y.set(f"{corner[1] + (step if corner[1] else -step):.1f}")
         self.move_marker()
+
+    def measure_marker(self):
+        """Put the chosen marker where the camera sees it from the car's place on the map: stand the car where the map is right
+        (the start, or the goal node), facing the marker, and press. Nothing to measure with a ruler."""
+        site, number = self.app.arena_site, int(self.marker_var.get())
+        camera = getattr(self.app, "camera", None)
+        _, rgb = camera.snapshot() if camera is not None else (None, None)
+        if rgb is None:
+            self.drop_note.set("No camera picture")
+            return
+        seen = wall_markers.sight(wall_markers.see(rgb), number, rgb.shape[1], self.app.dims.fov)
+        if seen is None:
+            self.drop_note.set(f"Marker {number} is not in the picture (or too small): face it from nearer")
+            return
+        ahead, right = seen
+        t = self.app.tracker
+        h = math.radians(t.heading)
+        place = (t.x - ahead * math.sin(h) + right * math.cos(h), t.y + ahead * math.cos(h) + right * math.sin(h))
+        self.marker_x.set(f"{site.from_map(place)[0]:.1f}")
+        self.marker_y.set(f"{site.from_map(place)[1]:.1f}")
+        self.move_marker()
+        self.drop_note.set(f"Marker {number} measured: {ahead:.0f} cm ahead, {right:+.0f} cm to the right of the car; {self.drop_note.get()}")
 
     def move_marker(self):
         """Put the chosen marker at the typed x, y (arena cm; a negative x or y is outside the tape)."""
@@ -4311,6 +4340,7 @@ class CollectWindow:
         self._come_home, self._returning, self._result = to_goal and self.home_var.get(), False, ""
         self._start_place = self.car.position() if self._come_home else None
         self._to_spot, self._visited, self._in_the_way = False, set(), 0
+        self._ball_first = False
         self.travel = self._new_travel()
         sim = getattr(self.app, "sim", None)
         if sim is not None:                               # a new run: what the last one ran into is forgotten
@@ -4609,6 +4639,9 @@ class CollectWindow:
         self._back_logged, self._back_end_logged, self._back_tail = 0, False, LogTail()
         self.delivery.start(now)
 
+    DROP_TURNS = (60.0, -60.0, 80.0, -80.0)   # at the drop point the car turns this far before it lets go, one after the other:
+                                              # each ball lands in another place, beside the marker's line and off the balls before
+
     def _drop_aim(self, site):
         """For releasing at a drop point outside the arena: the marker nearest behind it, as seen from the goal node."""
         markers, _ = wall_markers.load_layout(data_file("arena") / "wall_markers.json", site.arena.width, site.arena.length)
@@ -4626,7 +4659,9 @@ class CollectWindow:
             return wall_markers.sight(wall_markers.see(rgb), number, rgb.shape[1], self.app.dims.fov)
         claw = self.app.dims.claw
         self._log(f"  release: drop point {far:.0f} cm from the goal node, aiming by marker {number} ({gap:.0f} cm behind it)")
-        return dict(car=self.car, sight=sight, gap=gap + claw, run=max(far - claw, 0.0))
+        self._drops = getattr(self, "_drops", 0) + 1
+        turn = self.DROP_TURNS[(self._drops - 1) % len(self.DROP_TURNS)]
+        return dict(car=self.car, sight=sight, gap=gap + claw, run=max(far - claw, 0.0), turn=turn)
 
     def _way_out_now(self):
         area = self._area()
@@ -4721,12 +4756,44 @@ class CollectWindow:
                 return
             self._remembered_frame = picture[0]
             self._note_balls(pose, moving=True)
+            self._ball_on_the_way()
             return
         if (approach is None or not approach.looking() or now - self._still_since < self.STILL_S
                 or picture[1] < self._still_since + 0.3):
             return
         self._remembered_frame = picture[0]
         self._note_balls(pose, moving=False)
+
+    _ball_first, _ball_now = False, False
+
+    def _ball_on_the_way(self):
+        """In an arena, driving to a search point: a ball seen on the way is fetched first (the drive is stopped), then the
+        route goes on from the point it was going to."""
+        if (self._ball_first or self._arena() is None or not self._to_spot or self._arena_current is None
+                or self._target is not None or self._confirming or self._probe is not None or self._side is not None
+                or (self.delivery is not None and self.delivery.active) or self._returning or self._detour
+                or self._glimpse is not None or not self.memory.balls):
+            return
+        self._ball_first = True
+        self.travel.stop()
+        self._log(f"  arena  : a ball seen on the way to the search point: stopping to fetch it first ({len(self.memory.balls)} noted)")
+
+    def _leave_for_ball(self, now):
+        """The drive was stopped for a ball seen on the way: the search point is kept for later and the nearest ball is gone to."""
+        self._ball_first = False
+        self._to_spot = False
+        if self._arena_current is not None:
+            if self._arena_done and self._arena_done[-1] == self._arena_current[0]:
+                self._arena_done.pop()
+            self._arena_queue.insert(0, self._arena_current)
+            self._arena_current = None
+        self._ball_now = True
+        try:
+            started = self._next_target()
+        finally:
+            self._ball_now = False
+        if not started:
+            self._no_more_balls()
 
     # ---- a ball seen while turning ----
     SAME_GLIMPSE_CM = 30.0           # a glimpse this near one already checked is not checked again
@@ -5008,8 +5075,11 @@ class CollectWindow:
         if self.memory is None:
             return self._next_spot()
         if self._target is not None:
-            self.memory.drop(self._target)
-            self._log(f"  memory : no ball at the remembered place x {self._target.x:.0f}, y {self._target.y:.0f} cm: forgotten")
+            if isinstance(self._target, tuple):                  # the place a dropped ball was last held: not in the memory
+                self._log(f"  memory : no ball found near x {self._target[0]:.0f}, y {self._target[1]:.0f} cm where it dropped")
+            else:
+                self.memory.drop(self._target)
+                self._log(f"  memory : no ball at the remembered place x {self._target.x:.0f}, y {self._target.y:.0f} cm: forgotten")
             self._target = None
         return self._next_target()
 
@@ -5117,7 +5187,7 @@ class CollectWindow:
         later = [place for place, _ in self._arena_queue]
         done = self._arena_done + ([self._arena_current[0]] if self._arena_current else [])
         due = [ball for ball in self.memory.balls
-               if not later or min((math.dist(ball.place, p) for p in done), default=math.inf)
+               if self._ball_now or not later or min((math.dist(ball.place, p) for p in done), default=math.inf)
                <= min(math.dist(ball.place, p) for p in later)]
         return min(due, key=lambda ball: math.dist(ball.place, here), default=None)
 
@@ -5342,8 +5412,28 @@ class CollectWindow:
                 body = body_at(place[0], place[1], heading_to(place, ball.place), self.app.dims)
                 if any(overlap(body, solid) for solid in solids) or not self.memory.sees(place, ball.place):
                     continue
+                if not self._approach_clear(place, ball.place, solids):
+                    continue
                 return place
         return None
+
+    APPROACH_SPARE_CM = 6.0           # the car's side keeps this far from a listed obstacle on its straight drive to a ball
+
+    def _approach_clear(self, place, ball, solids):
+        """Is the straight drive from `place` to the ball clear of the listed obstacles by the car's half width and a spare? A
+        line that only just misses a corner would have the car's side hit it."""
+        if not solids:
+            return True
+        keep = self.app.dims.width / 2.0 + self.APPROACH_SPARE_CM
+        length = math.dist(place, ball)
+        steps = max(2, int(length / 3.0))
+        polygons = [np.float32(solid) for solid in solids]
+        for i in range(steps + 1):
+            t = i / steps
+            point = (float(place[0] + (ball[0] - place[0]) * t), float(place[1] + (ball[1] - place[1]) * t))
+            if any(cv2.pointPolygonTest(polygon, point, True) > -keep for polygon in polygons):
+                return False
+        return True
 
     def _to_arena_ball(self, stand, here):
         memory = self.memory
@@ -5455,6 +5545,8 @@ class CollectWindow:
     def _tick_to_spot(self, now):
         if self.car.connected() and self.travel.motion_active():
             return
+        if self._ball_first:
+            return self._leave_for_ball(now)
         if self._side is not None:                            # round at the other side: face the ball and pick it
             ball, self._side, self._to_spot = self._side, None, False
             if self.car.connected() and not self.travel.motion_ok():
@@ -6175,12 +6267,17 @@ class Dashboard:
         self._on_distance(None, self.sim.distance_text().encode("ascii"))
         self._on_tof(None, self.sim.tof_text().encode("ascii"))
 
-    def run_simulation(self):
-        """Open a second dashboard in simulation mode, as its own program; only one at a time."""
+    def run_simulation(self, this_arena=False):
+        """Open a second dashboard in simulation mode, as its own program; only one at a time. this_arena: on a temporary copy of the
+        arena shown here, instead of the simulation's own."""
         if self.sim_process is not None and self.sim_process.poll() is None:
             return self._say("The simulation is already open")
         try:
-            self.sim_process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--sim"])
+            env = dict(os.environ)
+            env.pop("LITTERVISION_ARENA", None)
+            if this_arena:
+                env["LITTERVISION_ARENA"] = str(data_file("arena"))
+            self.sim_process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--sim"], env=env)
         except OSError as e:
             return self._say(f"Cannot start the simulation: {e}")
         self._say("Opening the simulation ...")
@@ -7367,9 +7464,10 @@ class Dashboard:
         idle, ignored = getattr(self, "idle_wheels", None), False
         if idle is not None:
             now = time.monotonic()
-            if (self.tracker.cmd != "S" or self.drive_state in (1, 2) or getattr(self, "drive_wait_seq", None) is not None
-                    or getattr(getattr(self, "runner", None), "active", False)):
-                idle.driving(now)
+            rolls = (self.tracker.cmd in ("U", "D") or self.drive_state in (1, 2)
+                     or getattr(self, "drive_wait_seq", None) is not None)
+            if (rolls or self.tracker.cmd != "S" or getattr(getattr(self, "runner", None), "active", False)):
+                idle.driving(now, rolls)
             lcm, rcm, ignored = idle.feed(lcm, rcm, now, self.count_idle_var.get())
             if ignored:
                 lv = rv = 0.0
@@ -7839,6 +7937,8 @@ class Dashboard:
         # in an arena only a release place must be reached exactly: the rest are places to look from
         releases = site.release_places() if getattr(self, "arena_on", False) and site is not None else None
         self.runner.loose = releases is not None and not any(math.dist(place[:2], (x, y)) <= 5.0 for place in releases)
+        self.runner.drop_trip = bool(site is not None and getattr(site, "drop", None) is not None and releases is not None
+                                     and not self.runner.loose)
         return self.runner.start(steps + [["turn_to", heading]], "Bring back", time.monotonic(), path=True)
 
     def turn_by(self, delta):

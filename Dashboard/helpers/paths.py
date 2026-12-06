@@ -24,9 +24,35 @@ CALIBRATION_DIR = DASHBOARD_DIR / "calibration"
 MODEL_PATH = REPO_DIR / "Training" / "paper_ball_detector" / "roboflow-paperball.onnx"
 
 
+_sim_arena = None
+
+
+def _simulated_arena():
+    """The arena folder of a simulation started from the real dashboard's Path map: a temporary copy, made once, of that arena
+    (LITTERVISION_ARENA names it). What the run changes (goal, drop point, markers, search points) goes with the copy when the
+    simulation closes: the arena it was made from stays as it was. A simulation started the usual way keeps data/sim/arena."""
+    global _sim_arena
+    if _sim_arena is None:
+        import atexit
+        import os
+        import shutil
+        import tempfile
+        source = Path(os.environ.get("LITTERVISION_ARENA") or DATA_DIR / "arena")
+        folder = Path(tempfile.mkdtemp(prefix="littervision-arena-"))
+        if source.is_dir():
+            shutil.copytree(source, folder, dirs_exist_ok=True)
+        atexit.register(shutil.rmtree, folder, True)
+        _sim_arena = folder
+    return _sim_arena
+
+
 def data_file(name):
     """A path inside data/, making the folder first if it is not there yet."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if SIMULATION and name == "arena":
+        import os
+        if os.environ.get("LITTERVISION_ARENA"):        # started from the Path map's "Run simulation in this arena"
+            return _simulated_arena()
     return DATA_DIR / name
 
 
