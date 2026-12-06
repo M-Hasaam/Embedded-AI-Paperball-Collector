@@ -1294,7 +1294,8 @@ class PathWindow:
                              (self.obstacle_button, "obstacle"), (self.temp_obstacle_button, "temp_obstacle"),
                              (self.arena_start_button, "arena_start"), (self.arena_goal_button, "arena_goal"),
                              (getattr(self, "arena_drop_button", None), "arena_drop"),
-                             (getattr(self, "arena_marker_button", None), "arena_marker")):
+                             (getattr(self, "arena_marker_button", None), "arena_marker"),
+                             (getattr(self, "arena_search_button", None), "arena_search")):
             if button is not None:
                 on = self.click_mode == mode
                 button.configure(bg=ACCENT if on else CARD_HI, fg=BG if on else TEXT)
@@ -1367,6 +1368,17 @@ class PathWindow:
         self.marker_diag = tk.StringVar(master=win)
         tk.Entry(typed, textvariable=self.marker_diag, width=5, bg=CARD, fg=TEXT, insertbackground=TEXT, relief="flat").pack(side="left", padx=3)
         app._button(typed, "Set diagonal", self.move_marker_diagonal).pack(side="left")
+        point = row()
+        label(point, "Own search point, cm of the arena:  x")
+        self.point_x, self.point_y = tk.StringVar(master=win), tk.StringVar(master=win)
+        for var in (self.point_x, self.point_y):
+            tk.Entry(point, textvariable=var, width=6, bg=CARD, fg=TEXT, insertbackground=TEXT, relief="flat").pack(side="left", padx=3)
+            if var is self.point_x:
+                label(point, " y")
+        app._button(point, "Add / remove", self.add_search_point).pack(side="left", padx=(6, 0))
+        self.arena_search_button = app._button(point, "Click on the map", lambda: self._arena_click("arena_search"))
+        self.arena_search_button.pack(side="left", padx=(6, 0))
+        label(point, "  (snaps to the nearest graph node; adding one that is there takes it away)")
         label(typed, "  (the number is the Marker box above; the map shows how far outside the tape each one is)")
         self.marker_var.trace_add("write", lambda *_: self._fill_marker_entries())
         self._fill_marker_entries()
@@ -1524,7 +1536,7 @@ class PathWindow:
         if self.click_mode == mode:
             self.click_mode = self._back_mode
         else:
-            if self.click_mode not in ("arena_start", "arena_goal", "arena_drop", "arena_marker"):
+            if self.click_mode not in ("arena_start", "arena_goal", "arena_drop", "arena_marker", "arena_search"):
                 self._back_mode = self.click_mode
             self.click_mode = mode
             self.app.arena_on = True
@@ -1532,6 +1544,7 @@ class PathWindow:
             self.app.runner.status = ("Click where the car starts and drag the way it faces" if mode == "arena_start"
                                       else "Click where the goal is" if mode == "arena_goal"
                                       else "Click outside the arena for the drop point (inside: remove it)" if mode == "arena_drop"
+                                      else "Click near a graph node to add a search point (again: remove it)" if mode == "arena_search"
                                       else "Click where the marker stands (on it again: remove it)")
         self._show_mode()
         self.refresh(force=True)
@@ -1607,6 +1620,45 @@ class PathWindow:
         self.marker_diag.set("" if place is None else self._diagonal(place))
         self.marker_x.set("" if place is None else f"{place[0]:g}")
         self.marker_y.set("" if place is None else f"{place[1]:g}")
+
+    def add_search_point(self):
+        site = self.app.arena_site
+        if site.arena is None or self._collecting():
+            self.drop_note.set("Load an arena first" if site.arena is None else "Not while Collect is running")
+            return
+        try:
+            place = (float(self.point_x.get()), float(self.point_y.get()))
+        except ValueError:
+            self.drop_note.set("Type the x and y of the search point first, in cm")
+            return
+        try:
+            site.use_dims(self.app.dims)
+            message, node = site.toggle_search_point(place)
+        except ValueError as error:
+            self.drop_note.set(f"Search point not added: {error}")
+            return
+        self.point_x.set(f"{node[0]:g}")
+        self.point_y.set(f"{node[1]:g}")
+        self.app.runner.status = message
+        self.drop_note.set(message)
+        self._show_arena_info()
+        self.refresh(force=True)
+
+    def click_search_point(self, place):
+        """A click adds a search point at the nearest graph node, or takes away one clicked on again. The mode stays on."""
+        site = self.app.arena_site
+        try:
+            site.use_dims(self.app.dims)
+            message, node = site.toggle_search_point(site.from_map(place))
+        except ValueError as error:
+            message = f"Search point not added: {error}"
+        else:
+            self.point_x.set(f"{node[0]:g}")
+            self.point_y.set(f"{node[1]:g}")
+        self.app.runner.status = message
+        self.drop_note.set(message)
+        self._show_arena_info()
+        self.refresh(force=True)
 
     def _corner(self, place):
         site = self.app.arena_site
@@ -2132,6 +2184,8 @@ class PathWindow:
             return self.set_arena_drop(place)
         if self.click_mode == "arena_marker":
             return self.set_arena_marker(place)
+        if self.click_mode == "arena_search":
+            return self.click_search_point(place)
         if self.click_mode == "goal":
             self.app.set_goal(Goal(*place, self.radius()))
             self.click_mode = self._back_mode

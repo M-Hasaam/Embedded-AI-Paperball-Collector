@@ -33,6 +33,7 @@ class ArenaSite:
         self.spacing, self.method = SPACING, METHOD
         self.algorithm = "astar"              # how the way to the goal and back (and between points) is found
         self._coarse = {}
+        self.extra = []                     # search points added by hand: (arena x, y) of fine nodes the car can turn at
         self.struck = set()                 # fine edges something unexpected stood on, in this run
         self.struck_at = []                 # ... and where it stood, in the arena's frame
         self._read()
@@ -52,6 +53,7 @@ class ArenaSite:
                 self.goal = (float(data["goal"][0]), float(data["goal"][1]))
             if data.get("drop") is not None:
                 self.drop = (float(data["drop"][0]), float(data["drop"][1]))
+            self.extra = [(float(p[0]), float(p[1])) for p in data.get("extra", [])]
             if data.get("spacing") in SPACINGS:
                 self.spacing = data["spacing"]
             if data.get("method") in arena_route.METHODS:
@@ -64,7 +66,8 @@ class ArenaSite:
     def save(self):
         self.folder.mkdir(parents=True, exist_ok=True)
         data = {"start": self.start and list(self.start), "goal": self.goal and list(self.goal), "spacing": self.spacing,
-                "method": self.method, "algorithm": self.algorithm, "drop": self.drop and list(self.drop)}
+                "method": self.method, "algorithm": self.algorithm, "drop": self.drop and list(self.drop),
+                "extra": [list(p) for p in self.extra]}
         (self.folder / "site.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
     def load(self, picture_path, graph_path, picture_size=None):
@@ -274,7 +277,37 @@ class ArenaSite:
         start = min(usable, key=lambda i: math.dist(graph.nodes[i], self.arena.nodes[self.start[0]]))
         order, cm = arena_route.order(graph, start, [i for i in usable if i != start], method or self.method)
         order = [start, *order]
-        return [self.to_map(graph.nodes[i]) for i in order], [True for _ in order], cm
+        places = [graph.nodes[i] for i in order]
+        for spot in self.extra:
+            if any(math.dist(spot, p) < 1.0 for p in places):
+                continue
+            at = min(range(1, len(places) + 1), key=lambda k: math.dist(places[k - 1], spot)
+                     + (math.dist(spot, places[k]) - math.dist(places[k - 1], places[k]) if k < len(places) else 0.0))
+            cm += math.dist(places[at - 1], spot) + (math.dist(spot, places[at]) - math.dist(places[at - 1], places[at])
+                                                      if at < len(places) else 0.0)
+            places.insert(at, spot)
+        return [self.to_map(p) for p in places], [True for _ in places], cm
+
+    NEAR_NODE_CM = 8.0
+
+    def toggle_search_point(self, place):
+        """Add (or, when already added, take away) a search point at the fine node nearest the arena place. Returns
+        (message, arena place). ValueError when the car cannot turn there."""
+        graph = self.with_goal(self.arena)
+        i = min(range(len(graph.nodes)), key=lambda k: math.dist(graph.nodes[k], place))
+        node = graph.nodes[i]
+        if math.dist(node, place) > self.NEAR_NODE_CM:
+            raise ValueError(f"no graph node near x {place[0]:g}, y {place[1]:g} (nearest is x {node[0]:g}, y {node[1]:g})")
+        for spot in self.extra:
+            if math.dist(spot, node) < 1.0:
+                self.extra.remove(spot)
+                self.save()
+                return f"Search point at x {node[0]:g}, y {node[1]:g} removed", node
+        if not graph.turns[i]:
+            raise ValueError(f"the car cannot turn round at x {node[0]:g}, y {node[1]:g} (an obstacle or the goal is too close)")
+        self.extra.append((float(node[0]), float(node[1])))
+        self.save()
+        return f"Search point added at x {node[0]:g}, y {node[1]:g}", node
 
     _dims = None
 
