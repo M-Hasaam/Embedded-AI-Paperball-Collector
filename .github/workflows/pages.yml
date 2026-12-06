@@ -1,5 +1,5 @@
-# Publishes only the web demo (Web_Demo) to GitHub Pages, and only when it changes.
-# The site stays at https://m-hasaam.github.io/Embedded-AI-Paperball-Collector/paperball-test/
+# Publishes only the web demo (Web_Demo) and the demo video page (Demo_Page) to GitHub Pages, and only when they change.
+# The site stays at https://m-hasaam.github.io/Embedded-AI-Paperball-Collector/paperball-test/ and the demo video at .../demo/
 name: Deploy web demo
 
 on:
@@ -7,6 +7,8 @@ on:
     branches: [master]
     paths:
       - "Web_Demo/**"
+      - "Demo_Page/**"
+      - "docs/videos/final/**"
       - "Dashboard/helpers/arena.py"
       - "Dashboard/helpers/arena_obstacles.py"
       - "Dashboard/helpers/arena_graph.py"
@@ -34,6 +36,9 @@ jobs:
         run: |
           mkdir -p _site
           cp -r Web_Demo _site/paperball-test
+          # the demo video page, at .../demo/
+          mkdir -p _site/demo
+          cp Demo_Page/index.html docs/videos/final/paperball-collector-demo.mp4 _site/demo/
           # the arena page runs the dashboard's own detector in the browser
           mkdir -p _site/paperball-test/py
           cp Dashboard/helpers/arena.py Dashboard/helpers/arena_obstacles.py Dashboard/helpers/arena_graph.py _site/paperball-test/py/
