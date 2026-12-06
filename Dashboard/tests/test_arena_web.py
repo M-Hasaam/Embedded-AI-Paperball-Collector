@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Web_Demo"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import arena_web  # noqa: E402
-from test_arena import tape_picture  # noqa: E402
+from test_arena import CORNERS, red_picture, tape_picture  # noqa: E402
 
 
 def png(image):
@@ -28,6 +28,34 @@ class Analyse(unittest.TestCase):
         photo, view, listed = self.boxed()
         self.assertEqual(len(json.loads(listed)), 1)
         self.assertTrue(photo.startswith(b"\xff\xd8") and view.startswith(b"\xff\xd8"))
+
+    def test_red_tape_on_a_black_tiled_floor_is_found(self):
+        full = red_picture()
+        cv2.rectangle(full, (430, 700), (540, 790), (200, 200, 60), -1)
+        listed = json.loads(arena_web.analyse(png(red_picture()), png(full))[2])
+        self.assertEqual(len(listed), 1)
+
+    def test_a_colour_picked_from_a_photo_is_used(self):
+        picture = red_picture()
+        listed = json.loads(arena_web.analyse(png(picture), png(picture), 180, 300, None, None, "#d71e1e")[2])
+        self.assertEqual(listed, [])
+        with self.assertRaisesRegex(ValueError, "Empty floor photo"):
+            arena_web.analyse(png(picture), png(picture), 180, 300, None, None, "#1e5ad2")      # blue: this tape is red
+        with self.assertRaisesRegex(ValueError, "not a colour"):
+            arena_web.analyse(png(picture), png(picture), 180, 300, None, None, "#zzzzzz")
+
+    def test_corners_tapped_by_hand_are_used_when_none_are_found(self):
+        blank = png(tape_picture(skip=(0, 1, 2, 3)))
+        with self.assertRaisesRegex(ValueError, "Empty floor photo"):
+            arena_web.analyse(blank, blank)
+        taps = [[x / 960, y / 1280] for x, y in CORNERS[[2, 0, 3, 1]]]       # fractions of the picture, any order
+        self.assertEqual(json.loads(arena_web.analyse(blank, blank, 180, 300, taps, taps)[2]), [])
+
+    def test_corners_that_make_no_rectangle_are_refused(self):
+        blank = png(tape_picture(skip=(0, 1, 2, 3)))
+        taps = [[0.1, 0.1], [0.5, 0.5], [0.5, 0.5], [0.52, 0.5]]
+        with self.assertRaisesRegex(ValueError, "Empty floor photo"):
+            arena_web.analyse(blank, blank, 180, 300, taps, taps)
 
     def test_rotating_and_mirroring_move_the_obstacle_with_the_floor(self):
         first = json.loads(self.boxed()[2])[0]

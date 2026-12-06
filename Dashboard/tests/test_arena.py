@@ -59,6 +59,97 @@ class TapeCorners(unittest.TestCase):
             arena.find_tape_corners(tape_picture(skip=(2,)))
 
 
+TAPES_BGR = {"red": (30, 30, 215), "orange": (30, 140, 240), "yellow": (30, 220, 230), "green": (60, 190, 40),
+             "blue": (210, 90, 30), "purple": (170, 40, 140)}
+
+
+def red_picture(skip=(), colour="red"):
+    """The same corners in coloured tape on a floor of black and white tiles: dark tape could not be told from the tiles."""
+    image = np.full((1280, 960, 3), 200, np.uint8)
+    for row in range(0, 1280, 160):
+        for col in range(0, 960, 160):
+            if (row + col) // 160 % 2:
+                image[row:row + 160, col:col + 160] = 15
+    fixed = tape_picture(skip=skip)
+    tape = (fixed[:, :, 0] == 20) & (fixed[:, :, 1] == 20)
+    image[tape] = TAPES_BGR[colour]
+    return image
+
+
+class RedTapeCorners(unittest.TestCase):
+    def test_finds_red_corners_on_a_black_tiled_floor(self):
+        np.testing.assert_allclose(arena.find_red_corners(red_picture()), CORNERS, atol=4)
+
+    def test_each_colour_is_found_and_only_its_own(self):
+        for colour in arena.COLOURS:
+            picture = red_picture(colour=colour)
+            np.testing.assert_allclose(arena.find_colour_corners(picture, colour), CORNERS, atol=4, err_msg=colour)
+            np.testing.assert_allclose(arena.find_any_corners(picture), CORNERS, atol=4, err_msg=colour)
+            for other in arena.COLOURS:
+                if other != colour:
+                    with self.assertRaises(arena.ArenaNotFound, msg=f"{colour} tape taken as {other}"):
+                        arena.find_colour_corners(picture, other)
+
+    def test_a_colour_picked_from_the_tape_is_found(self):
+        for colour, bgr in TAPES_BGR.items():
+            near = tuple(min(255, c + 12) if c < 200 else c - 12 for c in bgr)          # picked a shade off, as a photo has it
+            np.testing.assert_allclose(arena.find_picked_corners(red_picture(colour=colour), near), CORNERS, atol=4,
+                                       err_msg=colour)
+
+    def test_a_colour_no_name_covers_is_found_by_picking_it(self):
+        teal = (150, 150, 20)                                                           # BGR: hue about 90, between green and blue
+        picture = red_picture()
+        tape = (picture[:, :, 2] == 215)
+        picture[tape] = teal
+        np.testing.assert_allclose(arena.find_picked_corners(picture, teal), CORNERS, atol=4)
+        for name in arena.COLOURS:
+            with self.assertRaises(arena.ArenaNotFound):
+                arena.find_colour_corners(picture, name)
+
+    def test_a_picked_black_finds_dark_tape_on_a_light_floor(self):
+        np.testing.assert_allclose(arena.find_picked_corners(tape_picture(), (20, 20, 20)), CORNERS, atol=4)
+
+    def test_picking_the_wrong_colour_finds_nothing(self):
+        with self.assertRaises(arena.ArenaNotFound):
+            arena.find_picked_corners(red_picture(colour="red"), TAPES_BGR["blue"])
+
+    def test_an_unknown_colour_is_an_error(self):
+        with self.assertRaises(arena.ArenaNotFound):
+            arena.find_colour_corners(red_picture(), "pink")
+
+    def test_dark_tape_is_not_red(self):
+        with self.assertRaises(arena.ArenaNotFound):
+            arena.find_red_corners(tape_picture())
+
+    def test_a_missing_red_corner_is_an_error(self):
+        with self.assertRaises(arena.ArenaNotFound):
+            arena.find_red_corners(red_picture(skip=(2,)))
+
+    def test_any_takes_red_or_dark(self):
+        np.testing.assert_allclose(arena.find_any_corners(red_picture()), CORNERS, atol=4)
+        np.testing.assert_allclose(arena.find_any_corners(tape_picture()), CORNERS, atol=4)
+
+    def test_a_grey_picture_has_no_red(self):
+        with self.assertRaises(arena.ArenaNotFound):
+            arena.find_red_corners(np.full((1280, 960), 100, np.uint8))
+
+
+class PickedCorners(unittest.TestCase):
+    def test_any_order_comes_out_far_left_far_right_near_right_near_left(self):
+        order = [2, 0, 3, 1]
+        np.testing.assert_allclose(arena.corners_from_points(CORNERS[order]), CORNERS, atol=1e-3)
+
+    def test_a_corner_out_of_place_is_an_error(self):
+        bad = CORNERS.copy()
+        bad[2] = (400, 700)                           # inside the others: no rectangle
+        with self.assertRaises(arena.ArenaNotFound):
+            arena.corners_from_points(bad)
+
+    def test_not_4_places_is_an_error(self):
+        with self.assertRaises(arena.ArenaNotFound):
+            arena.corners_from_points(CORNERS[:3])
+
+
 class ArucoCorners(unittest.TestCase):
     def picture(self, ids=arena.MARKER_IDS):
         image = np.full((1280, 960), 200, np.uint8)

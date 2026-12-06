@@ -115,6 +115,8 @@
   .only-mobile { display:none !important; }
   @media (max-width:640px) { .only-mobile { display:inline-flex !important; } .only-desktop { display:none !important; } .row > button { flex:1 1 0; } }
   .bar { height:4px; border-radius:4px; background:var(--line); margin:8px 4px 0; overflow:hidden; }
+  [hidden] { display:none !important; }
+  #swatch { display:inline-block; width:46px; height:46px; border-radius:12px; border:1px solid var(--line2); }
   .bar[hidden] { display:none; }
   .bar i { display:block; height:100%; width:0; background:var(--fg); transition:width .15s ease; }
 
@@ -137,6 +139,10 @@
   footer { color:var(--muted2); font-size:.8rem; margin-top:28px; line-height:1.6; }
 </style>
 <style>
+  .pick { position:relative; width:fit-content; max-width:100%; margin:12px auto 0; touch-action:manipulation; }   /* hugs the photo, so taps and outline line up */
+  .pick img { margin:0; cursor:crosshair; }
+  .pick .dot { position:absolute; width:24px; height:24px; margin:-12px 0 0 -12px; border-radius:50%; background:#e11d48; color:#fff;
+               font:700 12px/24px 'Geist Mono',monospace; text-align:center; pointer-events:none; box-shadow:0 0 0 2px #fff; }
   .panel img { display:block; max-width:100%; max-height:80vh; margin:12px auto 0; border-radius:12px; }
   .panel .row { margin-top:0; }
   .row .btn { flex:1 1 200px; }
@@ -222,7 +228,7 @@
 <main>
   <span class="eyebrow"><span>// ARENA OBSTACLE FINDER</span></span>
   <h1>Obstacle Finder</h1>
-  <p class="sub">Finds the floor rectangle marked with tape at its 4 corners, flattens it to a top view and draws a red rectangle on each obstacle. No picture leaves your device.</p>
+  <p class="sub">Finds the floor rectangle marked with dark or red tape at its 4 corners (or tap the corners yourself), flattens it to a top view and draws a red rectangle on each obstacle. No picture leaves your device.</p>
   <figure class="view example" id="example">
     <img src="assets/arena-result.jpg" alt="Example: two backpacks and a small box on a taped floor area, each in a red rectangle">
     <figcaption><span>Example result</span><button id="demoBtn">Try with demo photos</button></figcaption>
@@ -235,6 +241,7 @@
     <div class="row">
       <button class="primary" id="take-empty">Take photo</button>
       <label class="btn">Upload<input type="file" id="empty" accept="image/*"></label>
+      <button id="place-empty" disabled>Place corners by hand</button>
     </div>
   </section>
   <section class="panel step" id="step-full">
@@ -245,8 +252,34 @@
     <div class="row">
       <button class="primary" id="take-full">Take photo</button>
       <label class="btn">Upload<input type="file" id="full" accept="image/*"></label>
+      <button id="place-full" disabled>Place corners by hand</button>
     </div>
   </section>
+
+  <div class="panel" id="pick" hidden>
+    <b>Place the 4 corners</b>
+    <p class="note" id="pickNote"></p>
+    <div class="pick" id="pickBox"><img id="pickImg" alt="Tap each corner of the marked floor area"></div>
+    <div class="row">
+      <button id="pickUndo">Undo last</button>
+      <button class="primary" id="pickUse" disabled>Use these corners</button>
+      <button id="pickCancel">Cancel</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <b>Tape colour</b>
+    <div class="slider"><span>Tape</span><select id="tape" aria-label="Colour of the tape at the corners">
+      <option value="any" selected>Automatic</option><option value="dark">Black / dark</option><option value="red">Red</option>
+      <option value="orange">Orange</option><option value="yellow">Yellow</option><option value="green">Green</option>
+      <option value="blue">Blue</option><option value="purple">Purple</option>
+      <option value="picked" hidden>Picked from a photo</option></select></div>
+    <div class="row" style="margin:12px 0 0">
+      <button id="dropper" style="flex:1">Pick the colour from a photo</button>
+      <span id="swatch" hidden title="The colour picked"></span>
+    </div>
+    <p class="note">A coloured tape works on any floor, even black tiles. Dark tape needs a light floor.</p>
+  </div>
 
   <div class="panel">
     <b>Area size</b>
@@ -304,6 +337,7 @@
 <script>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
+  var manual = { empty: null, full: null }, picking = null, taps = [], dropping = false, pickedHex = null, dropAfterPhoto = false;
   var py = null, analyse = null, makeGraph = null, turnArena = null, urls = [], graphUrls = [];
 
   $('themeBtn').textContent = '◐';
@@ -334,6 +368,9 @@
     var img = $('thumb-' + slot);
     if (img.src) URL.revokeObjectURL(img.src);
     img.src = URL.createObjectURL(blob); img.hidden = false;
+    if (dropAfterPhoto) { dropAfterPhoto = false; setTimeout(function () { openPick(slot, true); }, 0); }   // the eyedropper was asked for first
+    manual[slot] = null;                                                 // corners tapped on the old photo are not this photo's
+    $('place-' + slot).disabled = false;
     $('state-' + slot).textContent = '\u2713 ' + how;
     $('step-' + slot).classList.add('done');
     $('take-' + slot).textContent = 'Retake';
@@ -470,7 +507,9 @@
       var w = Number($('width').value), l = Number($('length').value);
       if (!(w >= 10 && w <= 1000 && l >= 10 && l <= 1000)) throw new Error('ValueError: horizontal and vertical must be 10 to 1000 cm');
       var a = py.toPy(empty), b = py.toPy(full);                      // JavaScript bytes -> Python buffers
-      try { proxy = analyse(a, b, w, l); } finally { a.destroy(); b.destroy(); }
+      var ca = manual.empty ? py.toPy(manual.empty) : null, cb = manual.full ? py.toPy(manual.full) : null;
+      try { proxy = analyse(a, b, w, l, ca, cb, $('tape').value === 'picked' ? pickedHex : $('tape').value); }
+      finally { a.destroy(); b.destroy(); if (ca) ca.destroy(); if (cb) cb.destroy(); }
       var out = proxy.toJs();
       urls.forEach(URL.revokeObjectURL); urls = [];
       show($('photoOut'), out[0]); show($('viewOut'), out[1]);
@@ -484,6 +523,11 @@
     } catch (e) {
       var found = /ValueError: (.*)/.exec(e.message);
       say(found ? found[1] : 'Something went wrong: ' + e.message.trim().split('\n').pop(), true);
+      var bad = found && /^(Empty floor|Obstacle) photo:/.exec(found[1]);
+      if (bad) {                                                         // the corners were not found: tap them instead
+        say(found[1] + ' Tap the 4 corners on the photo instead.', true);
+        openPick(bad[1] === 'Empty floor' ? 'empty' : 'full');
+      }
     } finally {
       if (proxy) proxy.destroy();
       busy(null);
@@ -566,6 +610,104 @@
     $(id).onkeydown = function (e) { if (e.key === 'Enter') drawGraph(); };
   });
 
+  function turned(points) {                  // the points in order round their middle, so that the outline never crosses itself
+    var cx = points.reduce(function (n, t) { return n + t[0]; }, 0) / points.length;
+    var cy = points.reduce(function (n, t) { return n + t[1]; }, 0) / points.length;
+    return points.slice().sort(function (p, q) { return Math.atan2(p[1] - cy, p[0] - cx) - Math.atan2(q[1] - cy, q[0] - cx); });
+  }
+  function guide() {                          // the outline so far, and at each corner of a finished one the two arms of its L
+    var box = $('pickBox'), old = box.querySelector('svg');
+    if (old) old.remove();
+    if (taps.length < 2) return;
+    var ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 100 100'); svg.setAttribute('preserveAspectRatio', 'none');
+    svg.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none';
+    function line(a, b, width, colour, dash) {
+      var l = document.createElementNS(ns, 'line');
+      l.setAttribute('x1', a[0] * 100); l.setAttribute('y1', a[1] * 100); l.setAttribute('x2', b[0] * 100); l.setAttribute('y2', b[1] * 100);
+      l.setAttribute('stroke', colour); l.setAttribute('stroke-width', width); l.setAttribute('vector-effect', 'non-scaling-stroke');
+      if (dash) l.setAttribute('stroke-dasharray', dash);
+      svg.appendChild(l);
+    }
+    var ring = turned(taps), full = taps.length === 4;
+    for (var i = 0; i < ring.length; i++) {
+      var next = ring[(i + 1) % ring.length];
+      if (full || i < ring.length - 1) line(ring[i], next, 2, '#22c55e', full ? null : '6 4');
+    }
+    if (full) ring.forEach(function (c, i) {   // each arm: a quarter of the way along the edge to the next corner, thick
+      [ring[(i + 1) % 4], ring[(i + 3) % 4]].forEach(function (n) {
+        line(c, [c[0] + (n[0] - c[0]) * 0.25, c[1] + (n[1] - c[1]) * 0.25], 6, 'rgba(225,29,72,.75)');
+      });
+    });
+    box.appendChild(svg);
+  }
+  function drawTaps() {
+    var box = $('pickBox');
+    box.querySelectorAll('.dot').forEach(function (d) { d.remove(); });
+    taps.forEach(function (t, i) {
+      var d = document.createElement('span');
+      d.className = 'dot'; d.textContent = i + 1;
+      d.style.left = (t[0] * 100) + '%'; d.style.top = (t[1] * 100) + '%';
+      box.appendChild(d);
+    });
+    guide();
+    $('pickUse').disabled = taps.length !== 4;
+    $('pickNote').textContent = taps.length < 4
+      ? 'Tap the corner of each L of tape, in any order (' + taps.length + ' of 4 placed). The green outline follows your taps.'
+      : 'All 4 placed: the green outline is the area and the red arms are the L of each corner. They should lie on your tape. Use them, or Undo to fix the last one.';
+  }
+  function openPick(slot, dropper) {
+    if (!shots[slot]) return;
+    picking = slot; taps = []; dropping = !!dropper;
+    $('pickUndo').hidden = $('pickUse').hidden = dropping;
+    $('pickBox').querySelectorAll('.dot').forEach(function (d) { d.remove(); });
+    $('pickImg').src = $('thumb-' + slot).src;
+    $('pick').hidden = false;
+    if (dropping) { guide(); $('pickNote').textContent = 'Tap the tape: its colour is used to find the corners.'; } else drawTaps();
+    $('pick').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  function sample(fx, fy) {                  // the middle colour of a small square of the photo, as #rrggbb
+    var img = $('pickImg'), c = document.createElement('canvas');
+    c.width = img.naturalWidth; c.height = img.naturalHeight;
+    var g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(img, 0, 0);
+    var half = Math.max(2, Math.round(c.width / 300)), x = Math.round(fx * (c.width - 1)), y = Math.round(fy * (c.height - 1));
+    var x0 = Math.max(0, x - half), y0 = Math.max(0, y - half);
+    var d = g.getImageData(x0, y0, Math.min(c.width - x0, 2 * half + 1), Math.min(c.height - y0, 2 * half + 1)).data, ch = [[], [], []];
+    for (var i = 0; i < d.length; i += 4) for (var k = 0; k < 3; k++) ch[k].push(d[i + k]);
+    return '#' + ch.map(function (v) { v.sort(function (a, b) { return a - b; }); return ('0' + v[v.length >> 1].toString(16)).slice(-2); }).join('');
+  }
+  $('pickImg').onclick = function (e) {
+    var r = $('pickImg').getBoundingClientRect();
+    if (dropping) {
+      pickedHex = sample(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)));
+      $('swatch').style.background = pickedHex; $('swatch').hidden = false;
+      var option = $('tape').querySelector('[value=picked]'); option.hidden = false; option.textContent = 'Picked from a photo (' + pickedHex + ')';
+      $('tape').value = 'picked';
+      picking = null; dropping = false; $('pick').hidden = true;
+      say('Tape colour ' + pickedHex + ' picked.');
+      return;
+    }
+    if (taps.length >= 4) return;
+    taps.push([Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))]);
+    drawTaps();
+  };
+  $('pickUndo').onclick = function () { taps.pop(); drawTaps(); };
+  $('pickCancel').onclick = function () { picking = null; $('pick').hidden = true; };
+  $('pickUse').onclick = function () {
+    if (taps.length !== 4 || !picking) return;
+    manual[picking] = taps.slice();
+    $('state-' + picking).textContent = '\u2713 corners placed by hand';
+    picking = null; $('pick').hidden = true;
+    if (analyse && shots.empty && shots.full) run(shots.empty, shots.full);
+  };
+  $('dropper').onclick = function () {
+    var slot = shots.full ? 'full' : shots.empty ? 'empty' : null;
+    if (slot) return openPick(slot, true);
+    dropAfterPhoto = true; $('full').click();                            // no photo yet: choose one, then pick the colour in it
+  };
+  $('full').addEventListener('cancel', function () { dropAfterPhoto = false; });
+  ['empty', 'full'].forEach(function (which) { $('place-' + which).onclick = function () { openPick(which); }; });
   $('go').onclick = function () { run(shots.empty, shots.full); };
   $('demoBtn').onclick = async function () {
     try {

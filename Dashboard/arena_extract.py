@@ -4,6 +4,8 @@
     python Dashboard/arena_extract.py with_obstacles.jpg --empty empty_floor.jpg
     python Dashboard/arena_extract.py with_obstacles.jpg --empty empty_floor.jpg --spacing 30
     python Dashboard/arena_extract.py photo.jpg --method aruco
+    python Dashboard/arena_extract.py photo.jpg --method red          (red tape, any floor; also orange, yellow, green, blue, purple)
+    python Dashboard/arena_extract.py photo.jpg --corners 330,448 652,447 874,1218 108,1208   (picked by hand, any order)
     python Dashboard/arena_extract.py --make-markers
 """
 import argparse
@@ -15,7 +17,16 @@ import numpy as np
 
 from helpers import arena, arena_graph, arena_obstacles
 
-FINDERS = {"tape": arena.find_tape_corners, "aruco": arena.find_aruco_corners}
+FINDERS = {"tape": arena.find_tape_corners, "any": arena.find_any_corners, "aruco": arena.find_aruco_corners,
+           **{colour: (lambda image, colour=colour: arena.find_colour_corners(image, colour)) for colour in arena.COLOURS}}
+
+
+def picked(texts):
+    """Corners given as x,y words, ordered. arena.ArenaNotFound when they are not 4 places of a rectangle."""
+    try:
+        return arena.corners_from_points([[float(n) for n in text.split(",")] for text in texts])
+    except ValueError:
+        raise arena.ArenaNotFound("a corner is written x,y with numbers, like 330,448") from None
 
 
 def read(path):
@@ -60,7 +71,11 @@ def main(argv=None):
                         help="cm of free floor round the tape that the car may stick out into (0: walls)")
     parser.add_argument("--directions", type=int, choices=sorted(arena_graph.STEPS), default=8,
                         help="neighbours each node is joined to: 4 leaves out the diagonals")
-    parser.add_argument("--method", choices=FINDERS, default="tape")
+    parser.add_argument("--method", choices=FINDERS, default="tape",
+                        help="tape: dark tape; red, orange, yellow, green, blue, purple: coloured tape on any floor; "
+                             "any: a coloured tape, else dark; aruco: printed markers")
+    parser.add_argument("--corners", nargs=4, metavar="X,Y", help="the 4 corners in the photo, picked by hand (any order)")
+    parser.add_argument("--empty-corners", nargs=4, metavar="X,Y", help="the same for the empty floor photo")
     parser.add_argument("--width-cm", type=float, default=180.0, help="the near and far edges")
     parser.add_argument("--length-cm", type=float, default=300.0, help="the left and right edges")
     parser.add_argument("--out", default=str(Path(__file__).parent / "data" / "arena"))
@@ -88,7 +103,7 @@ def main(argv=None):
         print(f"cannot read {args.photo}")
         return 1
     try:
-        corners = FINDERS[args.method](image)
+        corners = picked(args.corners) if args.corners else FINDERS[args.method](image)
     except arena.ArenaNotFound as why:
         print(why)
         return 1
@@ -100,7 +115,8 @@ def main(argv=None):
             print(f"cannot read {args.empty}")
             return 1
         try:
-            bare = arena.Arena(FINDERS[args.method](empty), args.width_cm, args.length_cm)
+            bare = arena.Arena(picked(args.empty_corners) if args.empty_corners else FINDERS[args.method](empty),
+                               args.width_cm, args.length_cm)
         except arena.ArenaNotFound as why:
             print(f"empty floor photo: {why}")
             return 1
@@ -115,7 +131,7 @@ def main(argv=None):
     cv2.imwrite(str(out / "outlined.png"), outlined)
     cv2.imwrite(str(out / "top_view.png"), found.top_view(image))
     (out / "arena.json").write_text(json.dumps(
-        {"method": args.method, "width_cm": args.width_cm, "length_cm": args.length_cm,
+        {"method": "picked" if args.corners else args.method, "width_cm": args.width_cm, "length_cm": args.length_cm,
          "corners_px_far_left_far_right_near_right_near_left": found.corners.round(1).tolist()}, indent=2))
     print(f"corners (FL, FR, NR, NL): {found.corners.round().astype(int).tolist()}")
     print(f"wrote outlined.png, top_view.png, arena.json to {out}")

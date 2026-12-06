@@ -1,7 +1,7 @@
 """Finds the floor rectangle marked at its 4 corners in a photo and flattens it to a top-down picture measured in cm.
 No screen or Bluetooth code.
 
-Corners come either from L-shaped pieces of dark tape or from printed ArUco markers. Everywhere here the 4 corners are in
+Corners come from L-shaped pieces of dark or red tape, from printed ArUco markers, or from 4 places picked by hand. Everywhere here the 4 corners are in
 the order far left, far right, near right, near left. Floor places are (x, y) in cm: x to the right from the near left
 corner, y away from the camera."""
 from itertools import combinations
@@ -17,6 +17,16 @@ RING_BRIGHT = 120               # the floor round a tape corner is lighter than 
 ARM_COVER = 0.8                 # this much of each arm's side is tape
 ARM_OFF_DEG = 20.0              # an arm may point this far off the edge to the next corner (tape is stuck by hand)
 MOST_CANDIDATES = 30
+# coloured tape, by hue (0-179, as OpenCV has it): the stretches of hue each colour covers
+COLOURS = {"red": ((0, 10), (170, 179)), "orange": ((11, 22),), "yellow": ((23, 35),), "green": ((40, 85),),
+           "blue": ((95, 130),), "purple": ((131, 160),)}
+TAPE_SAT = 90                   # and at least this colourful: a grey or a pale floor is not
+TAPE_VAL = 60                   # and at least this bright: a dark brown is not
+PICK_HUE = 12                   # a picked colourful colour: this much hue either side of it (hue is a circle of 180)
+PICK_VAL_PART = 0.45            # and at least this part as colourful and as bright as the one picked
+PICK_GREY = 45                  # a picked grey (black, white, silver tape): this much lighter or darker, and not colourful
+PICK_GREY_SAT = 90
+COLOURFUL = 70                  # a picked colour with this much saturation counts as a colour, below it as a grey
 SAME_PX = 8.0                   # two L shapes with corners this close are the same piece of tape
 MARKER_IDS = (0, 1, 2, 3)       # far left, far right, near right, near left
 MARKER_DICT = cv2.aruco.DICT_4X4_50
@@ -34,8 +44,9 @@ def _unit(v):
     return v / np.linalg.norm(v)
 
 
-def _tape_corner(points, dark, gray):
-    """(corner, [arm direction, arm direction]) if the blob of `points` is an L of tape on a light floor, else None."""
+def _tape_corner(points, dark, gray, on_light=True):
+    """(corner, [arm direction, arm direction]) if the blob of `points` is an L of tape, else None. Dark tape is only taken
+    on a light floor (on_light); coloured tape is taken on any floor."""
     hull = cv2.convexHull(points)
     hull_area = cv2.contourArea(hull)
     if hull_area <= 0 or len(points) / hull_area > MOST_FILL:
@@ -45,9 +56,10 @@ def _tape_corner(points, dark, gray):
     pad = max(6, max(w, h) // 5)
     x0, y0 = max(x - pad, 0), max(y - pad, 0)
     around = gray[y0:y + h + pad, x0:x + w + pad]
-    floor = around[around >= DARK]
-    if floor.size == 0 or np.median(floor) < RING_BRIGHT:
-        return None
+    if on_light:
+        floor = around[around >= DARK]
+        if floor.size == 0 or np.median(floor) < RING_BRIGHT:
+            return None
 
     outline = cv2.approxPolyDP(hull, 2.0, True).reshape(-1, 2).astype(float)
     if len(outline) < 3:
@@ -77,13 +89,38 @@ def _tape_corner(points, dark, gray):
     return corner, [_unit(triangle[i] - corner) for i in others]
 
 
-def _tape_candidates(gray):
-    """The L shapes of tape seen, biggest first. Looked for twice: black tape, and up to grey for faint far-off tape."""
-    dark = (gray < DARK).astype(np.uint8) * 255
+def _colour_mask(image, colour):
+    """White where the colour is the tape's: any floor, light or black-tiled, has no such colour."""
+    hue, sat, val = cv2.split(cv2.cvtColor(image, cv2.COLOR_BGR2HSV))
+    near = np.zeros(hue.shape, bool)
+    for low, high in COLOURS[colour]:
+        near |= (hue >= low) & (hue <= high)
+    tape = near & (sat >= TAPE_SAT) & (val >= TAPE_VAL)
+    return cv2.morphologyEx(tape.astype(np.uint8) * 255, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+
+
+def _picked_mask(image, bgr):
+    """White where the colour is near the one picked (blue, green, red as OpenCV orders them) from a photo of the tape."""
+    hue0, sat0, val0 = (int(v) for v in cv2.cvtColor(np.uint8([[[int(c) for c in bgr]]]), cv2.COLOR_BGR2HSV)[0, 0])
+    hue, sat, val = (plane.astype(np.int16) for plane in cv2.split(cv2.cvtColor(image, cv2.COLOR_BGR2HSV)))
+    if sat0 >= COLOURFUL:
+        apart = np.abs(hue - hue0)
+        near = (np.minimum(apart, 180 - apart) <= PICK_HUE) & (sat >= max(50, sat0 * PICK_VAL_PART)) \
+            & (val >= max(40, val0 * PICK_VAL_PART))
+    else:
+        near = (np.abs(val - val0) <= PICK_GREY) & (sat <= PICK_GREY_SAT)
+    return cv2.morphologyEx(near.astype(np.uint8) * 255, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+
+
+def _tape_candidates(gray, masks=None):
+    """The L shapes of tape seen, biggest first. Looked for twice: black tape, and up to grey for faint far-off tape. `masks`
+    (red tape) replaces that: the tape is then the white of the mask, on a floor of any colour."""
+    on_light = masks is None
+    if masks is None:
+        masks = ((gray < DARK).astype(np.uint8) * 255, (gray < FAINT).astype(np.uint8) * 255)
     least, most = (part * gray.size for part in SIZE_PART)
     found = []
-    faint = (gray < FAINT).astype(np.uint8) * 255
-    for mask in (dark, faint):
+    for mask in masks:
         count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
         for i in range(1, count):
             x, y, w, h, area = stats[i]
@@ -91,7 +128,7 @@ def _tape_candidates(gray):
                 continue
             rows, cols = np.nonzero(labels[y:y + h, x:x + w] == i)
             points = np.column_stack((cols + x, rows + y)).astype(np.int32)
-            candidate = _tape_corner(points, mask, gray)
+            candidate = _tape_corner(points, mask, gray, on_light)
             if candidate is not None and all(np.linalg.norm(candidate[0] - seen[0]) > SAME_PX for _, seen in found):
                 found.append((area, candidate))
     found.sort(key=lambda item: -item[0])
@@ -120,9 +157,9 @@ def _arms_fit(quad):
     return worst
 
 
-def find_tape_corners(image):
-    """The 4 tape corners: of all L shapes seen, the biggest rectangle whose arms all point along its edges."""
-    candidates = _tape_candidates(_gray(image))
+def _rectangle(candidates, what):
+    """The biggest rectangle of 4 of the L shapes whose arms all point along its edges (far left, far right, near right, near
+    left)."""
     best, best_area = None, 0.0
     for four in combinations(candidates, 4):
         points = np.array([c[0] for c in four])
@@ -132,8 +169,59 @@ def find_tape_corners(image):
         if area > best_area and cv2.isContourConvex(corners) and _arms_fit(quad) <= ARM_OFF_DEG:
             best, best_area = corners, area
     if best is None:
-        raise ArenaNotFound(f"no 4 tape corners make a rectangle ({len(candidates)} L shapes seen)")
+        raise ArenaNotFound(f"no 4 {what} corners make a rectangle ({len(candidates)} L shapes seen)")
     return best
+
+
+def find_tape_corners(image):
+    """The 4 dark tape corners: of all L shapes seen, the biggest rectangle whose arms all point along its edges."""
+    return _rectangle(_tape_candidates(_gray(image)), "tape")
+
+
+def find_colour_corners(image, colour):
+    """The 4 corners of tape of that colour (a key of COLOURS), on a floor of any colour (a black tile is not red)."""
+    if colour not in COLOURS:
+        raise ArenaNotFound(f"unknown tape colour: {colour}")
+    if image.ndim != 3:
+        raise ArenaNotFound(f"{colour} tape needs a colour picture")
+    return _rectangle(_tape_candidates(_gray(image), (_colour_mask(image, colour),)), f"{colour} tape")
+
+
+def find_picked_corners(image, bgr):
+    """The 4 corners of tape of the colour picked from a photo, on a floor of any colour."""
+    if image.ndim != 3:
+        raise ArenaNotFound("a picked colour needs a colour picture")
+    return _rectangle(_tape_candidates(_gray(image), (_picked_mask(image, bgr),)), "picked colour tape")
+
+
+def find_red_corners(image):
+    return find_colour_corners(image, "red")
+
+
+def find_any_corners(image):
+    """Tape of any colour in COLOURS when the picture has it, else dark tape."""
+    for colour in COLOURS:
+        try:
+            return find_colour_corners(image, colour)
+        except ArenaNotFound:
+            pass
+    try:
+        return find_tape_corners(image)
+    except ArenaNotFound as dark:
+        raise ArenaNotFound(f"no coloured tape either; {dark}") from None
+
+
+def corners_from_points(points):
+    """4 places picked by hand, in any order, as far left, far right, near right, near left. ArenaNotFound unless they make a
+    rectangle seen from a slant: 4 distinct places, none inside the triangle of the others."""
+    try:
+        corners = np.asarray(points, dtype=np.float32).reshape(4, 2)
+    except (ValueError, TypeError):
+        raise ArenaNotFound("4 corners are needed") from None
+    corners = corners[_order(corners)]
+    if not cv2.isContourConvex(corners) or cv2.contourArea(corners) < 100.0:
+        raise ArenaNotFound("the 4 corners do not make a rectangle (a corner is out of place)")
+    return corners
 
 
 def find_aruco_corners(image):
