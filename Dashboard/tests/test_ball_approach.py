@@ -1015,7 +1015,11 @@ class ApproachTest(unittest.TestCase):
         self.approach.start(0.0)
         self.world.reading_value = Reading(40, -3.0)
         self.approach.tick(0.7)
-        self.assertIn("distance", self.approach.status)
+        self.assertTrue(self.approach.active)                         # a silent sensor is waited for first ...
+        late = 0.7 + self.approach.READING_WAIT_S + 1.0
+        self.world.frame = late                                       # (the camera is alive: only the sensor is silent)
+        self.approach.tick(late)
+        self.assertIn("distance", self.approach.status)               # ... and only then is the run ended
         self.assertEqual(self.car.kinds().count("stop"), 1)
 
     def test_a_camera_pause_while_the_car_drives_is_forgiven(self):

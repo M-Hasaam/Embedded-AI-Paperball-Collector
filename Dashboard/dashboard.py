@@ -1051,7 +1051,7 @@ class PathWindow:
         """A window of its own; or, given `host` (the simulation's single window), the map fills it, the ball and goal controls go
         into `controls`, the car's dimensions open under the map and the path settings are not shown."""
         self.app = app
-        embedded = host is not None and not tabbed
+        embedded = self._embedded = host is not None and not tabbed
         self.touch_log = Path(touch_log) if touch_log else data_file("touchpad_log.txt")     # every gesture, to check them
         self.touch = None
         self.sim = getattr(app, "sim", None)
@@ -1127,9 +1127,11 @@ class PathWindow:
             self._show_mode()
         else:
             app._button(row1, "ABORT", app.path_abort, danger=True).pack(side="left")
-            app._button(row1, "Run simulation in this arena", lambda: app.run_simulation(this_arena=True)).pack(side="left", padx=6)
             app._button(row1, "Clear path (here = origin)", app.path_clear).pack(side="right")
             app._button(row1, "Clear plan", self.clear_plan).pack(side="right", padx=6)
+            sim_row = tk.Frame(win, bg=BG)
+            sim_row.pack(fill="x", padx=12, pady=(4, 0))
+            app._button(sim_row, "Run simulation in this arena", lambda: app.run_simulation(this_arena=True)).pack(side="left")
         # how paths are driven: not shown in the simulation, but its values are still read from these boxes
         settings = tk.Frame(win, bg=BG) if embedded or tabbed else win      # on the tab: folded away until asked for
         self.settings_frame = settings
@@ -1185,7 +1187,7 @@ class PathWindow:
             box.bind("<FocusOut>", lambda e: command())
             return box
 
-        self._build_arena_controls(win, row, label)
+        self._build_arena_controls(win, row, label, self._embedded)
         first = row()
         if self.sim is not None:
             self.ball_button = app._button(first, "Add ball", self._toggle_ball_mode)
@@ -1330,7 +1332,7 @@ class PathWindow:
         self._show_mode()
 
     # -- a measured arena --
-    def _build_arena_controls(self, win, row, label):
+    def _build_arena_controls(self, win, row, label, embedded=False):
         app = self.app
         self.arena_mode_var = self.arena_start_button = self.arena_goal_button = None
         self._arena_cache, self._start_drag = None, None
@@ -1350,7 +1352,7 @@ class PathWindow:
         self.arena_start_button.pack(side="left", padx=(6, 0))
         self.arena_goal_button = app._button(first, "Set goal", lambda: self._arena_click("arena_goal"))
         self.arena_goal_button.pack(side="left", padx=(6, 0))
-        extra = row()
+        extra = tk.Frame(win) if embedded else row()
         self.arena_drop_button = app._button(extra, "Set drop point", lambda: self._arena_click("arena_drop"))
         self.arena_drop_button.pack(side="left")
         label(extra, "   Marker")
@@ -1362,7 +1364,7 @@ class PathWindow:
         self.drop_note = tk.StringVar(master=win, value="")
         tk.Label(extra, textvariable=self.drop_note, bg=BG, fg=WARN, font=(FONT, 8), width=1, anchor="w").pack(
             side="left", fill="x", expand=True, padx=(8, 0))
-        typed = row()
+        typed = tk.Frame(win) if embedded else row()          # (the simulation's window is short: these two rows are not shown there)
         label(typed, "Marker place, cm of the arena:  x")
         self.marker_x, self.marker_y = tk.StringVar(master=win), tk.StringVar(master=win)
         for var in (self.marker_x, self.marker_y):
@@ -1375,7 +1377,7 @@ class PathWindow:
         self.marker_diag = tk.StringVar(master=win)
         tk.Entry(typed, textvariable=self.marker_diag, width=5, bg=CARD, fg=TEXT, insertbackground=TEXT, relief="flat").pack(side="left", padx=3)
         app._button(typed, "Set diagonal", self.move_marker_diagonal).pack(side="left")
-        point = row()
+        point = tk.Frame(win) if embedded else row()
         label(point, "Own search point, cm of the arena:  x")
         self.point_x, self.point_y = tk.StringVar(master=win), tk.StringVar(master=win)
         for var in (self.point_x, self.point_y):
@@ -1408,12 +1410,12 @@ class PathWindow:
                                           state="readonly")
         self.algorithm_box.pack(side="left", padx=3)
         self.algorithm_box.bind("<<ComboboxSelected>>", lambda e: self.apply_search_choice())
-        fixes = row()
+        fixes = third if embedded else row()                  # (the simulation's window is short: one row less there)
         self.wall_fix_var = tk.BooleanVar(master=win, value=False)
         tk.Checkbutton(fixes, text="Correct position from wall markers", variable=self.wall_fix_var,
                        command=app._wall_fix_toggled, bg=BG, fg=TEXT, selectcolor=CARD_HI, activebackground=BG,
                        activeforeground=TEXT, highlightthickness=0, bd=0, takefocus=0, font=(FONT, 9),
-                       cursor="hand2").pack(side="left")
+                       cursor="hand2").pack(side="left", padx=(12 if embedded else 0, 0))
         self.wall_fix_text = tk.StringVar(master=win, value="")
         tk.Label(fixes, textvariable=self.wall_fix_text, bg=BG, fg=MUTED, font=(FONT, 8), width=1, anchor="w").pack(
             side="left", fill="x", expand=True, padx=(8, 0))
@@ -1424,6 +1426,9 @@ class PathWindow:
             tk.Radiobutton(shows, text=text, value=value, variable=self.arena_view_var, command=lambda: self.refresh(force=True),
                            bg=BG, fg=TEXT, selectcolor=CARD_HI, activebackground=BG, activeforeground=TEXT, highlightthickness=0,
                            bd=0, takefocus=0, font=(FONT, 9), cursor="hand2").pack(side="left", padx=(4, 0))
+        if embedded:                                        # the simulation's window is short: the drop-point controls share this row
+            extra.configure(bg=BG)
+            extra.pack(in_=shows, side="left", fill="x", expand=True, padx=(12, 0))
         self.arena_info_var = tk.StringVar(master=win, value="")
         tk.Label(win, textvariable=self.arena_info_var, bg=BG, fg=MUTED, font=(FONT, 8), anchor="w", justify="left").pack(
             fill="x", padx=12)
@@ -1603,8 +1608,8 @@ class PathWindow:
 
     def _pick_marker(self, place):
         """A click on a drawn marker chooses it (its x, y go in the boxes to edit) instead of adding a path point."""
-        site = self.app.arena_site
-        if not (self.app.arena_on and site.shown):
+        site = getattr(self.app, "arena_site", None)
+        if site is None or not (self.app.arena_on and site.shown):
             return False
         where = site.from_map(place)
         near = [(math.dist(p, where), n) for n, p in self._marker_layout()[1].items() if math.dist(p, where) <= 6.0]

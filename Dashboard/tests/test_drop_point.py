@@ -70,10 +70,20 @@ class DropPoint(unittest.TestCase):
         self.assertTrue(delivery.ok, delivery.status)
         self.assertEqual(car.calls[1:], [("turn", -9), ("drive", 20.0), ("drive", -20.0)])
 
-    def test_without_the_marker_it_looks_both_ways_and_keeps_the_ball(self):
+    def test_without_the_marker_it_looks_both_ways_then_drives_in_by_the_map(self):
         car, delivery = self.run_it([None])
-        self.assertIn("still held", delivery.status)
-        self.assertEqual(car.calls[1:], [("turn", 20), ("turn", -40)])
+        self.assertTrue(delivery.ok, delivery.status)
+        self.assertEqual(car.calls[1:], [("turn", 20), ("turn", -40), ("turn", 20), ("drive", 19.0), ("drive", -19.0)])
+
+    def test_with_a_turn_asked_it_releases_beside_the_line_and_turns_back_before_backing_out(self):
+        car = Car()
+        aim = dict(car=car, sight=lambda: (65.0, 0.0), gap=46.0, run=19.0, turn=60.0)
+        delivery = Delivery(World(), car, Player(), {}, (0.0, 0.0, 0.0), goal=True, near_cm=0.0, aim=aim)
+        delivery.start(0.0)
+        for i in range(1, 80):
+            delivery.tick(i * 0.5)
+        self.assertTrue(delivery.ok, delivery.status)
+        self.assertEqual(car.calls[1:], [("drive", 19.0), ("turn", 60), ("turn", -60), ("drive", -19.0)])
 
 
 if __name__ == "__main__":

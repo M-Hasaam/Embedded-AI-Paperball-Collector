@@ -27,6 +27,8 @@ class Delivery:
     SAME_WAY_DEG = 3.0           # a heading this close to the starting one needs no turn
     EMPTY_CONFIRM_S = 2.5        # the gripper must read empty this long on arrival before the ball counts as lost
     _empty_since = None
+    _turned_out = _turned_back = _blind = False
+    _net = 0.0
     MAX_BACK_OUTS = 2            # tries at getting clear of the goal area on arrival
     LOOK_S, LOOK_WAIT_S = 0.8, 3.0       # for the drop marker: stand this long, and give up on a view after this long
     SEARCH_TURNS = (20.0, -40.0)         # not seen: look a little left, then right

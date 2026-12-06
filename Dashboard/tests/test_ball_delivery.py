@@ -144,6 +144,8 @@ class DeliveryTest(unittest.TestCase):
 
     def test_a_ball_lost_on_the_way_is_not_released(self):
         self.arrive(holds=False)
+        self.assertTrue(self.delivery.active)                         # one empty reading is waited out first
+        self.advance(self.delivery.EMPTY_CONFIRM_S + 1.0)
         self.assertIs(self.delivery.ok, False)
         self.assertIn("empty", self.delivery.status)
         self.assertEqual(self.player.started, [])
