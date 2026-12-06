@@ -5241,14 +5241,14 @@ class CollectWindow:
             out.append((x, y, h))
         return out
 
-    def _try_other_side(self, ball):
-        """The pick from here failed. When the ball lies beside an obstacle, drive round and try it from another side. True when
-        the car is on its way."""
+    def _try_other_side(self, ball, refused=False):
+        """The pick from here failed. When the ball lies beside an obstacle, or the drive to it was refused (a listed obstacle
+        in the way), drive round over the graph and try it from another side. True when the car is on its way."""
         fence = self._fence()
         if ball is None or fence is None or not fence.solids:
             return False
         solid = [np.float32(polygon) for polygon in fence.solids]
-        if all(-cv2.pointPolygonTest(p, (float(ball[0]), float(ball[1])), True) > self.BESIDE_CM for p in solid):
+        if not refused and all(-cv2.pointPolygonTest(p, (float(ball[0]), float(ball[1])), True) > self.BESIDE_CM for p in solid):
             return False
         tries = sum(1 for old in self._sides if math.dist(old, ball) <= self.SAME_GLIMPSE_CM)
         if tries >= self.SIDE_TRIES:
@@ -5259,7 +5259,7 @@ class CollectWindow:
                 self._sides = [*self._sides, ball]
                 self._side, self._to_spot, self._blocked = ball, True, False
                 self._log_progress()
-                self._log(f"  arena  : the ball at x {ball[0]:.0f}, y {ball[1]:.0f} cm is beside an obstacle: trying from another "
+                self._log(f"  arena  : the ball at x {ball[0]:.0f}, y {ball[1]:.0f} cm cannot be had straight on: trying from another "
                           f"side (heading {heading:.0f})")
                 return True
         self._log("  arena  : obstacle too close on every side of the ball")
@@ -5278,7 +5278,8 @@ class CollectWindow:
             place = self.world.place_of(ball.x_ratio, ball.bottom_y, ball.bottom_ratio)
         else:                                             # no ball in view: nothing to write down as one left behind
             place = None
-        if self._try_other_side(place):
+        status = str(self.approach.status)
+        if self._try_other_side(place, refused="could not start the drive" in status or "room before" in status):
             return
         self._blocked = False
         self._log_progress()
