@@ -22,9 +22,9 @@ DISAGREE_CM = 25.0                    # two markers in one picture putting the c
 
 
 def usual_layout(width, length):
-    """{id: (x, y)}: 10 near left, 11 far left, 12 far right, 13 near right, 14 and 15 half way up the left and right sides."""
+    """{id: (x, y)}: 10 near left, 11 far left, 12 far right, 13 near right. Others (14, 15) are only placed by hand."""
     left, right, near, far = -OUT_CM, width + OUT_CM, -OUT_CM, length + OUT_CM
-    return {10: (left, near), 11: (left, far), 12: (right, far), 13: (right, near), 14: (left, length / 2.0), 15: (right, length / 2.0)}
+    return {10: (left, near), 11: (left, far), 12: (right, far), 13: (right, near)}
 
 
 def load_layout(path, width, length):
@@ -58,6 +58,20 @@ def see(rgb):
     return out
 
 
+def save_layout(path, width, length, markers):
+    Path(path).write_text(json.dumps({"width": width, "length": length, "markers": markers}, indent=2) + "\n", encoding="utf-8")
+
+
+def sight(seen, number, picture_width, fov_deg, camera_ahead_cm=CAMERA_AHEAD_CM):
+    """(cm ahead of the car's middle, cm to the right) of one marker, or None when it is not in the picture."""
+    focal = picture_width / 2.0 / math.tan(math.radians(fov_deg / 2.0))
+    for found, height, across in seen:
+        if found == number and height >= LEAST_PX:
+            ahead = focal * MARKER_CM / height
+            return ahead - TRIM_CM + camera_ahead_cm, (across - picture_width / 2.0) * ahead / focal
+    return None
+
+
 def car_place(seen, picture_width, heading, markers, fov_deg, camera_ahead_cm):
     """((x, y) of the car, [ids used]) in the same frame as `markers` and `heading` (degrees, + = left, 0 = +y), or None."""
     focal = picture_width / 2.0 / math.tan(math.radians(fov_deg / 2.0))
@@ -86,7 +100,7 @@ class Fixer:
 
     STILL_S, PICTURES = 0.4, 3
     NOTHING_S, MOST_S = 1.2, 2.2       # a path waits this long at a node when no marker is read, and at most
-    LEAST_CM, MOST_CM = 3.0, 25.0      # smaller is not worth moving for; larger is more likely a bad reading (35 was seen)
+    LEAST_CM, MOST_CM = 3.0, 15.0      # smaller is not worth moving for; larger is more likely a bad reading (35 was seen)
 
     def __init__(self):
         self._since, self._seen, self._frame, self._done = None, [], None, False

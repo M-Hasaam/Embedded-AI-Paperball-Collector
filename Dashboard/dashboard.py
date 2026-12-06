@@ -67,7 +67,7 @@ from helpers.calibration import (SEARCH_NUMBERS, SEARCH_SWITCHES, load_goal, loa
 from helpers.paths import DATA_DIR, calibration_file, constants_file, data_file
 from helpers.search_memory import VIEW_CM, MOVING_NEAR_CM, SearchMemory
 from helpers import arena_route
-from helpers.arena_site import GOAL_RADIUS as ARENA_GOAL_RADIUS, SPACINGS as ARENA_SPACINGS, ArenaSite
+from helpers.arena_site import DROP_MOST_CM, GOAL_RADIUS as ARENA_GOAL_RADIUS, SPACINGS as ARENA_SPACINGS, ArenaSite
 from helpers.recorder import DEFAULT_RATE, RATES, FrameRecorder
 from helpers.sensor_watch import SensorWatch
 from helpers import touchpad
@@ -1292,7 +1292,9 @@ class PathWindow:
     def _show_mode(self):
         for button, mode in ((self.ball_button, "ball"), (self.plan_button, "path"), (self.goal_button, "goal"),
                              (self.obstacle_button, "obstacle"), (self.temp_obstacle_button, "temp_obstacle"),
-                             (self.arena_start_button, "arena_start"), (self.arena_goal_button, "arena_goal")):
+                             (self.arena_start_button, "arena_start"), (self.arena_goal_button, "arena_goal"),
+                             (getattr(self, "arena_drop_button", None), "arena_drop"),
+                             (getattr(self, "arena_marker_button", None), "arena_marker")):
             if button is not None:
                 on = self.click_mode == mode
                 button.configure(bg=ACCENT if on else CARD_HI, fg=BG if on else TEXT)
@@ -1341,6 +1343,33 @@ class PathWindow:
         self.arena_start_button.pack(side="left", padx=(6, 0))
         self.arena_goal_button = app._button(first, "Set goal", lambda: self._arena_click("arena_goal"))
         self.arena_goal_button.pack(side="left", padx=(6, 0))
+        extra = row()
+        self.arena_drop_button = app._button(extra, "Set drop point", lambda: self._arena_click("arena_drop"))
+        self.arena_drop_button.pack(side="left")
+        label(extra, "   Marker")
+        self.marker_var = tk.StringVar(master=win, value="14")
+        ttk.Combobox(extra, textvariable=self.marker_var, values=[str(n) for n in range(10, 16)], width=4,
+                     state="readonly").pack(side="left", padx=3)
+        self.arena_marker_button = app._button(extra, "Place marker", lambda: self._arena_click("arena_marker"))
+        self.arena_marker_button.pack(side="left", padx=(3, 0))
+        self.drop_note = tk.StringVar(master=win, value="")
+        tk.Label(extra, textvariable=self.drop_note, bg=BG, fg=WARN, font=(FONT, 8), width=1, anchor="w").pack(
+            side="left", fill="x", expand=True, padx=(8, 0))
+        typed = row()
+        label(typed, "Marker place, cm of the arena:  x")
+        self.marker_x, self.marker_y = tk.StringVar(master=win), tk.StringVar(master=win)
+        for var in (self.marker_x, self.marker_y):
+            tk.Entry(typed, textvariable=var, width=6, bg=CARD, fg=TEXT, insertbackground=TEXT, relief="flat").pack(side="left", padx=3)
+            if var is self.marker_x:
+                label(typed, " y")
+        app._button(typed, "Move marker", self.move_marker).pack(side="left", padx=(6, 0))
+        label(typed, "   or corner diagonal")
+        self.marker_diag = tk.StringVar(master=win)
+        tk.Entry(typed, textvariable=self.marker_diag, width=5, bg=CARD, fg=TEXT, insertbackground=TEXT, relief="flat").pack(side="left", padx=3)
+        app._button(typed, "Set diagonal", self.move_marker_diagonal).pack(side="left")
+        label(typed, "  (the number is the Marker box above; the map shows how far outside the tape each one is)")
+        self.marker_var.trace_add("write", lambda *_: self._fill_marker_entries())
+        self._fill_marker_entries()
         second = row()
         label(second, "Ball search: every")
         self.spacing_var = tk.StringVar(master=win, value=str(site.spacing))
@@ -1495,13 +1524,15 @@ class PathWindow:
         if self.click_mode == mode:
             self.click_mode = self._back_mode
         else:
-            if self.click_mode not in ("arena_start", "arena_goal"):
+            if self.click_mode not in ("arena_start", "arena_goal", "arena_drop", "arena_marker"):
                 self._back_mode = self.click_mode
             self.click_mode = mode
             self.app.arena_on = True
             self.arena_mode_var.set("arena")
             self.app.runner.status = ("Click where the car starts and drag the way it faces" if mode == "arena_start"
-                                      else "Click where the goal is")
+                                      else "Click where the goal is" if mode == "arena_goal"
+                                      else "Click outside the arena for the drop point (inside: remove it)" if mode == "arena_drop"
+                                      else "Click where the marker stands (on it again: remove it)")
         self._show_mode()
         self.refresh(force=True)
 
@@ -1530,9 +1561,170 @@ class PathWindow:
         self.click_mode = self._back_mode
         self._after_arena_change()
 
+    def set_arena_drop(self, place):
+        site = self.app.arena_site
+        try:
+            site.set_drop(site.from_map(place), self.app.dims)
+        except ValueError as error:
+            self.app.runner.status = f"Drop point not set: {error}"
+            self.drop_note.set(self.app.runner.status)
+        else:
+            self.app.runner.status = ("Drop point removed" if site.drop is None else
+                                      f"Drop point at x {site.drop[0]:.0f}, y {site.drop[1]:.0f} cm of the arena, "
+                                      f"{math.dist(site.drop, site.goal):.0f} cm from the goal node: place a marker behind it")
+            self.drop_note.set(self.app.runner.status)
+        self.click_mode = self._back_mode
+        self._after_arena_change()
+
+    def _marker_layout(self):
+        site = self.app.arena_site
+        path = data_file("arena") / "wall_markers.json"
+        return path, wall_markers.load_layout(path, site.arena.width, site.arena.length)[0]
+
+    def _pick_marker(self, place):
+        """A click on a drawn marker chooses it (its x, y go in the boxes to edit) instead of adding a path point."""
+        site = self.app.arena_site
+        if not (self.app.arena_on and site.shown):
+            return False
+        where = site.from_map(place)
+        near = [(math.dist(p, where), n) for n, p in self._marker_layout()[1].items() if math.dist(p, where) <= 6.0]
+        if not near:
+            return False
+        number = min(near)[1]
+        if self.click_mode == "arena_marker" and number == int(self.marker_var.get()):
+            return False                                   # the same one again: place/remove as before
+        self.marker_var.set(str(number))
+        self.click_mode = self._back_mode if self.click_mode == "arena_marker" else self.click_mode
+        self.drop_note.set(f"Marker {number} chosen: change x, y and press Move marker, or press Place marker and click its new place")
+        self._after_arena_change()
+        return True
+
+    def _fill_marker_entries(self):
+        try:
+            place = self._marker_layout()[1].get(int(self.marker_var.get()))
+        except (ValueError, AttributeError):
+            return
+        self.marker_diag.set("" if place is None else self._diagonal(place))
+        self.marker_x.set("" if place is None else f"{place[0]:g}")
+        self.marker_y.set("" if place is None else f"{place[1]:g}")
+
+    def _corner(self, place):
+        site = self.app.arena_site
+        return (0.0 if place[0] < site.arena.width / 2 else float(site.arena.width),
+                0.0 if place[1] < site.arena.length / 2 else float(site.arena.length))
+
+    def _diagonal(self, place):
+        """The straight distance from the nearest tape corner, when the marker is outside it on both sides, else ''."""
+        corner = self._corner(place)
+        if (place[0] - corner[0]) * (1 if corner[0] else -1) <= 0 or (place[1] - corner[1]) * (1 if corner[1] else -1) <= 0:
+            return ""
+        return f"{math.dist(place, corner):.0f}"
+
+    def move_marker_diagonal(self):
+        """Put the chosen marker on the diagonal out from the nearest tape corner, this far (cm) from the corner."""
+        site, number = self.app.arena_site, int(self.marker_var.get())
+        try:
+            d = float(self.marker_diag.get())
+            where = (float(self.marker_x.get()), float(self.marker_y.get()))
+        except ValueError:
+            self.drop_note.set("Type the diagonal in cm")
+            return
+        corner = self._corner(where)
+        step = d / math.sqrt(2.0)
+        self.marker_x.set(f"{corner[0] + (step if corner[0] else -step):.1f}")
+        self.marker_y.set(f"{corner[1] + (step if corner[1] else -step):.1f}")
+        self.move_marker()
+
+    def move_marker(self):
+        """Put the chosen marker at the typed x, y (arena cm; a negative x or y is outside the tape)."""
+        site, number = self.app.arena_site, int(self.marker_var.get())
+        try:
+            where = (round(float(self.marker_x.get()), 1), round(float(self.marker_y.get()), 1))
+        except ValueError:
+            self.drop_note.set("Type the x and y in cm")
+            return
+        path, markers = self._marker_layout()
+        markers[number] = where
+        wall_markers.save_layout(path, site.arena.width, site.arena.length, markers)
+        far = "" if site.drop is None else f", {math.dist(where, site.drop):.0f} cm from the drop point"
+        self.app.runner.status = f"Marker {number} moved to x {where[0]:g}, y {where[1]:g} cm of the arena{far}"
+        self.drop_note.set(self.app.runner.status)
+        self.app._wall_fix_toggled()
+        self._after_arena_change()
+
+    def set_arena_marker(self, place):
+        site, number = self.app.arena_site, int(self.marker_var.get())
+        path, markers = self._marker_layout()
+        where = tuple(round(v, 1) for v in site.from_map(place))
+        if number in markers and math.dist(markers[number], where) < 6.0:
+            del markers[number]
+            self.app.runner.status = f"Marker {number} removed"
+        else:
+            markers[number] = where
+            far = "" if site.drop is None else f", {math.dist(where, site.drop):.0f} cm from the drop point"
+            self.app.runner.status = f"Marker {number} at x {where[0]:.0f}, y {where[1]:.0f} cm of the arena{far}"
+        wall_markers.save_layout(path, site.arena.width, site.arena.length, markers)
+        self.drop_note.set(self.app.runner.status)
+        self.click_mode = self._back_mode
+        self.app._wall_fix_toggled()                       # read the places again
+        self._after_arena_change()
+
+    def _draw_drop_guide(self, c, px):
+        """While the drop point is being placed: the ring it must lie between, round the goal node."""
+        site = self.app.arena_site
+        c.delete("drop_guide")
+        if self.click_mode != "arena_drop" or site.goal is None:
+            return
+        x0, y0 = px(*site.goal_map())
+        for cm, text in ((math.ceil(site.stop_short()), "least"), (DROP_MOST_CM, "most")):
+            r = abs(px(site.goal_map()[0] + cm, site.goal_map()[1])[0] - x0)
+            c.create_oval(x0 - r, y0 - r, x0 + r, y0 + r, outline=WARN, dash=(4, 4), width=2, tags=("drop_guide",))
+            c.create_text(x0, y0 - r - 7, text=f"{cm:g} cm ({text})", fill=WARN, font=(FONT, 8, "bold"), tags=("drop_guide",))
+        c.create_text(8, 28, anchor="nw", fill=WARN, font=(FONT, 9, "bold"), tags=("drop_guide",),
+                      text="click between the two rings, outside the arena")
+
+    def _draw_drop_distances(self, c, px):
+        """The drop point: the goal node to it, and it to the marker behind it, as measured lines with their cm."""
+        site = self.app.arena_site
+        c.delete("drop_line")
+        if site.drop is None or site.goal is None or not self.app.arena_on:
+            return
+        legs = [(site.goal, site.drop)]
+        far = math.dist(site.goal, site.drop)
+        layout = self._marker_layout()[1]
+        behind = [(math.dist(place, site.drop), place) for place in layout.values()
+                  if math.dist(place, site.goal) > far and math.dist(place, site.drop) <= 60.0]
+        if behind:
+            legs.append((site.drop, min(behind)[1]))
+        for a, b in legs:
+            (x1, y1), (x2, y2) = px(*site.to_map(a)), px(*site.to_map(b))
+            c.create_line(x1, y1, x2, y2, fill=WARN, width=2, dash=(6, 3), tags=("drop_line",))
+            c.create_text((x1 + x2) / 2 + 22, (y1 + y2) / 2, text=f"{math.dist(a, b):.0f} cm", fill=WARN, anchor="w",
+                          font=(FONT, 9, "bold"), tags=("drop_line",))
+        x, y = px(*site.to_map(site.drop))
+        c.create_oval(x - 4, y - 4, x + 4, y + 4, fill=WARN, outline="#ffffff", tags=("drop_line",))
+        c.create_text(x - 8, y, text="drop", fill=WARN, anchor="e", font=(FONT, 8, "bold"), tags=("drop_line",))
+
+    def _draw_markers(self, c, px):
+        site = self.app.arena_site
+        path = data_file("arena") / "wall_markers.json"
+        c.delete("wall_marker")
+        if not (self.app.arena_on and site.shown and path.exists()):
+            return
+        for number, place in self._marker_layout()[1].items():
+            x, y = px(*site.to_map(place))
+            c.create_rectangle(x - 7, y - 7, x + 7, y + 7, fill="#ffffff", outline="#000000", tags=("wall_marker",))
+            c.create_text(x, y, text=str(number), fill="#000000", font=(FONT, 7, "bold"), tags=("wall_marker",))
+            out_x = max(-place[0], place[0] - site.arena.width, 0.0)
+            out_y = max(-place[1], place[1] - site.arena.length, 0.0)
+            c.create_text(x + 10, y + 9, anchor="nw", fill="#ffffff", font=(FONT, 7), tags=("wall_marker",),
+                          text=f"{out_x:.0f} out" if not out_y else (f"{out_y:.0f} out" if not out_x else
+                                                                  f"{out_x:.0f} / {out_y:.0f} out, diagonal {math.hypot(out_x, out_y):.0f}"))
+
     def _after_arena_change(self):
         self._arena_cache = None
         self.app.apply_arena()
+        self._fill_marker_entries()
         self._show_mode()
         self._show_arena_info()
         self.fit()
@@ -1932,8 +2124,14 @@ class PathWindow:
         if self.tf is None:
             return
         place = self._place_at(event)
+        if self.click_mode in ("path", "ball", "arena_marker") and self._pick_marker(place):
+            return
         if self.click_mode == "arena_goal":
             return self.set_arena_goal(place)
+        if self.click_mode == "arena_drop":
+            return self.set_arena_drop(place)
+        if self.click_mode == "arena_marker":
+            return self.set_arena_marker(place)
         if self.click_mode == "goal":
             self.app.set_goal(Goal(*place, self.radius()))
             self.click_mode = self._back_mode
@@ -2164,6 +2362,9 @@ class PathWindow:
                 c.create_oval(x - 11, y - 11, x + 11, y + 11, outline=WARN, width=3, dash=(4, 3), tags=("temporary",))
                 c.create_text(x, y - 18, text="temporary", fill=WARN, font=(FONT, 8, "bold"), tags=("temporary",))
             self._draw_way(c, px)
+            self._draw_markers(c, px)
+            self._draw_drop_guide(c, px)
+            self._draw_drop_distances(c, px)
             if memory is not None:
                 c.create_text(w - 8, 48, anchor="ne", fill=GOOD, font=(FONT, 10, "bold"), tags=("covered",),
                               text=f"searched: {self._covered(memory):.0%} of the arena floor")
@@ -4225,7 +4426,8 @@ class CollectWindow:
             return ""
         if area.too_small(self.app.dims):
             return "The work area is too small for the car to turn in."
-        if to_goal and not area.holds_goal(self.app.goal):
+        site = self._arena()
+        if to_goal and getattr(site, "drop", None) is None and not area.holds_goal(self.app.goal):
             return "The goal area must lie wholly inside the work area."
         if to_goal and fence_of(self.app).release_pose(self.car.position()) is None:
             return "The goal area is too close to the work area's edges: there is no room to release beside it."
@@ -4337,6 +4539,13 @@ class CollectWindow:
                 return self._log(self._final)
             options = dict(goal=True, near_cm=0.0, back_off_cm=self.GOAL_BACK_OFF_CM, stage_cm=self.GOAL_STAGE_CM,
                            back_first_cm=self._way_out_now() or 0.0, way_out=self._way_out_now)
+        site = self._arena()
+        if self._to_goal and site is not None and getattr(site, "drop", None) is not None:
+            aim = self._drop_aim(site)
+            if aim is None:
+                self._final = "Stopped: no marker placed behind the drop point, the ball is still held"
+                return self._log(self._final)
+            options = dict(goal=True, near_cm=0.0, aim=aim)
         self._other_sides, self._first_place = list(self.OTHER_SIDES_DEG) if self._to_goal else [], place
         self._start_delivery(now, place, options)
 
@@ -4345,6 +4554,25 @@ class CollectWindow:
                                  max_time_s=self.DELIVERY_TIME_S, **options)
         self._back_logged, self._back_end_logged, self._back_tail = 0, False, LogTail()
         self.delivery.start(now)
+
+    def _drop_aim(self, site):
+        """For releasing at a drop point outside the arena: the marker nearest behind it, as seen from the goal node."""
+        markers, _ = wall_markers.load_layout(data_file("arena") / "wall_markers.json", site.arena.width, site.arena.length)
+        far = math.dist(site.goal, site.drop)
+        behind = [(math.dist(place, site.drop), number) for number, place in markers.items()
+                  if math.dist(place, site.goal) > far and math.dist(place, site.drop) <= 60.0]
+        if not behind:
+            return None
+        gap, number = min(behind)
+
+        def sight():
+            _, rgb = self.app.camera.snapshot()
+            if rgb is None or not self.app.camera.connected:
+                return None
+            return wall_markers.sight(wall_markers.see(rgb), number, rgb.shape[1], self.app.dims.fov)
+        claw = self.app.dims.claw
+        self._log(f"  release: drop point {far:.0f} cm from the goal node, aiming by marker {number} ({gap:.0f} cm behind it)")
+        return dict(car=self.car, sight=sight, gap=gap + claw, run=max(far - claw, 0.0))
 
     def _way_out_now(self):
         area = self._area()
@@ -5951,12 +6179,16 @@ class Dashboard:
         self.work_area = site.work_area()
         if self.sim is not None:
             self.sim.area = self.work_area
-        self.set_goal(None if site.goal is None else Goal(*site.goal_map(), ARENA_GOAL_RADIUS))
+        self.set_goal(None if site.goal is None else Goal(*site.circle_map(), site.circle_radius() if site.drop is not None else ARENA_GOAL_RADIUS))
         if self.sim is not None:
             self.sim.obstacles = [list(polygon) for polygon in site.obstacles_map()]
             self.sim.box = None
-            if site.goal is not None:
+            if site.goal is not None and getattr(site, "drop", None) is None:     # (the box stands where balls go)
                 self.sim.stand_box(*site.goal_map(), site.box_heading())
+            layout = data_file("arena") / "wall_markers.json"
+            self.sim.markers = {} if not layout.exists() else {
+                number: site.to_map(place)
+                for number, place in wall_markers.load_layout(layout, site.arena.width, site.arena.length)[0].items()}
         if self.path_window is not None:
             self.path_window.refresh(force=True)
 
@@ -6644,9 +6876,14 @@ class Dashboard:
         self.runner.look = self._wall_fix_look
         self._wall_fix_say(note or "on: corrects while the car stands still")
 
+    def _wall_fix_paused(self):
+        """The last stretch to a place where a ball is released: no correction, it only upsets the exact stop (a 25 cm jump was seen)."""
+        runner = self.runner
+        return runner.active and runner.label == "Bring back" and not runner.loose and len(runner.steps) - runner.idx <= 4
+
     def _wall_fix_look(self, now, key):
         """The path runner asks before it leaves for the next point."""
-        if self._wall_fix is None or not (self.arena_on and self.arena_site.shown and self.camera.connected):
+        if self._wall_fix is None or self._wall_fix_paused() or not (self.arena_on and self.arena_site.shown and self.camera.connected):
             return False
         return self._wall_fix[0].hold(now, key)
 
@@ -6656,7 +6893,7 @@ class Dashboard:
         fixer, layout = self._wall_fix
         t = self.tracker
         frame_id, rgb = self.camera.snapshot()
-        still = rgb is not None and self.camera.connected and t.cmd == "S" and abs(t.gz) < 3.0
+        still = rgb is not None and self.camera.connected and t.cmd == "S" and abs(t.gz) < 3.0 and not self._wall_fix_paused()
 
         def measure():
             places = {number: self.arena_site.to_map(place) for number, place in layout.items()}

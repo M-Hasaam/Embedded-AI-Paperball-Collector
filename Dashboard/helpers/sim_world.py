@@ -72,6 +72,7 @@ class SimWorld:
         self.obstacles = []                  # four corners of every rectangle standing on the floor
         self.temp_obstacles = []             # temporary obstacles added on top of the floor (not in the arena map)
         self.box = None                      # (x, y, heading side A faces): the goal box with a marker on each side
+        self.markers = {}                    # {id: (x, y)}: upright wall markers, always turned to face the car
         self.touched = self.left_area = False        # the body has run into an obstacle / has left the work area
         self.goal = None                     # goal_area.Goal, only to keep random balls out of it
         self.area = None                     # work_area.WorkArea: random balls land inside it
@@ -310,6 +311,7 @@ class SimWorld:
         self.temp_obstacles = [[in_frame(corner, here) for corner in corners] for corners in self.temp_obstacles]
         if self.box is not None:
             self.box = (*in_frame(self.box[:2], here), self.box[2] - here[2])
+        self.markers = {number: in_frame(place, here) for number, place in self.markers.items()}
         self.x = self.y = self.h = self._yaw_zero = 0.0
         self.touched = self.left_area = False
 

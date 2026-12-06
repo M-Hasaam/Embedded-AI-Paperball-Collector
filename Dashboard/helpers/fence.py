@@ -24,6 +24,7 @@ def body_at(x, y, heading, dims, spare=SOLID_SPARE_CM):
 
 
 class Fence:
+    floor = None                 # callable(place): with a drop point outside the arena, what is not on the arena is left alone
     solids = ()                  # obstacles whose places are known (an arena's), each a list of corners on the map
     releases = ()                # the only places to release from (an arena's lines into its goal node): (x, y, heading)
 
@@ -78,6 +79,8 @@ class Fence:
         if self.goal is not None and in_goal(self.goal, *place, margin=GOAL_MARGIN_CM):
             return True
         if pose is not None and self.marks and obstacles.blocks(self.marks, pose[:2], place, self.dims):
+            return True
+        if self.floor is not None and not self.floor(place):
             return True
         return self.area is not None and not self.area.contains(place)
 
@@ -153,4 +156,10 @@ def fence_of(app):
     if getattr(app, "arena_on", False) and app.arena_site.ready:
         fence.solids = app.arena_site.obstacles_map()
         fence.releases = app.arena_site.release_places()
+        site = app.arena_site
+        if getattr(site, "drop", None) is not None:
+            def on_floor(place):
+                x, y = site.from_map(place)
+                return -5.0 <= x <= site.arena.width + 5.0 and -5.0 <= y <= site.arena.length + 5.0
+            fence.floor = on_floor
     return fence

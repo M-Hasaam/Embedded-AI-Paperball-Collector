@@ -11,6 +11,7 @@ import numpy as np
 
 from helpers.ball_detector import Detection, DetectionResult, DetectorWorker
 from helpers.goal_area import forward
+from helpers import wall_markers
 from helpers.sim_world import BOX_MARKER_CM, BOX_SIDE_CM
 
 WIDTH, HEIGHT = 640, 480
@@ -146,6 +147,32 @@ def _paint_side(picture, corners, marker):
     picture[mask] = warped[mask]
 
 
+def _paint_markers(picture, world):
+    """The upright wall markers ahead, farthest first, each drawn at the size wall_markers will take its distance from."""
+    focal = WIDTH / 2.0 / math.tan(math.radians(world.dims.fov) / 2.0)
+    fx, fy = forward(world.h)
+    lx, ly = forward(world.h + 90.0)
+    dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+    seen = [((x - world.x) * fx + (y - world.y) * fy, (x - world.x) * lx + (y - world.y) * ly, number)
+            for number, (x, y) in list(world.markers.items())]
+    for centre_ahead, left, number in sorted(seen, reverse=True):
+        # (the real camera's reading is trimmed and offset: the pretend marker is drawn to come out at the true distance)
+        ahead = centre_ahead + wall_markers.TRIM_CM - wall_markers.CAMERA_AHEAD_CM
+        if ahead < NEAREST_CM + wall_markers.TRIM_CM or centre_ahead > wall_markers.FARTHEST_CM:
+            continue
+        side = int(round(focal * wall_markers.MARKER_CM / ahead))
+        if not 12 <= side <= HEIGHT // 2:
+            continue
+        edge = side // 6 + 1
+        card = np.full((side + 2 * edge, side + 2 * edge), 255, np.uint8)
+        card[edge:edge + side, edge:edge + side] = cv2.aruco.generateImageMarker(dictionary, number, side)
+        x = int(round(WIDTH / 2.0 - focal * left / ahead - card.shape[1] / 2.0))
+        y = max(int(HORIZON_FRAC * HEIGHT) - card.shape[0] // 2, 0)
+        x0, x1 = max(x, 0), min(x + card.shape[1], WIDTH)
+        if x1 > x0:
+            picture[y:y + card.shape[0], x0:x1] = card[:, x0 - x:x1 - x, None]
+
+
 def detections(world, rng, width=WIDTH, height=HEIGHT):
     """[Detection] for the balls in view, best first, as the model would report them."""
     found = []
@@ -196,6 +223,7 @@ class SimCamera:
             cv2.fillPoly(painted, corners, GOAL_FILL, cv2.LINE_AA)
             picture = cv2.addWeighted(painted, GOAL_STRENGTH, picture, 1.0 - GOAL_STRENGTH, 0)
             cv2.polylines(picture, corners, True, GOAL_EDGE, 2, cv2.LINE_AA)
+        _paint_markers(picture, self.world)
         standing = ([(ahead, face, None, False) for ahead, face in _faces_for(self.world, self.world.obstacles)]
                     + [(ahead, face, None, True) for ahead, face in _faces_for(self.world, getattr(self.world, "temp_obstacles", ()))]
                     + [(ahead, face, marker, False) for ahead, face, marker in box_sides(self.world)])

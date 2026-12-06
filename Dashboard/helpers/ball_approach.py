@@ -164,6 +164,7 @@ class Approach:
     CAMERA_WAIT_S = 10.0            # the Wi-Fi camera pauses now and then; with the car standing still, wait this long for it
     VERIFY_LOOK_S = 0.8             # the pick is judged only after watching this long without a pause
     READING_STALE_S = 2.0
+    READING_WAIT_S = 15.0           # the car's data drops out for ~10 s now and then: standing still, wait this long for it before giving up
     MAX_DECISIONS = 25
     MAX_TIME_S = 90.0
     FAR_CM = 60.0                   # up to here the sensor's reading is taken as the ball's distance
@@ -190,6 +191,8 @@ class Approach:
     IN_THE_WAY_CM = 20.0            # after backing up to look: this much beyond the pick range and still no ball = an obstacle
     SEARCH_TURNS = 12               # ... this many times, once all the way round, then there is none
     RETRY_BACK_CM = 10.0            # after a miss: back up this far, then turn to the ball's new place and approach again
+
+    _reading_wait_logged = False
 
     def __init__(self, world, car, player, move, spot):
         self.world, self.car, self.player, self.move, self.spot = world, car, player, move, spot
@@ -450,8 +453,17 @@ class Approach:
         if self._camera_dead(now, self._ready_since):
             return self.abort("no new camera frame")
         reading = self.world.reading()
-        if now - (self._started if reading is None else reading.stamp) > self.READING_STALE_S:
-            return self.abort("no distance readings")
+        silent = now - (self._started if reading is None else reading.stamp)
+        if silent > self.READING_STALE_S:
+            if silent > self.READING_WAIT_S:
+                return self.abort("no distance readings")
+            if not self._reading_wait_logged:
+                self._reading_wait_logged = True
+                self.log.append(f"  waiting: no distance reading for {silent:.1f} s, the car stands still")
+            return
+        if self._reading_wait_logged:
+            self._reading_wait_logged = False
+            self.log.append("  waiting: the distance readings are back")
         if self._camera_paused(now, self._ready_since):
             return
         ball = self.world.ball()

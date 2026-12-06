@@ -26,13 +26,21 @@ class Delivery:
     REST_S = 0.6                 # ... then the car rests this long before it turns
     SAME_WAY_DEG = 3.0           # a heading this close to the starting one needs no turn
     MAX_BACK_OUTS = 2            # tries at getting clear of the goal area on arrival
+    LOOK_S, LOOK_WAIT_S = 0.8, 3.0       # for the drop marker: stand this long, and give up on a view after this long
+    SEARCH_TURNS = (20.0, -40.0)         # not seen: look a little left, then right
+    AIM_DEG, MOST_AIMS = 3.0, 2
+    LEAST_RUN_CM, RUN_SPARE_CM = 5.0, 12.0     # the drive in is at most this much longer or shorter than the map says
 
     def __init__(self, world, car, player, release_move, home, goal=False, near_cm=None, back_off_cm=0.0, back_first_cm=0.0,
-                 stage_cm=0.0, way_out=None, max_time_s=None):
+                 stage_cm=0.0, way_out=None, max_time_s=None, aim=None):
         """near_cm: an obstacle this near the place counts as arrived (0 = never). back_off_cm: drive back this far after the
         release. back_first_cm: drive this far (signed) before setting off. stage_cm: end the way there with a straight stretch of
         this length, so that a long drive's overshoot cannot carry the car past the place. way_out(): asked on arrival, the
-        straight drive (signed cm) that would take the car clear of the goal area, 0 when it stands clear."""
+        straight drive (signed cm) that would take the car clear of the goal area, 0 when it stands clear.
+        aim: for a drop point outside the arena: dict(car=the car with nothing held back, sight=() -> (cm ahead, cm right) of
+        the marker behind the drop point or None, gap=cm from the car's middle to that marker at the release, run=cm the map
+        says to drive in)."""
+        self.aim = aim
         self.world, self.car, self.player, self.release_move, self.home = world, car, player, release_move, home
         self.goal, self.near_cm = goal, self.NEAR_START_CM if near_cm is None else near_cm
         self.back_off_cm, self.back_first_cm, self.stage_cm = back_off_cm, back_first_cm, stage_cm
@@ -92,9 +100,48 @@ class Delivery:
                 return self.abort("could not back out of the goal area, the ball was not released")
             self._state, self.status = "adjusting", "Backing out of the goal area"
             return
+        if self.aim is not None:
+            self._turns, self._aims, self._turned = list(self.SEARCH_TURNS), 0, 0.0
+            self.log.append("  return : at the goal node, looking for the drop marker")
+            return self._look(now)
+        self._check(now)
+
+    def _check(self, now):
         self._state, self._arrived = "checking", now
         self.status = "At the goal area" if self.goal else "Back at the start"
         self.log.append("  return : at the goal area" if self.goal else "  return : back at the start")
+
+    def _look(self, now):
+        self._state, self._arrived, self.status = "looking", now, "Looking for the drop marker"
+
+    def _turn(self, deg):
+        if not self.aim["car"].start_turn(deg):
+            return self.abort("could not turn to the drop marker, the ball is still held")
+        self._state = "aiming"
+
+    def _tick_looking(self, now):
+        if now < self._arrived + self.LOOK_S:
+            return
+        seen = self.aim["sight"]()
+        if seen is None:
+            if now < self._arrived + self.LOOK_WAIT_S:
+                return
+            if not self._turns:
+                return self.abort("the drop marker is not seen, the ball is still held")
+            return self._turn(self._turns.pop(0))
+        ahead, right = seen
+        off = -math.degrees(math.atan2(right, ahead))                # + = the marker is to the left
+        if abs(off) > self.AIM_DEG and self._aims < self.MOST_AIMS:
+            self._aims += 1
+            self.log.append(f"  release: drop marker {ahead:.0f} cm off, turning {off:+.0f} deg to face it")
+            return self._turn(off)
+        wanted, run = math.hypot(ahead, right) - self.aim["gap"], self.aim["run"]
+        cm = round(max(self.LEAST_RUN_CM, min(run + self.RUN_SPARE_CM, max(run - self.RUN_SPARE_CM, wanted))), 1)
+        self.log.append(f"  release: drop marker {ahead:.0f} cm ahead: driving in {cm:g} cm (the map says {run:.0f})")
+        if not self.aim["car"].start_drive(cm, 50, 3):
+            return self.abort("could not drive to the drop point, the ball is still held")
+        self.back_off_cm = cm                                         # and straight back to the goal node afterwards
+        self._state, self.status = "running_in", "Driving to the drop point"
 
     def releasing(self):
         """Is the ball being let go, or already gone? An empty gripper is then as it should be."""
@@ -119,10 +166,22 @@ class Delivery:
             if not self.car.motion_ok():
                 return self.abort("could not back out of the goal area, the ball was not released")
             self._back(now)
-        elif self._state == "clearing":
-            if self.car.motion_active():
+        elif self._state == "looking":
+            self._tick_looking(now)
+        elif self._state == "aiming":
+            if not self.aim["car"].motion_active():
+                self._look(now)
+        elif self._state == "running_in":
+            if self.aim["car"].motion_active():
                 return
-            if not self.car.motion_ok():
+            if not self.aim["car"].motion_ok():
+                return self.abort("could not drive to the drop point, the ball is still held")
+            self._check(now)
+        elif self._state == "clearing":
+            mover = self.car if self.aim is None else self.aim["car"]
+            if mover.motion_active():
+                return
+            if not mover.motion_ok():
                 return self.abort("the ball is released, but the car could not back away from the goal area")
             self._done()
         elif self._state == "returning":
@@ -173,7 +232,8 @@ class Delivery:
             if not self.back_off_cm:
                 return self._done()
             self.log.append(f"  release: backing away {self.back_off_cm:g} cm")
-            if not self.car.start_drive(-self.back_off_cm, 50, 3):
+            mover = self.car if self.aim is None else self.aim["car"]
+            if not mover.start_drive(-self.back_off_cm, 50, 3):
                 return self.abort("the ball is released, but the car could not back away from the goal area")
             self._state, self.status = "clearing", "Backing away from the goal area"
 
