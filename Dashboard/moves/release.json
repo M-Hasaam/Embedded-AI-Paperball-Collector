@@ -2,7 +2,7 @@
   "name": "release",
   "version": 1,
   "steps": [
-      {
+    {
       "type": "arm",
       "servos": [
         {
@@ -157,6 +157,32 @@
         }
       ],
       "wait": 2
+    },
+    {
+      "type": "arm",
+      "servos": [
+        {
+          "i": 0,
+          "angle": 180,
+          "speed": 60
+        },
+        {
+          "i": 1,
+          "angle": 135,
+          "speed": 28
+        },
+        {
+          "i": 2,
+          "angle": 40,
+          "speed": 60
+        },
+        {
+          "i": 3,
+          "angle": 90,
+          "speed": 60
+        }
+      ],
+      "wait": 0.5
     }
   ],
   "smooth": true,

@@ -164,6 +164,7 @@ class Approach:
     CAMERA_WAIT_S = 10.0            # the Wi-Fi camera pauses now and then; with the car standing still, wait this long for it
     VERIFY_LOOK_S = 0.8             # the pick is judged only after watching this long without a pause
     READING_STALE_S = 2.0
+    READING_WAIT_S = 15.0           # the car's data drops out for ~10 s now and then: standing still, wait this long for it before giving up
     MAX_DECISIONS = 25
     MAX_TIME_S = 90.0
     FAR_CM = 60.0                   # up to here the sensor's reading is taken as the ball's distance
@@ -190,6 +191,8 @@ class Approach:
     IN_THE_WAY_CM = 20.0            # after backing up to look: this much beyond the pick range and still no ball = an obstacle
     SEARCH_TURNS = 12               # ... this many times, once all the way round, then there is none
     RETRY_BACK_CM = 10.0            # after a miss: back up this far, then turn to the ball's new place and approach again
+
+    _reading_wait_logged = False
 
     def __init__(self, world, car, player, move, spot):
         self.world, self.car, self.player, self.move, self.spot = world, car, player, move, spot
@@ -450,8 +453,17 @@ class Approach:
         if self._camera_dead(now, self._ready_since):
             return self.abort("no new camera frame")
         reading = self.world.reading()
-        if now - (self._started if reading is None else reading.stamp) > self.READING_STALE_S:
-            return self.abort("no distance readings")
+        silent = now - (self._started if reading is None else reading.stamp)
+        if silent > self.READING_STALE_S:
+            if silent > self.READING_WAIT_S:
+                return self.abort("no distance readings")
+            if not self._reading_wait_logged:
+                self._reading_wait_logged = True
+                self.log.append(f"  waiting: no distance reading for {silent:.1f} s, the car stands still")
+            return
+        if self._reading_wait_logged:
+            self._reading_wait_logged = False
+            self.log.append("  waiting: the distance readings are back")
         if self._camera_paused(now, self._ready_since):
             return
         ball = self.world.ball()
@@ -460,9 +472,14 @@ class Approach:
         elif self._too_close(now, reading):
             return self._back_up_to_look(now, reading.cm)
         elif now - max(self._last_ball_seen, self._ready_since, self._eyes_since) > self.no_ball_s:   # while standing, and seeing
+            self.log.append(f"  lost   : no ball for {self.no_ball_s:g} s standing; drove forward at one: "
+                            f"{'yes' if self._drove_forward else 'no'}; back-ups used {self._recoveries} of {self.MAX_RECOVERS}; "
+                            f"{front_text(reading)}")
             if self._recoveries and reading is not None and reading.cm is not None \
                     and reading.cm < self.spot.pick_max + self.IN_THE_WAY_CM:
-                return self.abort("something is closer than the ball")     # backed off, no ball, and still something there
+                if self._recoveries >= self.MAX_RECOVERS:
+                    return self.abort("something is closer than the ball")     # backed off, no ball, and still something there
+                return self._back_up_to_look(now, None)      # it may be the ball itself, still under the camera: farther back
             if self._drove_forward and self._recoveries < self.MAX_RECOVERS:
                 return self._back_up_to_look(now, None)       # we drove at it and now cannot see it: probably right under the nose
             return self._search(now)
@@ -559,6 +576,8 @@ class Approach:
                 return "stop", f"the sensor says {r:.0f} cm but the camera says {c:.0f} cm", 0, ""
             return "pick", 0, 0, f"front {r:.1f} cm is in the pick range {spot.pick_min:.0f}-{spot.pick_max:.0f} cm"
         if r is not None and r < spot.pick_min:
+            if self._recoveries < self.MAX_RECOVERS:      # another ball under the camera, often: back off and see
+                return "back off", r, 0, ""
             return "stop", "something is closer than the ball", 0, ""
         if r is not None and r <= self.FAR_CM:
             if agree:
@@ -580,6 +599,9 @@ class Approach:
         return ("drive", cm, 100, why) if cm else ("drive", round(max(self.BLIND_HOP_CM, least - pick), 1), 50, why)
 
     def _act(self, now, action, value, speed, why):
+        if action == "back off":
+            self.log.append(f"  decided: something at {value:.1f} cm, nearer than the ball seen: backing off to see what it is")
+            return self._back_up_to_look(now, value)
         if action == "stop":
             self.log.append(f"  decided: stop - {value}")
             return self.abort(value, show=False)
@@ -606,6 +628,9 @@ class Approach:
     def _start_drive(self, cm, speed):
         before = self.world.telemetry()
         if not self.car.start_drive(cm, speed, 3):
+            x, y, heading = self.car.position()
+            self.log.append(f"  refused: drive {cm:+.1f} cm from x {x:.0f}, y {y:.0f} cm, heading {heading:+.0f}: "
+                            f"{getattr(self.car, 'why', '') or 'no reason given'}")
             return False
         self._motion = ("drive", cm, before)
         self._rolling = Rolling(self._now, self.car.position()[:2], cm, True, *self._plan) if speed > 50 and cm > 0 else None
@@ -641,7 +666,8 @@ class Approach:
     def _log_scene(self, now, ball, reading):
         self.log.append(f"  camera : {self._camera_text(now, ball)}")
         t = self.world.telemetry()
-        parts = [front_text(reading), f"gripper {t.gripper}"]
+        x, y, _ = self.car.position()
+        parts = [f"at x {x:.0f}, y {y:.0f} cm", front_text(reading), f"gripper {t.gripper}"]
         estimate = None if ball is None else self.world.camera_cm(ball)
         if estimate is not None:
             parts.insert(1, f"camera estimate {estimate:.1f} cm")

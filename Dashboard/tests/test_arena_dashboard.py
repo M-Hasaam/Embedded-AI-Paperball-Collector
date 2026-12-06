@@ -37,6 +37,26 @@ class ArenaTest(DashboardTest):
         self.app.sim.balls = [list(self.app.arena_site.to_map(p)) for p in places]
 
 
+class DropPointTest(ArenaTest):
+    def test_a_ball_is_released_outside_the_arena_and_the_car_comes_back_in(self):
+        site = self.set_up_arena()
+        self.map.set_arena_drop(site.to_map((90.0, 310.0)))
+        self.assertIsNotNone(site.drop, self.app.runner.status)
+        self.map.marker_var.set("14")
+        self.map.set_arena_marker(site.to_map((90.0, 335.0)))
+        self.assertIn(14, self.app.sim.markers)
+        self.put_balls((60.0, 60.0))
+        window = self.app.collect_window
+        window.home_var.set(False)
+        self.assertTrue(window.collect(), window.status_var.get())
+        finished = self.step_until(lambda: not window.active, 900.0, watch=lambda: window.tick(self.now))
+        log = (self.folder / "collect_log.txt").read_text(encoding="utf-8")
+        self.assertTrue(finished, log[-3000:])
+        self.assertIn("aiming by marker 14", log)
+        self.assertIn("released in the goal area", log, log[-3000:])
+        self.assertLess(math.dist(self.app.sim.balls[0], site.to_map(site.drop)), 30.0, log[-3000:])      # (it turns 60 deg first: the ball lands to the side)
+
+
 class SetUpTest(ArenaTest):
     def test_the_arena_stands_round_the_car(self):
         site = self.set_up_arena()
@@ -226,7 +246,7 @@ class CloseBallTest(ArenaTest):
         hit = []
 
         def watch():                       # as soon as the car drives to a search point, drop a ball right under its nose
-            if not hit and window._to_spot and self.app.runner.active and abs(self.app.wheel_speed) > 5.0:
+            if not hit and window._to_spot and self.app.runner.active and self.app.wheel_speed > 5.0:       # (forward: not while backing)
                 fx, fy = -math.sin(math.radians(sim.h)), math.cos(math.radians(sim.h))
                 reach = self.app.dims.ultrasonic + 3.0
                 sim.balls.append([sim.x + fx * reach, sim.y + fy * reach])

@@ -18,6 +18,7 @@ START_IN_CM = 30.0              # the car's turning point starts this far in fro
 MARGIN_CM = 5.0                 # no part of the body comes closer to an edge than this
 SPOT_SPACING_CM = 150.0         # search spots are no farther apart: the camera makes out balls about this far
 MOST_CM = 2000.0
+SIDEWAYS_CM = 2.0               # a drive moving no more than this toward an edge, all of it, is not held back by that edge
 
 
 def inset(dims):
@@ -79,7 +80,7 @@ class WorkArea:
         most = abs(cm)
         for place, speed, low, high in ((along, math.cos(turned) * sign, room, self.length - room),
                                         (across, -math.sin(turned) * sign, room - half, half - room)):
-            if abs(speed) < 1e-9:
+            if abs(speed * cm) <= SIDEWAYS_CM:                     # (nearly along it: or a car a little past it could not back up)
                 continue
             ahead_of_it = high if speed > 0 else low               # the edge this drive is heading for
             reach = (ahead_of_it - place) / speed                   # negative when already past it and going on

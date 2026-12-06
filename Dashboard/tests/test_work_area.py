@@ -103,5 +103,13 @@ class SettingsTest(unittest.TestCase):
                 self.assertIsNone(load_area_settings(path), bad)
 
 
+class NearlyAlongTheEdge(unittest.TestCase):
+    def test_a_car_a_little_past_an_edge_can_still_back_up_along_it(self):
+        area, dims = WorkArea(), CarDims()
+        pose = (area.width / 2.0 - inset(dims) + 3.0, 100.0, 1.3)          # past the right edge's limit, backing a hair outward
+        self.assertEqual(area.allowed_drive((pose[0], pose[1], 1.3), -12.0, dims), -12.0)
+        self.assertEqual(area.allowed_drive((pose[0], pose[1], 90.0), -12.0, dims), 0.0)      # straight out: still refused
+
+
 if __name__ == "__main__":
     unittest.main()

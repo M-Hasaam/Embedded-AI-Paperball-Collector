@@ -24,6 +24,7 @@ def body_at(x, y, heading, dims, spare=SOLID_SPARE_CM):
 
 
 class Fence:
+    floor = None                 # callable(place): with a drop point outside the arena, what is not on the arena is left alone
     solids = ()                  # obstacles whose places are known (an arena's), each a list of corners on the map
     releases = ()                # the only places to release from (an arena's lines into its goal node): (x, y, heading)
 
@@ -42,6 +43,19 @@ class Fence:
         if self.solids:
             most = min(most, self._short_of_solids(pose, cm), key=abs)
         return most
+
+    def limited_by(self, pose, cm):
+        """What cuts a drive of `cm` from `pose` shortest, in words for the log."""
+        parts = []
+        if self.goal is not None:
+            parts.append((abs(allowed_drive(pose, cm, self.goal, self.dims)), "the goal area"))
+        if self.area is not None:
+            parts.append((abs(self.area.allowed_drive(pose, cm, self.dims)), "the work area's edge"))
+        if self.marks:
+            parts.append((abs(obstacles.allowed_drive(self.marks, pose, cm, self.dims)), "a seen obstacle (red line)"))
+        if self.solids:
+            parts.append((abs(self._short_of_solids(pose, cm)), "a listed obstacle"))
+        return min(parts)[1] if parts else "nothing"
 
     def _short_of_solids(self, pose, cm):
         """How much of a straight drive keeps the car's body off the known obstacles, checked every 2 cm."""
@@ -65,6 +79,8 @@ class Fence:
         if self.goal is not None and in_goal(self.goal, *place, margin=GOAL_MARGIN_CM):
             return True
         if pose is not None and self.marks and obstacles.blocks(self.marks, pose[:2], place, self.dims):
+            return True
+        if self.floor is not None and not self.floor(place):
             return True
         return self.area is not None and not self.area.contains(place)
 
@@ -140,4 +156,10 @@ def fence_of(app):
     if getattr(app, "arena_on", False) and app.arena_site.ready:
         fence.solids = app.arena_site.obstacles_map()
         fence.releases = app.arena_site.release_places()
+        site = app.arena_site
+        if getattr(site, "drop", None) is not None:
+            def on_floor(place):
+                x, y = site.from_map(place)
+                return -5.0 <= x <= site.arena.width + 5.0 and -5.0 <= y <= site.arena.length + 5.0
+            fence.floor = on_floor
     return fence

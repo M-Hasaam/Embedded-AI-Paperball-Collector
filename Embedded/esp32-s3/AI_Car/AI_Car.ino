@@ -1321,6 +1321,8 @@ const float TURN_SETTLE_DPS = 12.0f;      // ... and is turning slower than this
 const float TURN_COAST_S = 0.06f;         // how long the car still turns after the motors are switched off
 const float TURN_RAMP_DEG = 40.0f;        // slow down over the last this many degrees
 const unsigned long TURN_TIMEOUT_MS = 12000;
+const unsigned long TURN_THERE_MS = 400;  // this long within the tolerance is done, whatever the rate reads
+const int TURN_FLOOR_MOST_PCT = 75;       // the lowest power is never raised past this: more only makes the car jump
 int turnFloorPct = 45;                    // lowest power that really turns the car; raised if the wheels only hum, then kept
 float turnTarget = 0;                     // yaw to reach (the gyro's own frame)
 unsigned long turnStartMs = 0, turnSettledSince = 0, turnPushSince = 0, turnLastSample = 0;
@@ -1368,10 +1370,14 @@ void updateTurn() {
   float err = wrapDeg(turnTarget - mpuYaw);     // + = still to turn left
   float rate = mpuGz;                           // deg/s, + = turning left
   float tolerance = turnReversals >= 2 ? TURN_GIVE_UP_DEG : TURN_TOL_DEG;   // no endless swinging: after two reversals it is good enough
-  if (fabsf(err) <= tolerance && fabsf(rate) < TURN_SETTLE_DPS) {
+  // Close enough: the motors go off and stay off while the heading stays there. The gyro's rate is not asked to be quiet
+  // first for long: a shaking car reads fast turning although it faces the same way, and correcting that only shakes it more.
+  if (fabsf(err) <= tolerance) {
     motors(0, 0, 0, 0);
+    turnPushSince = 0;
     if (turnSettledSince == 0) turnSettledSince = now;
-    if (now - turnSettledSince >= 100) stopTurn("done", err);
+    unsigned long there = now - turnSettledSince;
+    if ((there >= 100 && fabsf(rate) < TURN_SETTLE_DPS) || there >= TURN_THERE_MS) stopTurn("done", err);
     return;
   }
   turnSettledSince = 0;
@@ -1390,8 +1396,8 @@ void updateTurn() {
   // wheels only humming (not turning) for a while: more power, and remember it
   if (fabsf(rate) < 4.0f) {
     if (turnPushSince == 0) turnPushSince = now;
-    if (now - turnPushSince > 300 && turnFloorPct < 100) {
-      turnFloorPct += 10;
+    if (now - turnPushSince > 300 && turnFloorPct < TURN_FLOOR_MOST_PCT) {
+      turnFloorPct = min(turnFloorPct + 10, TURN_FLOOR_MOST_PCT);
       turnPushSince = now;
       Serial.printf("Turn: wheels only hum, minimum power raised to %d%%\n", turnFloorPct);
     }
