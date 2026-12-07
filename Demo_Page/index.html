@@ -60,10 +60,11 @@
     <div class="group" role="group" aria-label="Skip">
       <button type="button" data-skip="-10" title="Back 10 seconds (J)">&minus;10 s</button>
       <button type="button" data-skip="10" title="Forward 10 seconds (L)">+10 s</button>
+      <button type="button" id="loop" aria-pressed="false" title="Play again from the start when it ends (R)">Loop</button>
     </div>
   </div>
 </section>
-<div class="hint"><kbd>Space</kbd> play / pause &nbsp; <kbd>J</kbd> / <kbd>L</kbd> &minus;10 / +10 s &nbsp; <kbd>&lt;</kbd> / <kbd>&gt;</kbd> slower / faster &nbsp; <kbd>F</kbd> full screen</div>
+<div class="hint"><kbd>Space</kbd> play / pause &nbsp; <kbd>J</kbd> / <kbd>L</kbd> &minus;10 / +10 s &nbsp; <kbd>&lt;</kbd> / <kbd>&gt;</kbd> slower / faster &nbsp; <kbd>R</kbd> loop &nbsp; <kbd>F</kbd> full screen</div>
 
 <footer>
   <a href="https://github.com/M-Hasaam/Embedded-AI-Paperball-Collector">Source on GitHub</a> &middot;
@@ -100,6 +101,11 @@
       b.addEventListener('click', function () { skip(Number(b.dataset.skip)); });
     });
     // the browser puts the speed back to 1x when a new file loads: keep the chosen one
+    // loop: the button, R, or ?loop in the link (https://.../demo/?loop) to share a link that loops
+    var loopBtn = document.getElementById('loop');
+    function setLoop(on) { video.loop = on; loopBtn.setAttribute('aria-pressed', String(on)); }
+    loopBtn.addEventListener('click', function () { setLoop(!video.loop); });
+    if (/[?&]loop(=1|=true)?(&|$)/.test(location.search)) setLoop(true);
     video.addEventListener('loadedmetadata', function () {
       var chosen = document.querySelector('[data-speed][aria-pressed="true"]');
       video.playbackRate = chosen ? Number(chosen.dataset.speed) : 1;
@@ -112,6 +118,7 @@
       else if (key === 'l') skip(10);
       else if (e.key === '>' || e.key === '.') step(1);
       else if (e.key === '<' || e.key === ',') step(-1);
+      else if (key === 'r') setLoop(!video.loop);
       else if (key === 'f') { document.fullscreenElement ? document.exitFullscreen() : video.requestFullscreen && video.requestFullscreen(); }
     });
   })();
