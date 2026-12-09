@@ -12,7 +12,7 @@ from helpers.goal_area import forward, heading_to, in_frame, keepout
 from helpers.sim_world import overlap
 from helpers.work_area import START_IN_CM, WorkArea
 
-SPACINGS = (20, 30, 40)
+SPACINGS = (20, 30, 40, 50)
 SPACING, METHOD = 30, "2opt"
 DROP_RADIUS = 2.0                  # the drop point is a spot, not a box: the car only keeps out of this circle on its way to the goal node
 GOAL_RADIUS = 10.0                 # the goal is a node of the graph; this circle round it covers its neighbours
