@@ -27,7 +27,7 @@ class Delivery:
     SAME_WAY_DEG = 3.0           # a heading this close to the starting one needs no turn
     EMPTY_CONFIRM_S = 2.5        # the gripper must read empty this long on arrival before the ball counts as lost
     _empty_since = None
-    _turned_out = _turned_back = _blind = False
+    _turned_out = _turned_back = _blind = _reversed = False
     _net = 0.0
     MAX_BACK_OUTS = 2            # tries at getting clear of the goal area on arrival
     LOOK_S, LOOK_WAIT_S = 0.8, 3.0       # for the drop marker: stand this long, and give up on a view after this long
@@ -106,7 +106,7 @@ class Delivery:
             return
         if self.aim is not None:
             self._turns, self._aims, self._turned, self._net, self._blind = list(self.SEARCH_TURNS), 0, 0.0, 0.0, False
-            self._turned_out = self._turned_back = False
+            self._turned_out = self._turned_back = self._reversed = False
             self.log.append("  return : at the goal node, looking for the drop marker")
             return self._look(now)
         self._check(now)
@@ -197,6 +197,12 @@ class Delivery:
             if self.aim["car"].motion_active():
                 return
             self._state, self._arrived = "checking", now - self.CHECK_S      # looked at already: on to the release
+        elif self._state == "reversing":
+            if self.aim["car"].motion_active():
+                return
+            if not self.aim["car"].motion_ok():
+                return self.abort("could not back up to where it can turn, the ball is still held")
+            self._state, self._arrived = "checking", now - self.CHECK_S      # looked at already: on to the turn and the release
         elif self._state == "turning_back":
             if self.aim["car"].motion_active():
                 return
@@ -256,6 +262,15 @@ class Delivery:
                 return self.abort("the gripper is empty: the ball was lost on the way back")
             self._empty_since = None
             turn = 0.0 if self.aim is None else self.aim.get("turn", 0.0)
+            back_up = 0.0 if self.aim is None else self.aim.get("reverse", 0.0)
+            if turn and back_up and not self._reversed:       # no room to turn here: back up to where there is, then turn
+                self._reversed = True
+                self.log.append(f"  release: backing {back_up:g} cm to where it can turn")
+                if self.aim["car"].start_drive(-back_up, 50, 3):
+                    self.back_off_cm = max(0.0, round(self.back_off_cm - back_up, 1))      # that much of the way out is done
+                    self._state, self.status = "reversing", "Backing up to turn"
+                    return
+                return self.abort("could not back up to where it can turn, the ball is still held")
             if turn and not self._turned_out:                 # at the drop point: face aside, so the ball lands off the marker's line
                 if self.aim["car"].start_turn(turn):
                     self._turned_out = True

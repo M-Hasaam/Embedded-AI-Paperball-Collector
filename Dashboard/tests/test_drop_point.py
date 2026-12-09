@@ -85,6 +85,26 @@ class DropPoint(unittest.TestCase):
         self.assertTrue(delivery.ok, delivery.status)
         self.assertEqual(car.calls[1:], [("drive", 19.0), ("turn", 60), ("turn", -60), ("drive", -19.0)])
 
+    def test_with_no_room_to_turn_it_backs_up_first_turns_there_and_backs_out_the_rest(self):
+        car = Car()
+        aim = dict(car=car, sight=lambda: (65.0, 0.0), gap=46.0, run=19.0, turn=60.0, reverse=10.0)
+        delivery = Delivery(World(), car, Player(), {}, (0.0, 0.0, 0.0), goal=True, near_cm=0.0, aim=aim)
+        delivery.start(0.0)
+        for i in range(1, 80):
+            delivery.tick(i * 0.5)
+        self.assertTrue(delivery.ok, delivery.status)
+        # drives in 19, backs 10 to a place it can turn, turns, releases, turns back, backs the other 9 to the goal node
+        self.assertEqual(car.calls[1:], [("drive", 19.0), ("drive", -10.0), ("turn", 60), ("turn", -60), ("drive", -9.0)])
+
+    def test_no_reverse_asked_means_it_turns_where_it_stands(self):
+        car = Car()
+        aim = dict(car=car, sight=lambda: (65.0, 0.0), gap=46.0, run=19.0, turn=60.0, reverse=0.0)
+        delivery = Delivery(World(), car, Player(), {}, (0.0, 0.0, 0.0), goal=True, near_cm=0.0, aim=aim)
+        delivery.start(0.0)
+        for i in range(1, 80):
+            delivery.tick(i * 0.5)
+        self.assertEqual(car.calls[1:], [("drive", 19.0), ("turn", 60), ("turn", -60), ("drive", -19.0)])
+
 
 if __name__ == "__main__":
     unittest.main()

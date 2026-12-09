@@ -3856,6 +3856,7 @@ class CollectWindow:
         self._to_spot, self._visited, self._spots = False, set(), 0     # driving to a search spot; which have had their look
         self._spot_start = None       # how many spots had been looked round from when the first drive to one began
         self._in_the_way, self._other_sides, self._first_place = 0, [], None
+        self._aim = None                             # aiming at the drop point for the ball held now, kept for a new way there
         self.delivered = 0
         self._final = ""                             # how this run ended, when that is more than the last part's own status
         self._detour = self._blocked = False         # driving round to a ball; the goal area just refused something
@@ -4628,15 +4629,21 @@ class CollectWindow:
                 return self._log(self._final)
             options = dict(goal=True, near_cm=0.0, back_off_cm=self.GOAL_BACK_OFF_CM, stage_cm=self.GOAL_STAGE_CM,
                            back_first_cm=self._way_out_now() or 0.0, way_out=self._way_out_now)
-        site = self._arena()
+        site, self._aim = self._arena(), None
         if self._to_goal and site is not None and getattr(site, "drop", None) is not None:
             aim = self._drop_aim(site)
             if aim is None:
                 self._final = "Stopped: no marker placed behind the drop point, the ball is still held"
                 return self._log(self._final)
-            options = dict(goal=True, near_cm=0.0, aim=aim)
-        self._other_sides, self._first_place = list(self.OTHER_SIDES_DEG) if self._to_goal else [], place
+            options, self._aim = self._aim_options(aim), aim
+        # the drop point is reached from the goal node only: no other side of the goal area will do
+        self._other_sides = list(self.OTHER_SIDES_DEG) if self._to_goal and self._aim is None else []
+        self._first_place = place
         self._start_delivery(now, place, options)
+
+    @staticmethod
+    def _aim_options(aim):
+        return dict(goal=True, near_cm=0.0, aim=aim)
 
     def _start_delivery(self, now, place, options):
         self.delivery = Delivery(self.world, self.travel, MovePlayer(self.car, SERVO_NAMES), self._release, place,
@@ -4644,8 +4651,8 @@ class CollectWindow:
         self._back_logged, self._back_end_logged, self._back_tail = 0, False, LogTail()
         self.delivery.start(now)
 
-    DROP_TURNS = (60.0, -60.0, 80.0, -80.0)   # at the drop point the car turns this far before it lets go, one after the other:
-                                              # each ball lands in another place, beside the marker's line and off the balls before
+    DROP_TURNS = (40.0, -40.0, 60.0, -60.0, 80.0, -80.0, 100.0, -100.0)   # at the drop point the car turns this far before it
+    # lets go, one after the other, 20 deg apart: each ball lands in another place, beside the marker's line and off the balls before
 
     def _drop_aim(self, site):
         """For releasing at a drop point outside the arena: the marker nearest behind it, as seen from the goal node."""
@@ -4666,7 +4673,38 @@ class CollectWindow:
         self._log(f"  release: drop point {far:.0f} cm from the goal node, aiming by marker {number} ({gap:.0f} cm behind it)")
         self._drops = getattr(self, "_drops", 0) + 1
         turn = self.DROP_TURNS[(self._drops - 1) % len(self.DROP_TURNS)]
-        return dict(car=self.car, sight=sight, gap=gap + claw, run=max(far - claw, 0.0), turn=turn)
+        run = max(far - claw, 0.0)
+        ux, uy = (site.drop[0] - site.goal[0]) / far, (site.drop[1] - site.goal[1]) / far
+        reverse = 0.0                  # where the car lets go it turns; with no room there it backs up to where it can turn
+        most = min(run, self.REVERSE_MOST_CM)        # backing further would release the ball short of the drop point
+        # the drop point lies outside the work area on purpose: only the listed obstacles and the wall markers can be hit
+        posts = [[(x - h, y - h), (x + h, y - h), (x + h, y + h), (x - h, y + h)]
+                 for x, y in (site.to_map(place) for place in markers.values()) for h in (self.MARKER_HALF_CM,)]
+        while reverse <= most and not self._can_turn_at(site.to_map((site.goal[0] + ux * (run - reverse),
+                                                                     site.goal[1] + uy * (run - reverse))),
+                                                        in_area=False, more=posts):
+            reverse += self.REVERSE_STEP_CM
+        if reverse > most:
+            self._log("  release: no room to turn at the drop point: releasing straight on, at the drop point")
+            turn, reverse = 0.0, 0.0
+        elif reverse:
+            self._log(f"  release: no room to turn at the drop point: backing {reverse:.0f} cm to where it can, then turning")
+        return dict(car=self.car, sight=sight, gap=gap + claw, run=run, turn=turn, reverse=reverse)
+
+    REVERSE_STEP_CM = 5.0             # backing up to a place to turn is looked for in steps of this
+    REVERSE_MOST_CM = 10.0            # and no further back than this: the ball must still land at the drop point
+
+    MARKER_HALF_CM = 5.0              # a wall marker on its stand, as a square this far either side of its place
+
+    def _can_turn_at(self, place, in_area=True, more=()):
+        """Can the car turn round on the spot there: its body, at every heading (each 30 deg), clear of the listed obstacles and
+        of `more` (polygons, map frame), and (in_area) inside the work area."""
+        fence, dims = self._fence(), self.app.dims
+        solids = [*(() if fence is None else fence.solids), *more]
+        if in_area and fence is not None and fence.area is not None and not fence.area.contains(place, inset(dims)):
+            return False
+        return not any(overlap(body_at(place[0], place[1], turned, dims), solid)
+                       for turned in range(0, 360, 30) for solid in solids)
 
     def _way_out_now(self):
         area = self._area()
@@ -5617,8 +5655,12 @@ class CollectWindow:
             return self._release_from_another_side(now)
         self._log_progress()
         self._log("  return : something unexpected on the way: planning another way to the goal")
-        self._start_delivery(now, self._first_place, dict(goal=True, near_cm=0.0, back_off_cm=self.GOAL_BACK_OFF_CM,
-                                                          stage_cm=self.GOAL_STAGE_CM, way_out=self._way_out_now))
+        if self._aim is not None:                     # still to the drop point, not let go at the goal node
+            options = self._aim_options(self._aim)
+        else:
+            options = dict(goal=True, near_cm=0.0, back_off_cm=self.GOAL_BACK_OFF_CM, stage_cm=self.GOAL_STAGE_CM,
+                           way_out=self._way_out_now)
+        self._start_delivery(now, self._first_place, options)
         if not self.delivery.active:
             self._log(self.delivery.status)
             self._release_from_another_side(now)
