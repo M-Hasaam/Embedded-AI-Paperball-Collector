@@ -57,6 +57,56 @@ class Analyse(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Empty floor photo"):
             arena_web.analyse(blank, blank, 180, 300, taps, taps)
 
+    def test_boxes_can_be_made_bigger_and_one_left_out(self):
+        first = json.loads(self.boxed()[2])[0]
+        _, view, listed = arena_web.adjust([], 10)
+        bigger = json.loads(listed)[0]
+        self.assertAlmostEqual(bigger["long"], first["long"] + 20, places=3)
+        self.assertAlmostEqual(bigger["short"], first["short"] + 20, places=3)
+        self.assertAlmostEqual(bigger["x"], first["x"], places=3)             # the same middle
+        grown = json.loads(arena_web.graph()[1])
+        self.assertTrue(view[:2] == bytes([255, 216]))
+        arena_web.adjust([], 0)
+        plain = json.loads(arena_web.graph()[1])
+        self.assertGreater(grown["left_out"], plain["left_out"])             # a bigger box blocks more of the floor
+        _, _, left = arena_web.adjust([first["id"]], 0)
+        self.assertEqual(json.loads(left), [])
+        self.assertEqual(json.loads(arena_web.graph()[1])["left_out"], 0)
+
+    def test_an_obstacle_can_be_added_by_hand(self):
+        found = json.loads(self.boxed()[2])
+        _, view, listed = arena_web.add(100, 50, 60, 90)                   # any two opposite corners
+        listed = json.loads(listed)
+        self.assertEqual(len(listed), len(found) + 1)
+        mine = listed[-1]
+        self.assertEqual((mine["x"], mine["y"], mine["long"], mine["short"]), (80.0, 70.0, 40.0, 40.0))
+        self.assertTrue(view[:2] == bytes([255, 216]))
+        self.assertGreater(json.loads(arena_web.graph()[1])["left_out"], 0)
+        bigger = json.loads(arena_web.adjust([], 5)[2])[-1]                # made bigger like the others
+        self.assertEqual((bigger["long"], bigger["short"]), (50.0, 50.0))
+        _, _, kept = arena_web.adjust([mine["id"]], 0)                     # and taken out again
+        self.assertEqual(len(json.loads(kept)), len(found))
+
+    def test_an_added_obstacle_turns_with_the_map(self):
+        self.boxed()
+        arena_web.add(10, 20, 50, 40)
+        _, listed, width, _ = arena_web.turn("mirror")
+        mine = json.loads(listed)[-1]
+        self.assertAlmostEqual(mine["x"], width - 30.0, places=3)
+        self.assertAlmostEqual(mine["y"], 30.0, places=3)
+
+    def test_too_small_or_outside_is_refused(self):
+        self.boxed()
+        with self.assertRaises(ValueError):
+            arena_web.add(10, 10, 11, 40)
+        with self.assertRaises(ValueError):
+            arena_web.add(500, 500, 600, 600)
+
+    def test_a_bad_grow_is_refused(self):
+        self.boxed()
+        with self.assertRaises(ValueError):
+            arena_web.adjust([], -1)
+
     def test_rotating_and_mirroring_move_the_obstacle_with_the_floor(self):
         first = json.loads(self.boxed()[2])[0]
         _, listed, width, length = arena_web.turn("rotate")

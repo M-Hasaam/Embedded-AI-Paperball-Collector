@@ -12,11 +12,16 @@ import numpy as np
 DARK = 80                       # grey below this is tape
 FAINT = 105                     # far-off thin tape can look this light
 SIZE_PART = (1.5e-5, 4e-3)      # a tape corner covers between these parts of the picture
-MOST_FILL = 0.65                # an L leaves much of its outline empty (small, thick-armed ones reach 0.64)
-RING_BRIGHT = 120               # the floor round a tape corner is lighter than this (median grey)
+MOST_FILL = 0.75                # an L leaves much of its outline empty (small, thick-armed ones reach 0.72)
+RING_BRIGHT = 100               # the floor round a tape corner is lighter than this (median grey; tiles can be mid grey)
+SMALL_PX = 40                   # an L whose longer side is under this many pixels is small: its arms are 2-4 px thick
 ARM_COVER = 0.8                 # this much of each arm's side is tape
-ARM_OFF_DEG = 20.0              # an arm may point this far off the edge to the next corner (tape is stuck by hand)
-MOST_CANDIDATES = 30
+ARM_OFF_DEG = 25.0              # an arm may point this far off the edge to the next corner (tape is stuck by hand)
+LOCAL_KERNEL = 41               # tape is thinner than half this many pixels: the median of this much floor leaves it out
+LOCAL_DROP = 45                 # tape is at least this much darker than the floor round it (grey levels)
+LOCAL_TOP = 120                 # and is dark itself
+NEAR_WIDER = 1.1               # the near edge of the floor rectangle is at least this much longer than the far edge
+MOST_CANDIDATES = 60
 # coloured tape, by hue (0-179, as OpenCV has it): the stretches of hue each colour covers
 COLOURS = {"red": ((0, 10), (170, 179)), "orange": ((11, 22),), "yellow": ((23, 35),), "green": ((40, 85),),
            "blue": ((95, 130),), "purple": ((131, 160),)}
@@ -69,7 +74,8 @@ def _tape_corner(points, dark, gray, on_light=True):
                    key=lambda t: cv2.contourArea(np.float32(t)))
     triangle = np.array(triangle)
     middle = triangle.mean(axis=0)
-    thick = cv2.dilate(dark[y0:y + h + pad, x0:x + w + pad], np.ones((5, 5), np.uint8))
+    smear = 3 if max(w, h) < SMALL_PX else 5            # a thick smear would fill the gap between the arms of a small L
+    thick = cv2.dilate(dark[y0:y + h + pad, x0:x + w + pad], np.ones((smear, smear), np.uint8))
 
     def cover(a, b):
         steps = np.linspace(0.12, 0.88, 40)[:, None]
@@ -117,7 +123,10 @@ def _tape_candidates(gray, masks=None):
     (red tape) replaces that: the tape is then the white of the mask, on a floor of any colour."""
     on_light = masks is None
     if masks is None:
-        masks = ((gray < DARK).astype(np.uint8) * 255, (gray < FAINT).astype(np.uint8) * 255)
+        # a dark tile beside the tape would join it into one big blob: tape is also looked for as thin and darker than its floor
+        around = cv2.medianBlur(gray, LOCAL_KERNEL).astype(np.int16)
+        thin = ((around - gray > LOCAL_DROP) & (gray < LOCAL_TOP)).astype(np.uint8) * 255
+        masks = ((gray < DARK).astype(np.uint8) * 255, (gray < FAINT).astype(np.uint8) * 255, thin)
     least, most = (part * gray.size for part in SIZE_PART)
     found = []
     for mask in masks:
@@ -143,31 +152,71 @@ def _order(points):
     return [far[0], far[1], near[1], near[0]]
 
 
-def _arms_fit(quad):
-    """The worst angle in degrees between a tape arm and the edge it should lie along, over the 4 corners."""
-    worst = 0.0
+def _arms_fit(quad, mean=False):
+    """The worst (or, with mean, the mean) angle in degrees between a tape arm and the edge it should lie along, over the 4
+    corners."""
+    worst, total = 0.0, 0.0
     for i, (corner, arms) in enumerate(quad):
         edges = [_unit(quad[(i + step) % 4][0] - corner) for step in (1, -1)]
 
         def off(arm, edge):
             return np.degrees(np.arccos(np.clip(arm @ edge, -1.0, 1.0)))
 
-        worst = max(worst, min(max(off(arms[0], edges[0]), off(arms[1], edges[1])),
-                               max(off(arms[0], edges[1]), off(arms[1], edges[0]))))
-    return worst
+        fit = min(max(off(arms[0], edges[0]), off(arms[1], edges[1])), max(off(arms[0], edges[1]), off(arms[1], edges[0])))
+        worst, total = max(worst, fit), total + fit
+    return total / 4 if mean else worst
+
+
+def _neighbours(candidates):
+    """{i: {j}}: corner j lies the way one of corner i's arms points, and corner i the way one of j's does (so the two can be the
+    ends of one edge of tape-marked floor)."""
+    limit = np.cos(np.radians(ARM_OFF_DEG))
+    near = {i: set() for i in range(len(candidates))}
+    for i, (a, a_arms) in enumerate(candidates):
+        for j in range(i + 1, len(candidates)):
+            b, b_arms = candidates[j]
+            way = b - a
+            length = np.linalg.norm(way)
+            if length < 1e-6:
+                continue
+            way = way / length
+            if any(arm @ way >= limit for arm in a_arms) and any(arm @ -way >= limit for arm in b_arms):
+                near[i].add(j)
+                near[j].add(i)
+    return near
 
 
 def _rectangle(candidates, what):
-    """The biggest rectangle of 4 of the L shapes whose arms all point along its edges (far left, far right, near right, near
-    left)."""
-    best, best_area = None, 0.0
-    for four in combinations(candidates, 4):
-        points = np.array([c[0] for c in four])
-        quad = [four[i] for i in _order(points)]
-        corners = np.array([c[0] for c in quad], dtype=np.float32)
-        area = cv2.contourArea(corners)
-        if area > best_area and cv2.isContourConvex(corners) and _arms_fit(quad) <= ARM_OFF_DEG:
-            best, best_area = corners, area
+    """The 4 of the L shapes that make the rectangle (far left, far right, near right, near left) whose tape lies most squarely
+    along its edges: every corner has an arm along each of its two edges."""
+    cands = [(np.asarray(c, dtype=float), arms) for c, arms in candidates]
+    near = _neighbours(cands)
+    seen, best, best_key = set(), None, None
+    for i in near:
+        for j in near[i]:
+            for k in near[j] - {i}:
+                for l in near[k] - {i, j}:
+                    if i not in near[l]:
+                        continue
+                    four = frozenset((i, j, k, l))
+                    if four in seen:
+                        continue
+                    seen.add(four)
+                    chosen = [candidates[x] for x in four]
+                    points = np.array([c[0] for c in chosen])
+                    quad = [chosen[x] for x in _order(points)]
+                    corners = np.array([c[0] for c in quad], dtype=np.float32)
+                    if not cv2.isContourConvex(corners):
+                        continue
+                    far, close = np.linalg.norm(corners[1] - corners[0]), np.linalg.norm(corners[2] - corners[3])
+                    if close <= far * NEAR_WIDER:       # the camera looks at the floor from the near side: that edge is wider
+                        continue
+                    if _arms_fit(quad) > ARM_OFF_DEG:
+                        continue
+                    # of the rectangles that fit, the one whose tape lies most squarely; the bigger of two alike
+                    key = (-round(_arms_fit(quad, mean=True) / 3.0), cv2.contourArea(corners))
+                    if best_key is None or key > best_key:
+                        best, best_key = corners, key
     if best is None:
         raise ArenaNotFound(f"no 4 {what} corners make a rectangle ({len(candidates)} L shapes seen)")
     return best

@@ -54,7 +54,27 @@ class DropPointTest(ArenaTest):
         self.assertTrue(finished, log[-3000:])
         self.assertIn("aiming by marker 14", log)
         self.assertIn("released in the goal area", log, log[-3000:])
-        self.assertLess(math.dist(self.app.sim.balls[0], site.to_map(site.drop)), 30.0, log[-3000:])      # (it turns 60 deg first: the ball lands to the side)
+        self.assertLess(math.dist(self.app.sim.balls[0], site.to_map(site.drop)), 30.0, log[-3000:])      # (it turns 40 deg first: the ball lands to the side)
+
+    def test_another_way_planned_to_the_goal_still_goes_on_to_the_drop_point(self):
+        site = self.set_up_arena()
+        self.map.set_arena_drop(site.to_map((90.0, 310.0)))
+        self.map.marker_var.set("14")
+        self.map.set_arena_marker(site.to_map((90.0, 335.0)))
+        self.put_balls((60.0, 60.0))
+        window = self.app.collect_window
+        window.home_var.set(False)
+        self.assertTrue(window.collect(), window.status_var.get())
+        carrying = self.step_until(lambda: window.delivery is not None and window.delivery.active, 900.0,
+                                   watch=lambda: window.tick(self.now))
+        self.assertTrue(carrying)
+        aim = window.delivery.aim
+        self.assertIsNotNone(aim)
+        window.delivery.abort("something unexpected in the way")       # as when the car is stopped on the way back
+        window._detour_to_goal(self.now)
+        self.assertTrue(window.delivery.active, window.delivery.status)
+        self.assertIs(window.delivery.aim, aim)                         # not let go at the goal node
+        self.assertEqual(window._other_sides, [])                       # the drop point is reached from the goal node only
 
 
 class SetUpTest(ArenaTest):
