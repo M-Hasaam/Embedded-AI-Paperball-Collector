@@ -155,6 +155,12 @@
   footer { color:var(--muted2); font-size:.8rem; margin-top:28px; line-height:1.6; }
 </style>
 <style>
+  #list li { margin-top:6px; }
+  .drawbox { position:relative; width:fit-content; max-width:100%; margin:12px auto 0; }
+  .panel .drawbox img { margin:0; -webkit-user-drag:none; user-select:none; }
+  #viewOut.adding { cursor:crosshair; outline:3px solid #e11d48; touch-action:none; }
+  #rubber { position:absolute; border:2px dashed #e11d48; background:rgba(225,29,72,.18); pointer-events:none; }
+  #list .rd, #list .rm { min-height:30px; padding:0 10px; margin-left:8px; font-size:11px; }
   .pick { position:relative; width:fit-content; max-width:100%; margin:12px auto 0; touch-action:manipulation; }   /* hugs the photo, so taps and outline line up */
   .pick img { margin:0; cursor:crosshair; }
   .pick .dot { position:absolute; width:24px; height:24px; margin:-12px 0 0 -12px; border-radius:50%; background:#e11d48; color:#fff;
@@ -320,10 +326,14 @@
 
   <div id="results" hidden>
     <div class="panel"><b>Obstacles</b><div id="list"></div>
+      <div class="slider" style="margin-top:12px"><span>Make boxes bigger by (cm)</span><input type="number" id="grow" value="0" min="0" max="100" inputmode="decimal" aria-label="Make every obstacle box this many cm bigger on each side"></div>
+      <p class="note">Each box grows this much on every side, so the car keeps further from it. A box that is only a shadow can be taken out with its Remove button.</p>
+      <div class="row" style="margin:12px 0 0"><button id="addBox">Add an obstacle I can see is missing</button></div>
+      <p class="note" id="addNote">Missed one (a white box on a light floor, say)? Press the button, then drag across it on the top view below. To make a found box bigger or smaller, press Redraw next to it.</p>
       <p class="note">x is to the right from the near left corner, y away from the camera. Tall things come out longer than the floor they stand on.</p></div>
     <div class="panel"><b>Photo</b><img id="photoOut" alt="Your photo with a red rectangle on each obstacle">
       <a class="btn save" id="savePhoto" download="arena-photo.jpg">Download photo</a></div>
-    <div class="panel"><b>Top view</b><img id="viewOut" alt="The floor rectangle seen from above, obstacles marked">
+    <div class="panel"><b>Top view</b><div class="drawbox"><img id="viewOut" draggable="false" alt="The floor rectangle seen from above, obstacles marked"><div id="rubber" hidden></div></div>
       <div class="row turns">
         <button class="btn" id="rotateBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/></svg>Rotate 90°</button>
         <button class="btn" id="mirrorBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M8 7L3 12l5 5zM16 7l5 5-5 5z"/></svg>Mirror</button>
@@ -365,7 +375,8 @@
 (function () {
   var $ = function (id) { return document.getElementById(id); };
   var manual = { empty: null, full: null }, picking = null, taps = [], dropping = false, pickedHex = null, dropAfterPhoto = false;
-  var py = null, analyse = null, makeGraph = null, turnArena = null, urls = [], graphUrls = [];
+  var removedIds = [], growTimer = null, mapW = 180, mapL = 300, adding = false, firstCorner = null, replacing = null;
+  var py = null, analyse = null, makeGraph = null, turnArena = null, adjustArena = null, addBoxToMap = null, urls = [], graphUrls = [];
 
   $('themeBtn').textContent = '◐';
   $('themeBtn').onclick = function () {
@@ -518,7 +529,7 @@
     py.FS.writeFile('/app/arena_web.py', await source(['arena_web.py']));
     py.runPython("import sys; sys.path.insert(0, '/app')");
     var web = py.pyimport('arena_web');
-    analyse = web.analyse; makeGraph = web.graph; turnArena = web.turn;
+    analyse = web.analyse; makeGraph = web.graph; turnArena = web.turn; adjustArena = web.adjust; addBoxToMap = web.add;
   }
 
   function show(img, bytes) {
@@ -541,6 +552,8 @@
       urls.forEach(URL.revokeObjectURL); urls = [];
       show($('photoOut'), out[0]); show($('viewOut'), out[1]);
       $('savePhoto').href = $('photoOut').src; $('saveView').href = $('viewOut').src;
+      mapW = w; mapL = l; stopAdding();
+      removedIds = []; $('grow').value = 0;                              // a new result: nothing removed, boxes as found
       var things = JSON.parse(out[2]);
       listThings(things);
       $('turnNote').textContent = 'Turn or flip the map to match your room before downloading. The graph follows.';
@@ -553,7 +566,8 @@
       var bad = found && /^(Empty floor|Obstacle) photo:/.exec(found[1]);
       if (bad) {                                                         // the corners were not found: tap them instead
         $('trouble').open = true;
-        say(found[1] + ' Tap the 4 corners on the photo instead.', true);
+        say("The tape corners were not found on the " + (bad[1] === 'Empty floor' ? 'empty floor' : 'obstacle') + " photo. "
+          + "Tap the 4 corners yourself on the picture above, then press Use these corners.", true);
         openPick(bad[1] === 'Empty floor' ? 'empty' : 'full');
       }
     } finally {
@@ -565,9 +579,119 @@
 
   function listThings(things) {
     $('list').innerHTML = things.length ? '<ul>' + things.map(function (t, i) {
-      return '<li>' + (i + 1) + ': centre x ' + Math.round(t.x) + ', y ' + Math.round(t.y) + ' cm; size ' + Math.round(t.long) + ' × ' + Math.round(t.short) + ' cm</li>';
-    }).join('') + '</ul>' : '<p class="note">None found.</p>';
+      return '<li>' + (i + 1) + ': centre x ' + Math.round(t.x) + ', y ' + Math.round(t.y) + ' cm; size ' + Math.round(t.long) + ' × ' + Math.round(t.short) + ' cm'
+        + '<button class="rd" data-id="' + t.id + '" aria-label="Redraw obstacle ' + (i + 1) + '">Redraw</button>'
+        + '<button class="rm" data-id="' + t.id + '" aria-label="Remove obstacle ' + (i + 1) + '">Remove</button></li>';
+    }).join('') + '</ul>' : '<p class="note">None left.</p>';
+    $('list').querySelectorAll('.rd').forEach(function (b, i) {
+      b.onclick = function () { startAdding(Number(b.dataset.id), i + 1); };
+    });
+    $('list').querySelectorAll('.rm').forEach(function (b) {
+      b.onclick = function () { removedIds.push(Number(b.dataset.id)); applyBoxes(); };
+    });
   }
+  function applyBoxes() {                    // some boxes were removed, or the size changed: the map, the list and the graph follow
+    var grow = Number($('grow').value), proxy = null, ids = null;
+    if (!(grow >= 0 && grow <= 100)) { say('Make the boxes bigger by 0 to 100 cm.', true); return; }
+    try {
+      ids = py.toPy(removedIds);
+      proxy = adjustArena(ids, grow);
+      var out = proxy.toJs();
+      if (out[0]) { show($('photoOut'), out[0]); $('savePhoto').href = $('photoOut').src; }
+      show($('viewOut'), out[1]); $('saveView').href = $('viewOut').src;
+      listThings(JSON.parse(out[2]));
+      drawGraph();
+    } catch (e) {
+      say('The boxes could not be changed: ' + e.message.trim().split('\n').pop(), true);
+    } finally {
+      if (proxy) proxy.destroy();
+      if (ids) ids.destroy();
+    }
+  }
+  function stopAdding() {
+    adding = false; firstCorner = null; replacing = null; dragFrom = null; rubber(null); $('viewOut').classList.remove('adding'); $('addBox').textContent = 'Add an obstacle I can see is missing';
+  }
+  function startAdding(replace, number) {     // replace: the id of a box to draw again bigger or smaller (null: a new one)
+    adding = true; firstCorner = null; replacing = replace;
+    $('viewOut').classList.add('adding'); $('addBox').textContent = 'Cancel';
+    $('addNote').textContent = replace === null
+      ? 'Drag across the obstacle on the top view below (or tap one corner, then the opposite one).'
+      : 'Redrawing box ' + number + ': drag across the whole obstacle on the top view (or tap one corner, then the opposite one).';
+    $('viewOut').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  $('addBox').onclick = function () {
+    if (adding) { stopAdding(); $('addNote').textContent = 'Cancelled.'; return; }
+    startAdding(null);
+  };
+  function mapPlace(e) {                    // [x, y] in cm on the map, [fraction across, fraction down] of the picture
+    var r = $('viewOut').getBoundingClientRect();
+    var fx = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), fy = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+    return [[Math.round(fx * mapW * 10) / 10, Math.round((1 - fy) * mapL * 10) / 10], [fx, fy]];
+  }
+  function rubber(a, b) {                   // the rectangle being drawn, a and b as fractions of the picture
+    var box = $('rubber');
+    if (!a) { box.hidden = true; return; }
+    box.style.left = Math.min(a[0], b[0]) * 100 + '%'; box.style.top = Math.min(a[1], b[1]) * 100 + '%';
+    box.style.width = Math.abs(b[0] - a[0]) * 100 + '%'; box.style.height = Math.abs(b[1] - a[1]) * 100 + '%';
+    box.hidden = false;
+  }
+  var dragFrom = null;                      // where a press began: [map place, fractions, screen x, screen y]
+  $('viewOut').addEventListener('dragstart', function (e) { e.preventDefault(); });
+  $('viewOut').addEventListener('pointerdown', function (e) {
+    if (!adding) return;
+    e.preventDefault();
+    var at = mapPlace(e);
+    dragFrom = [at[0], at[1], e.clientX, e.clientY];
+    $('viewOut').setPointerCapture(e.pointerId);
+  });
+  $('viewOut').addEventListener('pointermove', function (e) {
+    if (!adding || !dragFrom) return;
+    rubber(dragFrom[1], mapPlace(e)[1]);
+  });
+  $('viewOut').addEventListener('pointerup', function (e) {
+    if (!adding || !dragFrom) return;
+    var at = mapPlace(e), from = dragFrom;
+    dragFrom = null;
+    if (Math.hypot(e.clientX - from[2], e.clientY - from[3]) > 8) {      // dragged: the box is from where it began to here
+      rubber(null);
+      return placeBox(from[0], at[0]);
+    }
+    if (!firstCorner) {                     // a tap: first one corner, then the opposite one
+      firstCorner = at[0];
+      rubber(at[1], [at[1][0] + 0.004, at[1][1] + 0.004]);
+      $('addNote').textContent = 'First corner at x ' + at[0][0] + ', y ' + at[0][1] + ' cm. Now tap the opposite corner (or drag across the obstacle).';
+      return;
+    }
+    rubber(null);
+    placeBox(firstCorner, at[0]);
+  });
+  function placeBox(a, b) {
+    var proxy = null;
+    try {
+      proxy = addBoxToMap(a[0], a[1], b[0], b[1]);
+      var out = proxy.toJs(), redrawn = replacing;
+      if (redrawn !== null) {                // the old box goes: the new one takes its place
+        proxy.destroy(); proxy = null;
+        removedIds.push(redrawn);
+        var ids = py.toPy(removedIds);
+        try { proxy = adjustArena(ids, Number($('grow').value) || 0); } finally { ids.destroy(); }
+        out = proxy.toJs();
+      }
+      if (out[0]) { show($('photoOut'), out[0]); $('savePhoto').href = $('photoOut').src; }
+      show($('viewOut'), out[1]); $('saveView').href = $('viewOut').src;
+      listThings(JSON.parse(out[2]));
+      $('addNote').textContent = redrawn !== null ? 'Box redrawn.' : 'Obstacle added. Press the button to add another, or Remove it in the list.';
+      stopAdding();
+      drawGraph();
+    } catch (err) {
+      var why = /ValueError: (.*)/.exec(err.message);
+      $('addNote').textContent = why ? why[1] + ' Try again.' : 'It could not be added: ' + err.message.trim().split('\n').pop();
+      firstCorner = null;
+    } finally {
+      if (proxy) proxy.destroy();
+    }
+  }
+  $('grow').oninput = function () { clearTimeout(growTimer); growTimer = setTimeout(applyBoxes, 400); };
 
   function turnMap(how) {                    // the top view, the obstacle list, the graph and its files all follow
     var proxy = null;
@@ -575,6 +699,7 @@
       proxy = turnArena(how);
       var out = proxy.toJs();
       show($('viewOut'), out[0]); $('saveView').href = $('viewOut').src;
+      mapW = out[2]; mapL = out[3];
       listThings(JSON.parse(out[1]));
       $('turnNote').textContent = 'Map is now ' + out[2] + ' cm horizontal, ' + out[3] + ' cm vertical.';
       drawGraph();
