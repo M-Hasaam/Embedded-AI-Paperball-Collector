@@ -54,3 +54,6 @@ docs/videos/RAW/
 
 # test output of tools/run_tests.py
 .test-logs/
+
+# Auto-generated IDE C/C++ stubs (tracked files in Embedded/Other remain tracked)
+**/.vscode/c_cpp_properties.json
