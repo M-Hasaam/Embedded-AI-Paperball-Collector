@@ -7,7 +7,7 @@ A YOLO11n detector looks through the robot's Wi-Fi camera, a PC dashboard turns 
 ESP32-S3 car with a 4-servo arm does the picking. The detector is trained and evaluated in this repository, and also runs in a browser and on
 an Android phone. Litter in general is the longer-term goal.
 
-**Try it:** [paper-ball detector in your browser](https://m-hasaam.github.io/Embedded-AI-Paperball-Collector/paperball-test/) ·
+**Try it:** [project site](https://m-hasaam.github.io/Embedded-AI-Paperball-Collector/) · [paper-ball detector in your browser](https://m-hasaam.github.io/Embedded-AI-Paperball-Collector/paperball-test/) ·
 [demo video](https://m-hasaam.github.io/Embedded-AI-Paperball-Collector/demo/) ·
 [obstacle finder](https://m-hasaam.github.io/Embedded-AI-Paperball-Collector/paperball-test/arena.html)
 

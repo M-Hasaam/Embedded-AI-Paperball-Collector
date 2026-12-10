@@ -1,4 +1,4 @@
-# Publishes only the web demo (Web_Demo) and the demo video page (Demo_Page) to GitHub Pages, and only when they change.
+# Publishes the landing page (Landing_Page, at the site root), the web demo (Web_Demo) and the demo video page (Demo_Page) to GitHub Pages, and only when they change.
 # The site stays at https://m-hasaam.github.io/Embedded-AI-Paperball-Collector/paperball-test/ and the demo video at .../demo/
 name: Deploy web demo
 
@@ -8,6 +8,8 @@ on:
     paths:
       - "Web_Demo/**"
       - "Demo_Page/**"
+      - "Landing_Page/**"
+      - "docs/images/demo.gif"
       - "docs/videos/final/**"
       - "Dashboard/helpers/arena.py"
       - "Dashboard/helpers/arena_obstacles.py"
@@ -35,6 +37,8 @@ jobs:
       - name: Stage the site
         run: |
           mkdir -p _site
+          # the landing page at the site root, linking the three pages
+          cp -r Landing_Page/. _site/
           cp -r Web_Demo _site/paperball-test
           # the demo video page, at .../demo/
           mkdir -p _site/demo

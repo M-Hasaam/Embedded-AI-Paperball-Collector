@@ -1,48 +1,116 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Paperball Collector demo | Muhammad Hasaam</title>
 <meta name="description" content="Demo video of the Embedded AI Paperball Collector: a car with an arm that finds paper balls and brings them to the goal.">
+<link rel="icon" href="../paperball-test/icon.svg" type="image/svg+xml" sizes="any">
 <meta name="theme-color" content="#09090b">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;900&family=Geist+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<script>
+  try { if ((localStorage.getItem('portfolio-theme') || 'dark') !== 'dark') document.documentElement.classList.remove('dark'); } catch (e) {}
+</script>
 <style>
-  :root { --bg: #09090b; --card: #18181b; --line: #27272a; --text: #fafafa; --muted: #a1a1aa; --accent: #22c55e; }
-  html { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; align-items: center; gap: 18px;
-         padding: 28px 16px 40px; background: var(--bg); color: var(--text);
-         font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  header { text-align: center; max-width: 64ch; }
-  h1 { margin: 0 0 6px; font-size: 1.5rem; font-weight: 700; letter-spacing: -0.01em; }
-  header p { margin: 0; color: var(--muted); line-height: 1.5; }
-  .player { width: min(100%, 980px); background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  /* Colours, fonts and shapes copied from the portfolio (Tailwind zinc / neutral, Geist, 28px cards) */
+  :root {
+    --bg:#ffffff; --fg:#09090b; --muted:#737373; --muted2:#a3a3a3;
+    --card:#ffffff; --line:#e5e5e5; --line2:#d4d4d4; --hover:#f5f5f5; --chip:#fafafa;
+    --btn-bg:#171717; --btn-fg:#ffffff; --btn-line:#262626; --btn-hover:#262626;
+    --head-bg:rgba(255,255,255,.8); --head-line:rgba(0,0,0,.15); --head-shadow:0 10px 30px rgba(0,0,0,.15);
+    --logo-bg:#000; --logo-fg:#fff; --warn:#b36b00; --detect:#0a8f4a;
+  }
+  .dark {
+    --bg:#09090b; --fg:#f4f4f5; --muted:#a1a1aa; --muted2:#71717a;
+    --card:rgba(9,9,11,.45); --line:rgba(39,39,42,.8); --line2:#3f3f46; --hover:#18181b; --chip:#18181b;
+    --btn-bg:#ffffff; --btn-fg:#0a0a0a; --btn-line:rgba(255,255,255,.5); --btn-hover:#f4f4f5;
+    --head-bg:rgba(0,0,0,.7); --head-line:rgba(255,255,255,.4); --head-shadow:0 10px 30px rgba(255,255,255,.15);
+    --logo-bg:#fff; --logo-fg:#000; --warn:#ffb020; --detect:#3ddc84;
+  }
+  * { box-sizing:border-box; }
+  html { scroll-behavior:smooth; }
+  body { margin:0; background:var(--bg); color:var(--fg); font-family:'Geist',-apple-system,system-ui,'Segoe UI',Arial,sans-serif;
+         font-size:16px; line-height:1.5; transition:background-color .3s ease,color .3s ease; -webkit-font-smoothing:antialiased; }
+  ::selection { background:var(--fg); color:var(--bg); }
+  .mono { font-family:'Geist Mono',ui-monospace,Menlo,Consolas,monospace; }
+
+  /* floating capsule header, like the portfolio navbar */
+  header { position:fixed; top:24px; left:50%; transform:translateX(-50%); z-index:50; display:flex; align-items:center; gap:24px;
+           padding:8px 16px 8px 8px; border-radius:9999px; background:var(--head-bg); border:1px solid var(--head-line);
+           backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); box-shadow:var(--head-shadow); transition:all .3s ease; max-width:calc(100vw - 24px); }
+  .logo { width:40px; height:40px; border-radius:50%; background:var(--logo-bg); color:var(--logo-fg); display:flex; align-items:center; justify-content:center;
+          font-family:'Geist Mono',monospace; font-weight:700; font-size:18px; text-decoration:none; flex-shrink:0; transition:transform 1.2s ease; }
+  .logo:hover { transform:rotate(360deg); }
+  header nav { display:flex; align-items:center; gap:4px; }
+  header nav a { font-family:'Geist Mono',monospace; font-weight:700; font-size:12px; letter-spacing:.05em; text-transform:uppercase; text-decoration:none;
+          color:var(--muted); padding:8px 14px; border-radius:9999px; border:1px solid transparent; white-space:nowrap; transition:all .2s ease; }
+  header nav a:hover { color:var(--fg); border-color:var(--head-line); }
+  header nav a.active { background:var(--logo-bg); color:var(--logo-fg); }
+  #themeBtn { appearance:none; border:0; background:transparent; color:var(--muted); width:34px; height:34px; border-radius:50%; cursor:pointer;
+              display:flex; align-items:center; justify-content:center; padding:0; min-height:0; }
+  #themeBtn:hover { color:var(--fg); background:var(--hover); }
+  #themeBtn svg { width:16px; height:16px; stroke:currentColor; fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  @media (max-width:640px) { header nav a.hide-s { display:none; } header { gap:10px; } }
+
+  main { max-width:760px; margin:0 auto; padding:112px 20px calc(112px + env(safe-area-inset-bottom)); }
+  .eyebrow { font-family:'Geist Mono',monospace; font-size:12px; font-weight:700; letter-spacing:.15em; text-transform:uppercase; color:var(--muted); margin:0 0 12px; display:block; }
+  h1 { font-size:clamp(2rem,7vw,3rem); font-weight:900; letter-spacing:-.02em; line-height:1.05; margin:0; }
+  .sub { color:var(--muted); margin:14px 0 20px; max-width:36em; }
+  a { color:var(--fg); text-underline-offset:4px; }
+  .view { position:relative; background:#000; border-radius:28px; overflow:hidden; border:1px solid var(--line); }
+  .view img, .view video { display:block; width:100%; height:auto; }
+  footer { color:var(--muted2); font-size:.8rem; margin-top:28px; line-height:1.6; }
+  /* bottom tab bar: switches between the pages, within reach of a thumb */
+  .tabs { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(12px + env(safe-area-inset-bottom)); z-index:60; display:grid; grid-template-columns:repeat(4,1fr); gap:4px;
+          width:min(440px, calc(100vw - 24px)); padding:6px; border-radius:22px; background:var(--head-bg); border:1px solid var(--head-line);
+          backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); box-shadow:var(--head-shadow); }
+  .tabs a { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; min-height:52px; border-radius:16px; text-decoration:none;
+            color:var(--muted); font-family:'Geist Mono',monospace; font-size:10px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
+  .tabs a[aria-current] { background:var(--logo-bg); color:var(--logo-fg); }
+  .tabs svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  body main { padding-bottom:calc(112px + env(safe-area-inset-bottom)); }          /* nothing ends up under the tabs */
+  .player { width:100%; background:var(--card); border: 1px solid var(--line); border-radius:28px; overflow: hidden; }
   .stage { position: relative; background: #000; display: flex; justify-content: center; }
   video { display: block; width: 100%; max-height: 78vh; background: #000; }
   .badge { position: absolute; top: 12px; right: 12px; padding: 4px 10px; border-radius: 999px; background: rgba(0,0,0,.6);
-           color: var(--text); font-size: .85rem; font-weight: 600; pointer-events: none; opacity: 0; transition: opacity .2s; }
+           color: var(--fg); font-size: .85rem; font-weight: 600; pointer-events: none; opacity: 0; transition: opacity .2s; }
   .badge.on { opacity: 1; }
   .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; }
   .group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .group span { color: var(--muted); font-size: .85rem; margin-right: 2px; }
-  button { font: inherit; font-size: .9rem; color: var(--text); background: transparent; border: 1px solid var(--line);
+  button { font: inherit; font-size: .9rem; color: var(--fg); background: transparent; border: 1px solid var(--line);
            border-radius: 8px; padding: 6px 12px; cursor: pointer; min-width: 46px; }
-  button:hover { background: var(--line); }
-  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #052e16; font-weight: 700; }
-  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .hint { color: var(--muted); font-size: .8rem; text-align: center; }
-  footer { color: var(--muted); font-size: .9rem; text-align: center; }
-  a { color: var(--muted); }
-  a:hover { color: var(--text); }
+  button:hover { background: var(--hover); }
+  button[aria-pressed="true"] { background: var(--detect); border-color: var(--detect); color: #04210f; font-weight: 700; }
+  button:focus-visible { outline: 2px solid var(--detect); outline-offset: 2px; }
+  .hint { color:var(--muted); font-size:.8rem; margin-top:14px; }
+  
+  
+  
   kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font-size: .78rem; }
 </style>
 </head>
 <body>
 <header>
-  <h1>Embedded AI Paperball Collector</h1>
-  <p>The car finds paper balls with its camera, picks them up with its arm and brings them to the goal.</p>
+  <a class="logo" href="https://m-hasaam.github.io/" aria-label="Back to portfolio">&gt;_</a>
+  <nav>
+    <a class="active hide-s" href="https://m-hasaam.github.io/projects">Projects</a>
+    <a href="https://github.com/M-Hasaam/Embedded-AI-Paperball-Collector">GitHub</a>
+  </nav>
+  <button id="themeBtn" aria-label="Toggle theme" title="Toggle theme"></button>
 </header>
-
+<nav class="tabs" aria-label="Pages">
+  <a href="../"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg><span>Home</span></a>
+  <a href="../paperball-test/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l6 2 3 6-2 7-6 3-7-3-3-6 3-7z"/><path d="M6 5l5 6 10 0M11 11l-6 7M11 11l2 10"/></svg><span>Detector</span></a>
+  <a href="../paperball-test/arena.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><rect x="8" y="8" width="8" height="8"/></svg><span>Obstacles</span></a>
+  <a href="./" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/></svg><span>Demo</span></a>
+</nav>
+<main style="max-width:980px">
+  <span class="eyebrow">// DEMO VIDEO</span>
+  <h1>Full Demo</h1>
+  <p class="sub">The car finds paper balls with its camera, picks them up with its arm and brings them to the goal.</p>
 <section class="player" aria-label="Demo video">
   <div class="stage">
     <video id="video" controls playsinline preload="metadata" src="paperball-collector-demo.mp4"></video>
@@ -66,11 +134,24 @@
 </section>
 <div class="hint"><kbd>Space</kbd> play / pause &nbsp; <kbd>J</kbd> / <kbd>L</kbd> &minus;10 / +10 s &nbsp; <kbd>&lt;</kbd> / <kbd>&gt;</kbd> slower / faster &nbsp; <kbd>R</kbd> loop &nbsp; <kbd>F</kbd> full screen</div>
 
-<footer>
-  <a href="https://github.com/M-Hasaam/Embedded-AI-Paperball-Collector">Source on GitHub</a> &middot;
-  <a href="../paperball-test/">Try the paper-ball detector in your browser</a>
-</footer>
+  <footer><a href="https://github.com/M-Hasaam/Embedded-AI-Paperball-Collector">Source on GitHub</a> &middot; <a href="../paperball-test/">Try the paper-ball detector in your browser</a></footer>
+</main>
 
+<script>
+  /* theme toggle: same storage key as the portfolio, so the choice carries over between the two pages once deployed */
+  (function () {
+    var SUN = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path></svg>';
+    var MOON = '<svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>';
+    var btn = document.getElementById('themeBtn');
+    function paint() { btn.innerHTML = document.documentElement.classList.contains('dark') ? SUN : MOON; }
+    paint();
+    btn.addEventListener('click', function () {
+      var dark = document.documentElement.classList.toggle('dark');
+      try { localStorage.setItem('portfolio-theme', dark ? 'dark' : 'light'); } catch (e) { /* private window: fine */ }
+      paint();
+    });
+  })();
+</script>
 <script>
   (function () {
     var video = document.getElementById('video'), badge = document.getElementById('badge');

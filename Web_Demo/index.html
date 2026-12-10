@@ -177,12 +177,12 @@
   ul { margin:10px 0 0 18px; padding:0; color:var(--muted); font-size:.9rem; }
   li { margin:4px 0; }
   footer { color:var(--muted2); font-size:.8rem; margin-top:28px; line-height:1.6; }
-  /* bottom tab bar: switches between the two pages, within reach of a thumb */
-  .tabs { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(12px + env(safe-area-inset-bottom)); z-index:60; display:grid; grid-template-columns:1fr 1fr; gap:4px;
-          width:min(360px, calc(100vw - 24px)); padding:6px; border-radius:22px; background:var(--head-bg); border:1px solid var(--head-line);
+  /* bottom tab bar: switches between the pages, within reach of a thumb */
+  .tabs { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(12px + env(safe-area-inset-bottom)); z-index:60; display:grid; grid-template-columns:repeat(4,1fr); gap:4px;
+          width:min(440px, calc(100vw - 24px)); padding:6px; border-radius:22px; background:var(--head-bg); border:1px solid var(--head-line);
           backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); box-shadow:var(--head-shadow); }
   .tabs a { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; min-height:52px; border-radius:16px; text-decoration:none;
-            color:var(--muted); font-family:'Geist Mono',monospace; font-size:11px; font-weight:700; letter-spacing:.05em; text-transform:uppercase; }
+            color:var(--muted); font-family:'Geist Mono',monospace; font-size:10px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
   .tabs a[aria-current] { background:var(--logo-bg); color:var(--logo-fg); }
   .tabs svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
   body main { padding-bottom:calc(112px + env(safe-area-inset-bottom)); }          /* nothing ends up under the tabs */
@@ -198,9 +198,11 @@
   <button id="themeBtn" aria-label="Toggle theme" title="Toggle theme"></button>
 </header>
 
-<nav class="tabs" aria-label="Detectors">
-  <a href="index.html" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l6 2 3 6-2 7-6 3-7-3-3-6 3-7z"/><path d="M6 5l5 6 10 0M11 11l-6 7M11 11l2 10"/></svg><span>Paper balls</span></a>
+<nav class="tabs" aria-label="Pages">
+  <a href="../"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg><span>Home</span></a>
+  <a href="index.html" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l6 2 3 6-2 7-6 3-7-3-3-6 3-7z"/><path d="M6 5l5 6 10 0M11 11l-6 7M11 11l2 10"/></svg><span>Detector</span></a>
   <a href="arena.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><rect x="8" y="8" width="8" height="8"/></svg><span>Obstacles</span></a>
+  <a href="../demo/"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/></svg><span>Demo</span></a>
 </nav>
 
 <main>
