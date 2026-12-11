@@ -527,7 +527,7 @@
     await starting('Preparing the detector (step 4 of 4)...', 99);
     py.FS.mkdirTree('/app/helpers');
     for (var name of ['arena.py', 'arena_obstacles.py', 'arena_graph.py'])
-      py.FS.writeFile('/app/helpers/' + name, await source(['py/' + name, '../Dashboard/helpers/' + name]));
+      py.FS.writeFile('/app/helpers/' + name, await source(['py/' + name, '../../Dashboard/helpers/' + name]));
     py.FS.writeFile('/app/arena_web.py', await source(['arena_web.py']));
     py.runPython("import sys; sys.path.insert(0, '/app')");
     var web = py.pyimport('arena_web');

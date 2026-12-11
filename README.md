@@ -154,11 +154,11 @@ It is classical computer vision (OpenCV, `Dashboard/helpers/arena.py`, `arena_ob
   <img src="docs/images/arena-obstacle-graph.jpg" alt="From two photos to the graph: the empty floor, the floor with obstacles, the flattened top views compared, and the graph of where the car fits">
 </p>
 
-The picture above is made by the program itself from the demo photos (`Web_Demo/assets/arena-empty.jpg` and `arena-obstacles.jpg`, a 180 x 300 cm area; people were
+The picture above is made by the program itself from the demo photos (`Web_Pages/Web_Demo/assets/arena-empty.jpg` and `arena-obstacles.jpg`, a 180 x 300 cm area; people were
 edited out of the photos). Here it found 3 obstacles and a graph of 83 nodes and 212 edges (71 nodes where the car can turn); 29 places were left out because the car does not fit. Reproduce it with:
 
 ```bash
-python Dashboard/arena_extract.py Web_Demo/assets/arena-obstacles.jpg --empty Web_Demo/assets/arena-empty.jpg
+python Dashboard/arena_extract.py Web_Pages/Web_Demo/assets/arena-obstacles.jpg --empty Web_Pages/Web_Demo/assets/arena-empty.jpg
 ```
 
 You can also try it with your own photos in the browser: the [obstacle finder](https://m-hasaam.github.io/Embedded-AI-Paperball-Collector/paperball-test/arena.html)
@@ -205,7 +205,7 @@ calibration files are explained in `Dashboard/calibration/README.md`.
 
 Open it on a phone (Safari or Chrome), tap *Start camera* and point it at a paper ball, then at things that are not paper balls
 (other balls, socks, bags, white walls). The model runs **inside your browser, on your device**; nothing is uploaded. "Pick photo"
-tests a single picture and the slider shows weaker detections. It lets you switch between v2.1, v2.2 and v2.0. Source: [Web_Demo/](Web_Demo/).
+tests a single picture and the slider shows weaker detections. It lets you switch between v2.1, v2.2 and v2.0. Source: [Web_Pages/Web_Demo/](Web_Pages/Web_Demo/).
 
 ## Paper-ball detector: results
 
@@ -284,7 +284,7 @@ All in `Training/paper_ball_detector/`:
 | Score a model | `python evaluate_on_camera.py --set all` (test1, test2, lowcam_front, agilex_desk) |
 | Put a model in the Android app | `python export_model.py --weights roboflow-paperball.pt --install` |
 | Rebuild data | `fetch_negatives.py`, `fetch_hf_balls.py`, `make_confusion.py`, `import_agilex.py` |
-| Try the model in the browser | replace the `.onnx` in `Web_Demo/` with the new export, push |
+| Try the model in the browser | replace the `.onnx` in `Web_Pages/Web_Demo/` with the new export, push |
 
 ## Repository layout
 
@@ -307,7 +307,10 @@ Dashboard/             the PC program (python Dashboard/dashboard.py)
   tests/               the automatic tests (python -m unittest discover -s Dashboard/tests)
 Training/
   paper_ball_detector/ dataset, trainer, Colab notebook, evaluation, export, results, trained model
-Web_Demo/              the browser test page (published with GitHub Pages)
+Web_Pages/             the pages published with GitHub Pages
+  Landing_Page/        project landing page at the site root
+  Web_Demo/            browser paper-ball detector and obstacle finder (/paperball-test/)
+  Demo_Page/           full demo video page (/demo/)
 docs/
   images/              the labelled robot photo, the gallery, the camera view and the arena figure used in this README
   MeArm-with-MG996R/   robot-arm drawings for the MG996R servos

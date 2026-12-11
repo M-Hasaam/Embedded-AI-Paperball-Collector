@@ -1,4 +1,4 @@
-# Publishes the landing page (Landing_Page, at the site root), the web demo (Web_Demo) and the demo video page (Demo_Page) to GitHub Pages, and only when they change.
+# Publishes the landing page (Web_Pages/Landing_Page, at the site root), the web demo (Web_Pages/Web_Demo) and the demo video page (Web_Pages/Demo_Page) to GitHub Pages, and only when they change.
 # The site stays at https://m-hasaam.github.io/Embedded-AI-Paperball-Collector/paperball-test/ and the demo video at .../demo/
 name: Deploy web demo
 
@@ -6,9 +6,7 @@ on:
   push:
     branches: [master]
     paths:
-      - "Web_Demo/**"
-      - "Demo_Page/**"
-      - "Landing_Page/**"
+      - "Web_Pages/**"
       - "docs/images/demo.gif"
       - "docs/videos/final/**"
       - "Dashboard/helpers/arena.py"
@@ -38,11 +36,11 @@ jobs:
         run: |
           mkdir -p _site
           # the landing page at the site root, linking the three pages
-          cp -r Landing_Page/. _site/
-          cp -r Web_Demo _site/paperball-test
+          cp -r Web_Pages/Landing_Page/. _site/
+          cp -r Web_Pages/Web_Demo _site/paperball-test
           # the demo video page, at .../demo/
           mkdir -p _site/demo
-          cp Demo_Page/index.html docs/videos/final/paperball-collector-demo.mp4 _site/demo/
+          cp Web_Pages/Demo_Page/index.html docs/videos/final/paperball-collector-demo.mp4 _site/demo/
           # the arena page runs the dashboard's own detector in the browser
           mkdir -p _site/paperball-test/py
           cp Dashboard/helpers/arena.py Dashboard/helpers/arena_obstacles.py Dashboard/helpers/arena_graph.py _site/paperball-test/py/

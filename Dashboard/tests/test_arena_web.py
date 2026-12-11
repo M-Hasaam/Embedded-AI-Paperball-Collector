@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Web_Demo"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Web_Pages" / "Web_Demo"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import arena_web  # noqa: E402

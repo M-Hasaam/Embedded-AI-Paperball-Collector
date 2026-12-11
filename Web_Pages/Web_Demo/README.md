@@ -16,7 +16,7 @@ Two photos (the empty floor, then with obstacles, all 4 tape corners in view) gi
 red rectangle on each obstacle. It runs the dashboard's own `helpers/arena.py` and `helpers/arena_obstacles.py` in the browser
 with Pyodide (loaded from a CDN); `arena_web.py` is the glue. No picture leaves the device. The Pages workflow copies the two
 modules to `py/`. To try it from a checkout, serve the repository root (`python -m http.server`) and open
-`/Web_Demo/arena.html`.
+`/Web_Pages/Web_Demo/arena.html`.
 
 The photos come from the page's own camera or from files. **Try with demo photos** uses `assets/arena-empty.jpg` and
 `assets/arena-obstacles.jpg` (180 x 300 cm; photos of the lab with the people edited out using Gemini).
