@@ -11,8 +11,8 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-OLD = HERE.parent / "gripper-reduction" / "stl"
-sys.path.insert(0, str(HERE.parent / "gripper-gears"))
+OLD = HERE.parent / "original" / "stl"
+sys.path.insert(0, str(HERE.parent / "gears"))
 
 import gears  # noqa: E402  (for OpenSCAD: gears.render)
 

@@ -35,7 +35,7 @@ Use **acrylic**, or 3D print. The teeth are small (about 2 mm thick), so avoid t
 | 3D print | `pinion.stl` (one piece), `jaw_gear.stl` | flat as exported, slot tab down, no supports, 100 % infill, 0.15-0.2 mm layers |
 
 **Screw holes and laser cut width:** the jaw gear's holes are drawn at **2.65 mm** (the pivot screw grips) and **2.99 mm**
-(the other screw passes through), the sizes in `docs/MeArm-with-MG996R/MeArm-MG996R-parts-12-and-4.dxf`, where the screws
+(the other screw passes through), the sizes in `docs/MeArm/MG996R/MeArm-MG996R-parts-12-and-4.dxf`, where the screws
 fitted. If that file was cut **as drawn** by the same cutter, cut these files as they are and do **not** add `--kerf`: it would
 make the holes tighter than the ones that worked. The teeth then have a little more play (about the cut width), which is
 usually harmless; to take it out of the teeth only, rebuild with `python gears.py --backlash 0.05`. Use `--kerf` only if

@@ -80,7 +80,7 @@ turns until the ball is on it and drives until the ball reaches the grab distanc
 ## Arm upgrade: MG996R servos
 
 The arm started as a MeArm built for small MG90-size servos. Its joints are now driven by **MG996R** servos, which are much stronger but
-bigger, so the laser-cut plates were redrawn for them (`docs/MeArm-with-MG996R/`):
+bigger, so the laser-cut plates were redrawn for them (`docs/MeArm/MG996R/`):
 
 | | MG90 (before) | MG996R (after) |
 |---|---|---|
@@ -95,19 +95,19 @@ washers. The screw spacing (49.5 x 10 mm) is taken from the datasheet, so check 
 `MeArm-MG996R-parts-12-and-4.dxf` (only the changed plates), datasheets in `docs/servos/`.
 
 <p align="center">
-  <img src="docs/MeArm-with-MG996R/MeArm-MG996R-before-after.png" alt="MeArm side plates 12 and 4 and part 8, redrawn for MG996R servos: before (MG90) and after">
+  <img src="docs/MeArm/MG996R/MeArm-MG996R-before-after.png" alt="MeArm side plates 12 and 4 and part 8, redrawn for MG996R servos: before (MG90) and after">
 </p>
 
-The [full drawing](docs/MeArm-with-MG996R/MeArmV1.0-MG996R-preview.png) also has the servo datasheet sizes and the measured checks.
+The [full drawing](docs/MeArm/MG996R/MeArmV1.0-MG996R-preview.png) also has the servo datasheet sizes and the measured checks.
 
 ## Gripper upgrade: longer jaws, higher ratio
 
 The first gripper had **short jaws and a low gear ratio**: the claws reached only 37 mm from their pivots, so a 6 to 8 cm paper ball was just
 pushed away, and the servo moved the jaws through a small angle with little force. Two changes fixed that. Both were designed and checked in
-Blender (`docs/gripper-gears/`, `docs/gripper-jaws/`):
+Blender (`docs/gripper/gears/`, `docs/gripper/jaws/`):
 
 <p align="center">
-  <img src="docs/gripper-jaws/gripper_upgrade.gif" alt="Animation: the original gripper cannot reach a 6 cm ball, the upgraded gripper holds it">
+  <img src="docs/gripper/jaws/gripper_upgrade.gif" alt="Animation: the original gripper cannot reach a 6 cm ball, the upgraded gripper holds it">
 </p>
 
 In the animation the original jaws only reach the near edge of the ball and push it away as they close (the ball is put back before the loop restarts); the new jaws reach round it and hold it.
@@ -127,13 +127,13 @@ In the animation the original jaws only reach the near edge of the ball and push
 | Close to (servo angle) | 154 | 140 | 128 | 118 | 110 |
 
 Closing further than the ball allows would stall and damage the servo, so close slowly (about 100 degrees per second); the firmware's overload guard backs off
-if the jaws stop. Parts are laser-cut or 3D-printed from `docs/gripper-jaws/files/` and `docs/gripper-gears/files/`. The fit tests, load figures and fitting steps
-are in [docs/gripper-jaws](docs/gripper-jaws/README.md) and [docs/gripper-gears](docs/gripper-gears/README.md). The grip figures come from the
+if the jaws stop. Parts are laser-cut or 3D-printed from `docs/gripper/jaws/files/` and `docs/gripper/gears/files/`. The fit tests, load figures and fitting steps
+are in [docs/gripper/jaws](docs/gripper/jaws/README.md) and [docs/gripper/gears](docs/gripper/gears/README.md). The grip figures come from the
 Blender model (rigid balls, a level gripper), so real paper balls on the car are the final test. Open
-`docs/gripper-jaws/gripper_jaws_4to8cm.blend` to drag the jaws open and closed on 4, 6 and 8 cm balls yourself.
+`docs/gripper/jaws/gripper_jaws_4to8cm.blend` to drag the jaws open and closed on 4, 6 and 8 cm balls yourself.
 
 <p align="center">
-  <img src="docs/gripper-jaws/sizes_4to8cm.png" alt="The 4 to 8 cm jaws (top) and the original jaws (bottom) on 4, 6 and 8 cm balls">
+  <img src="docs/gripper/jaws/sizes_4to8cm.png" alt="The 4 to 8 cm jaws (top) and the original jaws (bottom) on 4, 6 and 8 cm balls">
 </p>
 
 ## Obstacle detection and the arena graph
@@ -313,9 +313,9 @@ Web_Pages/             the pages published with GitHub Pages
   Demo_Page/           full demo video page (/demo/)
 docs/
   images/              the labelled robot photo, the gallery, the camera view and the arena figure used in this README
-  MeArm-with-MG996R/   robot-arm drawings for the MG996R servos
-  gripper-gears/       the 2.5:1 gripper gears (Blender model, cutting and printing files)
-  gripper-jaws/        the longer 4 to 8 cm jaws, the before/after animation, Blender models
+  MeArm/               the robot arm: original drawing, MG996R plates, full sheet with the new claw
+  gripper/             the gripper upgrade: jaws/ (4 to 8 cm jaws, animation, Blender model), gears/ (2.5:1 gears),
+                       original/ (the old gripper model), cut-sheet/ (one laser file), other-jaws-unused/
   servos/              MG90 and MG996R datasheets
   superpowers/         design notes and plans for each feature
 ```

@@ -24,12 +24,14 @@ in the model still leaves every round size held, only just for 4 cm).
 
 In the flat model every round size is held. Of 45 lumpy balls, 39 cannot slip out; the 6 that can are 6.8 to 8 cm.
 
-## The two earlier pairs, for balls of one size (about 6 to 8 cm)
+## The two earlier pairs (57 mm and 69 mm), no longer used
+
+Their files and Blender models were moved to [`../other-jaws-unused/`](../other-jaws-unused/). The 4 to 8 cm pair above is the one on the robot.
 
 Jaws that reach further than the old ones, for a paper ball grabbed 2 cm above the floor. Each pair replaces `part_27` and
-`part_28` and keeps their gear ends and screw holes. Use them **with the 2.5:1 gears** (`../gripper-gears`).
+`part_28` and keeps their gear ends and screw holes. Use them **with the 2.5:1 gears** (`../gears`).
 
-![The original gripper, the 57 mm jaws and the 69 mm jaws](before_after.png)
+![The original gripper, the 57 mm jaws and the 69 mm jaws](../other-jaws-unused/before_after.png)
 
 | | Original | 57 mm | 69 mm (recommended) |
 |---|---|---|---|
@@ -46,11 +48,10 @@ car to stop more exactly. Choose them if the length is a real problem and your b
 
 | File | For |
 |---|---|
-| `files/jaw_69mm_27.dxf`, `files/jaw_69mm_28.dxf` | laser cutting the long pair, 3 mm (choose millimetres on import) |
-| `files/jaw_57mm_27.dxf`, `files/jaw_57mm_28.dxf` | laser cutting the middle pair |
+| `files/jaw_4to8cm_27.dxf`, `files/jaw_4to8cm_28.dxf` | laser cutting the 4 to 8 cm pair, 3 mm (choose millimetres on import) |
 | `files/*.stl` | 3D printing, flat, 100 % infill |
-| `gripper_jaws_69mm.blend`, `gripper_jaws_57mm.blend` | the gripper with each pair closing on a lumpy ball |
-| `gripper_jaws_compare.blend` | the original, 57 mm and 69 mm jaws side by side, all on the new gears |
+| `gripper_jaws_4to8cm.blend` | the gripper with the 4 to 8 cm jaws closing on 4, 6 and 8 cm balls |
+| `../other-jaws-unused/` | the 57 mm and 69 mm pairs (DXF, STL, Blender models) and their before/after picture |
 
 ## Moving them in Blender
 
@@ -72,7 +73,7 @@ In the files with several grippers press **Home** with the mouse over the 3D vie
 each gripper stops at its own ball, and only the first two settings exist.
 
 **Closed and touching (57 and 69 mm pairs).** As designed, the new tips stay 16 mm (69 mm jaws) or 19 mm (57 mm jaws) apart at servo 180. To make
-them meet on the real gripper, seat the big gear one tooth toward closed (see `../gripper-gears`). Then they touch at servo
+them meet on the real gripper, seat the big gear one tooth toward closed (see `../gears`). Then they touch at servo
 **162** (69 mm) or **168** (57 mm): never command more than that, and the grab angle moves from 140 to about **104**.
 
 **Laser:** the screw holes are the sizes of the old jaws. If your earlier parts were cut as drawn and their screws fitted,

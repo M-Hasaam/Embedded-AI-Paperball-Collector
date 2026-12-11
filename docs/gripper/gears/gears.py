@@ -33,7 +33,7 @@ POCKET_BOSS, POCKET_TIP, HORN_END = 3.85, 2.4, 19.0     # the upper layer's pock
 HORN_PLAY = 0.3                 # the horn is this much smaller than its pocket
 
 # the jaw gear, in its own frame with the pivot at (0, 0) and the jaw closed. Hole radii as in the owner's MG996R parts
-# (docs/MeArm-with-MG996R/MeArm-MG996R-parts-12-and-4.dxf), where the screws fitted: 2.65 across to grip the screw at
+# (docs/MeArm/MG996R/MeArm-MG996R-parts-12-and-4.dxf), where the screws fitted: 2.65 across to grip the screw at
 # the pivot, 2.99 to let it pass at the second hole (where part_26 has them, 9 mm apart)
 PIVOT_HOLE, SECOND_HOLE, SECOND_AT = 2.65 / 2, 2.99 / 2, 9.0
 # the teeth that meet the servo gear, with spare ones for adjusting: two at the open side, one at the closed side

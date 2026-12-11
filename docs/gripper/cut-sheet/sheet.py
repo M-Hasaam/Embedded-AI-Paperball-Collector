@@ -9,7 +9,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DOCS = HERE.parent
 OUT = HERE / "gripper_cut_sheet.dxf"
-JAWS, GEARS = DOCS / "gripper-jaws" / "files", DOCS / "gripper-gears" / "files"
+JAWS, GEARS = DOCS / "jaws" / "files", DOCS / "gears" / "files"
 # Each part: its file, how far it is turned (degrees, anticlockwise), and where the lower left of the turned part goes.
 # The places were found by trying many orders and angles; test_sheet.py checks that the parts stay 2 mm apart.
 PLACES = ((JAWS / "jaw_4to8cm_27.dxf", 355, 0.0, 25.8),
