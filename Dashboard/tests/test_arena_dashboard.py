@@ -570,7 +570,6 @@ class RunTest(ArenaTest):
         self.assertEqual(inside, [True, True, True], story)
         self.assertIn("arena  : driving to the search point", log)
 
-    @unittest.expectedFailure       # KNOWN: a ball about 50 cm beside the goal node is left (the way to it leads into the goal circle)
     def test_a_ball_beside_the_goal_is_collected_too(self):
         finished, status, inside, faults, log, story = self.run_collect([(40.0, 250.0)])
         self.assertEqual(inside, [True], story)
