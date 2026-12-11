@@ -25,7 +25,7 @@ an Android phone. Litter in general is the longer-term goal.
 
 <p align="center">
   <a href="https://m-hasaam.github.io/Embedded-AI-Paperball-Collector/demo/"><b>&#9654; Watch the full demo video in high resolution (7 min)</b></a><br>
-  <sub>or open the <a href="https://github.com/M-Hasaam/Embedded-AI-Paperball-Collector/blob/master/docs/videos/final/paperball-collector-demo.mp4">video file on GitHub</a> (720 x 1280, 36 MB)</sub>
+  <sub>or open the <a href="https://github.com/M-Hasaam/Embedded-AI-Paperball-Collector/blob/master/docs/videos/final/paperball-collector-demo.mp4">video file on GitHub</a> (720 x 1280, 28 MB)</sub>
 </p>
 
 ## Contents
