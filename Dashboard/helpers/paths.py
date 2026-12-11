@@ -21,7 +21,7 @@ SIMULATION = "--sim" in sys.argv
 DATA_DIR = DASHBOARD_DIR / "data" / "sim" if SIMULATION else DASHBOARD_DIR / "data"
 MOVES_DIR = DASHBOARD_DIR / "moves"
 CALIBRATION_DIR = DASHBOARD_DIR / "calibration"
-MODEL_PATH = REPO_DIR / "Training" / "paper_ball_detector" / "roboflow-paperball.onnx"
+MODEL_PATH = REPO_DIR / "Training" / "paper_ball_detector" / "roboflow-paperball-v2.2.onnx"
 
 
 _sim_arena = None

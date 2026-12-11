@@ -1,0 +1,18 @@
+recording_1 seeds: train=76, valid=5, test=6 (total=87)
+Excluded per session (+/-5 frame numbers around each recording_1 seed):
+  rec_20261124_234803: total=512, seeds=8, excluded=73, remaining=439
+  rec_20261125_002500: total=677, seeds=8, excluded=83, remaining=594
+  rec_20261127_180356: total=411, seeds=7, excluded=72, remaining=339
+  rec_20261127_190811: total=211, seeds=8, excluded=83, remaining=128
+  rec_20261127_191035: total=255, seeds=7, excluded=62, remaining=193
+  rec_20261127_204557: total=488, seeds=7, excluded=72, remaining=416
+  rec_20261127_204850: total=513, seeds=7, excluded=72, remaining=441
+  rec_20261127_232349: total=357, seeds=8, excluded=83, remaining=274
+  rec_20261201_020146: total=730, seeds=3, excluded=24, remaining=706
+  rec_20261201_020548: total=341, seeds=1, excluded=11, remaining=330
+  rec_20261201_023857: total=952, seeds=7, excluded=60, remaining=892
+  rec_20261201_032553: total=1368, seeds=5, excluded=38, remaining=1330
+  rec_20261201_033413: total=1331, seeds=5, excluded=44, remaining=1287
+  rec_20261202_022130: total=1300, seeds=6, excluded=66, remaining=1234
+Total across 46 rec_* folders: total=40401, excluded=843, remaining=39558
+Other dataset folders (agilex_desk, lowcam_front, confusion, normal, negative, test1, test2): 0 ESP32-CAM recording frames.

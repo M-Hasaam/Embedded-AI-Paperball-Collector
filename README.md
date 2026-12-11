@@ -215,11 +215,26 @@ calibration files are explained in `Dashboard/calibration/README.md`.
 
 Open it on a phone (Safari or Chrome), tap *Start camera* and point it at a paper ball, then at things that are not paper balls
 (other balls, socks, bags, white walls). The model runs **inside your browser, on your device**; nothing is uploaded. "Pick photo"
-tests a single picture and the slider shows weaker detections. It lets you switch between v2.1, v2.2 and v2.0. Source: [Web_Pages/Web_Demo/](Web_Pages/Web_Demo/).
+tests a single picture and the slider shows weaker detections. It lets you switch between v2.2, v2.1 and v2.0. Source: [Web_Pages/Web_Demo/](Web_Pages/Web_Demo/).
 
 ## Paper-ball detector: results
 
-**Current model: v2.1** ([release](https://github.com/M-Hasaam/Embedded-AI-Paperball-Collector/releases/tag/v2.1), `roboflow-paperball.pt` / `.onnx`).
+**Current model: v2.2** ([release](https://github.com/M-Hasaam/Embedded-AI-Paperball-Collector/releases/tag/v2.2), `roboflow-paperball-v2.2.pt` / `.onnx`), used by the dashboard at confidence 0.5.
+
+**Test on the car's own camera (400 frames).** The three models were run on 400 frames of the ESP32-CAM recordings (277 hand-checked balls, 186 frames without a ball). The 87 pictures
+v2.2 trained on and every frame within 5 frame numbers of them were left out. v2.2 is best, and its confidence interval does not overlap the others:
+
+| Model | conf | Precision | Recall | F1 (95% interval) | False boxes |
+|---|---|---|---|---|---|
+| **v2.2** | 0.5 | 0.966 | 0.823 | **0.889** (0.854 to 0.916) | 8 |
+| v2.1 | 0.25 | 0.868 | 0.758 | 0.809 (0.769 to 0.845) | 32 |
+| v2.0 | 0.25 | 0.989 | 0.650 | 0.784 (0.739 to 0.824) | 2 |
+
+All three need about 35 ms per frame. Known weaknesses of v2.2: it draws a box on a crumpled blue plastic bag at dark corridor edges (all 8 of its false boxes), and it misses
+most balls held at the top of the picture inside the gripper. The test frames come from the same recording sessions v2.2 trained on, not from a new room. The report, the hand-made truth and the list of left-out frames are in
+`Training/paper_ball_detector/results/v2.2/` (`fair400_*`).
+
+**The v2.1 results below** ([release](https://github.com/M-Hasaam/Embedded-AI-Paperball-Collector/releases/tag/v2.1), `roboflow-paperball.pt` / `.onnx`)
 YOLO11n fine-tuned on 817 training pictures: the cleaned Roboflow set, 271 pictures **without** paper balls, low-angle floor frames, real desk frames
 and 120 synthetic "paper ball pasted onto other-ball backgrounds" pictures (see the dataset below). Early stopping ended training at epoch 64
 (best epoch 34). Scores on pictures the model never trained on:
@@ -260,10 +275,9 @@ Collecting real-camera pictures on several floors, including ones without a pape
 * **v2.0** ([release](https://github.com/M-Hasaam/Embedded-AI-Paperball-Collector/releases/tag/v2.0)): same data without the 120 synthetic pictures (697 training pictures, 80 epochs).
   Tighter boxes on the formal tests (test2 mAP50-95 0.855) and 1 false picture out of 48, but it missed every ball in the real-world test, so it is **superseded by v2.1**
   (`results/v2.0/`). Selectable in the browser test page.
-* **v2.2** (`roboflow-paperball-v2.2.pt` / `.onnx`, not the current model): v2.1's data plus 87 hand-checked pictures from the car's own camera
+* **v2.2** (`roboflow-paperball-v2.2.pt` / `.onnx`, now the current model, see above): v2.1's data plus 87 hand-checked pictures from the car's own camera
   (`dataset/*/recording_1`, one marble floor). Better than v2.1 on valid, test1, test2 and lowcam_front, worse on agilex_desk
-  (an extra box on a white object) and on test2 recall; `results/v2.2/`. Selectable in the browser test page only, until it is tested on the
-  floor of the demo.
+  (an extra box on a white object) and on test2 recall; `results/v2.2/`. It is the model the dashboard uses, because it won the test on the car's own camera below.
 * **v1.0** ([release](https://github.com/M-Hasaam/Embedded-AI-Paperball-Collector/releases/tag/v1.0)): the Roboflow set only (248 train / 30 valid),
   mAP50 0.995 valid / 0.939 test1 / 0.915 test2 on the original, uncorrected test sets (`results/v1/`). It boxed other white or bright surfaces.
 

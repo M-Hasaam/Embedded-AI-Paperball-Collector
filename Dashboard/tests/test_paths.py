@@ -16,7 +16,7 @@ class PathsTest(unittest.TestCase):
         self.assertEqual(paths.DASHBOARD_DIR, DASHBOARD)
         self.assertEqual(paths.DATA_DIR, DASHBOARD / "data")             # everything the program writes
         self.assertEqual(paths.MOVES_DIR, DASHBOARD / "moves")           # the recorded moves
-        self.assertEqual(paths.MODEL_PATH, DASHBOARD.parent / "Training" / "paper_ball_detector" / "roboflow-paperball.onnx")
+        self.assertEqual(paths.MODEL_PATH, DASHBOARD.parent / "Training" / "paper_ball_detector" / "roboflow-paperball-v2.2.onnx")
 
     def test_data_file_makes_the_folder_and_returns_a_path_inside_it(self):
         with tempfile.TemporaryDirectory() as tmp:

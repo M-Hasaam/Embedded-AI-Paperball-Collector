@@ -12,7 +12,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from helpers.paths import MODEL_PATH       # Training/paper_ball_detector/roboflow-paperball.onnx
+from helpers.paths import MODEL_PATH       # Training/paper_ball_detector/roboflow-paperball-v2.2.onnx
 
 MODEL_SIZE = 640
 IOU = 0.45                  # boxes overlapping more than this are one ball

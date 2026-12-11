@@ -120,15 +120,16 @@ class RealModelTest(unittest.TestCase):
         return best
 
     def test_the_boxes_land_on_the_hand_drawn_ball(self):
-        # Measured on these 8 pictures: at 0.25 it finds the ball in 7, with overlaps from 0.53 to 0.92. This checks that the
-        # picture handling and the mapping of the boxes back to the picture are right.
+        # Measured on these 8 pictures with v2.2: at 0.25 it finds the ball in 5, with overlaps from 0.78 to 0.93 (v2.1 found 7; v2.2
+        # is weaker on these older test2 pictures but better on the car's own recordings). This checks that the picture handling and
+        # the mapping of the boxes back to the picture are right, so it only asks for 4 and for good overlaps.
         best = self.results(0.25)
         found = [b for b in best if b > 0]
-        self.assertGreaterEqual(len(found), 6, f"found the ball in {len(found)} of {len(best)} pictures")
+        self.assertGreaterEqual(len(found), 4, f"found the ball in {len(found)} of {len(best)} pictures")
         self.assertGreaterEqual(sum(1 for b in found if b >= 0.5), len(found) - 1, f"overlaps {found}")
 
     def test_the_default_confidence_finds_about_two_thirds_on_this_camera(self):
-        # A recorded fact, not a hope: at 0.5 the ESP32-CAM pictures give 5 of 8 (the model is less sure on harder pictures),
+        # A recorded fact, not a hope: at 0.5 these ESP32-CAM pictures give 4 of 8 with v2.2 (5 with v2.1) (the model is less sure on harder pictures),
         # which is why the dashboard has a confidence slider that goes down to 0.25.
         found = [b for b in self.results(0.5) if b >= 0.3]
         self.assertGreaterEqual(len(found), 4, f"found the ball in {len(found)} of 8 pictures")

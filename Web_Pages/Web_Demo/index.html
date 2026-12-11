@@ -52,7 +52,7 @@
     try {                                                     // start the model that will be needed right now
       var wanted = new URLSearchParams(location.search).get('model'), saved = null;
       try { saved = localStorage.getItem('paperballModel'); } catch (e) { /* ignore */ }
-      var id = FILES[wanted] ? wanted : (wanted ? null : (FILES[saved] ? saved : 'v2.1'));
+      var id = FILES[wanted] ? wanted : (wanted ? null : (FILES[saved] ? saved : 'v2.2'));
       if (id) window.paperballModel(FILES[id]).catch(function () { /* the page reports the error when it asks for the model */ });
     } catch (e) { /* ignore */ }
   })();
@@ -342,12 +342,12 @@
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const MODELS = [
+  { id: 'v2.2', file: 'models/paperball-v2.2.onnx', bytes: 5404971,
+    note: 'Best on the car\'s own camera: v2.1 data plus 87 hand-checked pictures from it. On 400 real frames it scored F1 0.89 (v2.1 0.81, v2.0 0.78). It can draw a box on a crumpled blue bag.' },
   { id: 'v2.1', file: 'models/paperball-v2.1.onnx', bytes: 5408186,
     note: 'Trained with extra synthetic "paper ball next to other balls" pictures. Copes better with floors it has not seen.' },
   { id: 'v2.0', file: 'models/paperball-v2.0.onnx', bytes: 5408186,
     note: 'First v2 release. Very few false boxes on plain floors, but it can miss balls on floors it has not seen.' },
-  { id: 'v2.2', file: 'models/paperball-v2.2.onnx', bytes: 5404971,
-    note: 'v2.1 data plus 87 hand-checked pictures from the car\'s own camera (a marble floor). Newer and still being tested: it may draw boxes on white objects.' },
 ];
 const custom = params.get('model');                       // ?model=v2.0, or ?model=<url of another .onnx>
 if (custom && !MODELS.some(m => m.id === custom) && custom.includes('.onnx')) MODELS.push({ id: 'custom', file: custom, note: 'Model from the address (?model=).' });
