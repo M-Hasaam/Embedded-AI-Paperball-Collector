@@ -221,7 +221,7 @@ tests a single picture and the slider shows weaker detections. It lets you switc
 
 **Current model: v2.2** ([release](https://github.com/M-Hasaam/Embedded-AI-Paperball-Collector/releases/tag/v2.2), `roboflow-paperball-v2.2.pt` / `.onnx`), used by the dashboard at confidence 0.5.
 
-**Test on the car's own camera (400 frames).** The three models were run on 400 frames of the ESP32-CAM recordings (277 hand-checked balls, 186 frames without a ball). The 87 pictures
+**Test on the car's own camera (400 frames).** The three models were run on 400 frames of the ESP32-CAM recordings (277 balls, 186 frames without a ball; the balls were marked by looking at each frame, and no second person has checked them yet, so a few may be wrong). The 87 pictures
 v2.2 trained on and every frame within 5 frame numbers of them were left out. v2.2 is best, and its confidence interval does not overlap the others:
 
 | Model | conf | Precision | Recall | F1 (95% interval) | False boxes |
@@ -231,7 +231,7 @@ v2.2 trained on and every frame within 5 frame numbers of them were left out. v2
 | v2.0 | 0.25 | 0.989 | 0.650 | 0.784 (0.739 to 0.824) | 2 |
 
 All three need about 35 ms per frame. Known weaknesses of v2.2: it draws a box on a crumpled blue plastic bag at dark corridor edges (all 8 of its false boxes), and it misses
-most balls held at the top of the picture inside the gripper. The test frames come from the same recording sessions v2.2 trained on, not from a new room. The report, the hand-made truth and the list of left-out frames are in
+most balls held at the top of the picture inside the gripper. The test frames come from the same recording sessions v2.2 trained on, not from a new room. The report, the truth list (made by looking at the frames) and the list of left-out frames are in
 `Training/paper_ball_detector/results/v2.2/` (`fair400_*`).
 
 **The v2.1 results below** ([release](https://github.com/M-Hasaam/Embedded-AI-Paperball-Collector/releases/tag/v2.1), `roboflow-paperball.pt` / `.onnx`)
