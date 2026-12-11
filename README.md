@@ -79,6 +79,15 @@ turns until the ball is on it and drives until the ball reaches the grab distanc
 
 ## Arm upgrade: MG996R servos
 
+> **Download the laser-cut arm:** the finished **MeArm V2.0 for MG996R** (3 mm acrylic, one 300 x 200 mm sheet, cut files, STL gripper parts and build notes) is on the
+> [**MeArm V2.0 release page**](https://github.com/M-Hasaam/Embedded-AI-Paperball-Collector/releases/tag/mearm-v2.0-mg996r). It is based on the MeArm by Phenoptix (MeArm.io) and shared under CC BY-SA 4.0.
+
+<p align="center">
+  <a href="https://github.com/M-Hasaam/Embedded-AI-Paperball-Collector/releases/tag/mearm-v2.0-mg996r">
+    <img src="docs/MeArm/V2.0-Upgraded/MeArmV2.0-numbered.png" alt="The MeArm V2.0 laser-cut sheet for MG996R servos, with part numbers" width="760">
+  </a>
+</p>
+
 The arm started as a MeArm built for small MG90-size servos. Its joints are now driven by **MG996R** servos, which are much stronger but
 bigger, so the laser-cut plates were redrawn for them (`docs/MeArm/V2.0-Upgraded/MG996R/`):
 
