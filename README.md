@@ -100,6 +100,8 @@ washers. The screw spacing (49.5 x 10 mm) is taken from the datasheet, so check 
 
 The [full drawing](docs/MeArm/MG996R/MeArmV1.0-MG996R-preview.png) also has the servo datasheet sizes and the measured checks.
 
+**One file to cut:** [`docs/MeArm/MG996R-new-claw/`](docs/MeArm/README.md) has the whole MeArm sheet with these MG996R plates **and** the new gripper gears, with both the small and the long 4 to 8 cm jaws, and the part numbers on their own engrave-only layer so they are no longer cut into the parts.
+
 ## Gripper upgrade: longer jaws, higher ratio
 
 The first gripper had **short jaws and a low gear ratio**: the claws reached only 37 mm from their pivots, so a 6 to 8 cm paper ball was just
