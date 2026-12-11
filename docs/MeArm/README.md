@@ -2,33 +2,28 @@
 
 ```
 MeArm/
-  original/            the original MeArm V1.0 drawing and its build guide (PDF)
-  MG996R/              plates redrawn for MG996R servos (parts 12, 4 and 8), picture of the change
-  MG996R-new-claw/     the full sheets to cut: MG996R plates + the new 2.5:1 gripper gears, one file per jaw size
-  build_sheet.py       rebuilds those sheets from the files above and ../gripper
+  V1.0-Original/       the original MeArm V1.0 drawing and its build guide (PDF)
+  V2.0-Upgraded/       the full MeArm V2.0 sheet to cut, plus MG996R/ plates and gripper/ (jaws/, gears/, original/, cut-sheet/, other-jaws-unused/)
+  build_sheet.py       rebuilds those sheets from the files above
   test_build_sheet.py  checks of the sheets
 ```
 
-## The sheets to cut: `MG996R-new-claw/`
+## The sheet to cut: `V2.0-Upgraded/`
 
-Each is one 300 x 200 mm sheet (centimetres, like the original), **cuts only**: no part numbers, no text, no guide frame,
-everything on the one layer `CUT`. Choose by the jaws you want:
+One 300 x 200 mm sheet (centimetres, like the original), **cuts only**: no part numbers, no text, no guide frame,
+everything on the one layer `CUT`:
 
-| File | Jaws | Picture with the numbers |
+| File | Contents | Picture with the numbers |
 |---|---|---|
-| `MeArmV1.0-MG996R-newclaw-long-jaws.dxf` | the long 4 to 8 cm jaws (27, 28) | `...-long-jaws-numbered.png` |
-| `MeArmV1.0-MG996R-newclaw-small-jaws.dxf` | the original small jaws (27, 28) | `...-small-jaws-numbered.png` |
+| `MeArmV2.0.dxf` | MG996R plates (4, 8, 12), 2.5:1 gripper gears (26, 29, 30), original small jaws (27, 28) and long 4 to 8 cm jaws (27L, 28L) | `MeArmV2.0-numbered.png` |
 
-Both have the same MG996R plates and the new gripper gears: the **jaw gear** (26) and the two layers of the **servo gear**
-(30 lower, 29 upper, glued together) replace the old gears 26, 29 and 30. The small jaws only just hold a 4 cm ball (see
-[`../gripper/jaws`](../gripper/jaws/README.md)); the long jaws are the ones on the robot. Their shapes come from
-[`../gripper/gears/files`](../gripper/gears/files) and [`../gripper/jaws/files`](../gripper/jaws/files). Read the gears'
-[README](../gripper/gears/README.md) before cutting: use acrylic or print them, the teeth are small.
+The MG996R plates (blue) and the new gripper gears — the **jaw gear** (26) and the two layers of the **servo gear**
+(30 lower, 29 upper, glued together) — replace the old parts, while both the original small jaws (`27`, `28`) and the
+long 4 to 8 cm jaws (`27L`, `28L`, red — the ones used on the robot) are packed onto the same sheet. Their shapes come from
+[`V2.0-Upgraded/gripper/gears/files`](V2.0-Upgraded/gripper/gears/files) and [`V2.0-Upgraded/gripper/jaws/files`](V2.0-Upgraded/gripper/jaws/files). Read the gears'
+[README](V2.0-Upgraded/gripper/gears/README.md) before cutting: use acrylic or print them, the teeth are small.
 
-The two jaw sizes and the three gear pieces did not fit on the original layout, so they are packed into the free gaps of
-the sheet (the long-jaw sheet has no small jaws). A few parts sit where the old gears were; the rest is the original layout.
-
-![The long-jaw sheet with its part numbers](MG996R-new-claw/MeArmV1.0-MG996R-newclaw-long-jaws-numbered.png)
+![The MeArm V2.0 sheet with its part numbers](V2.0-Upgraded/MeArmV2.0-numbered.png)
 
 ## Part numbers
 

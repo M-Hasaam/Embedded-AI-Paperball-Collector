@@ -3,9 +3,9 @@
 Starts from MG996R/MeArmV1.0-MG996R.dxf and
   * takes every part number, the licence text and the 300 x 200 mm guide off the file (the cut files hold cuts only;
     a numbered picture of each sheet is written next to them);
-  * replaces the old gripper gears (parts 26, 29, 30) with the 2.5:1 gears from ../gripper/gears/files;
+  * replaces the old gripper gears (parts 26, 29, 30) with the 2.5:1 gears from V2.0-Upgraded/gripper/gears/files;
   * "small jaws": keeps the original jaws 27 and 28;
-    "long jaws": takes them out and puts the long 4 to 8 cm jaws from ../gripper/jaws/files in their place.
+    "long jaws": takes them out and puts the long 4 to 8 cm jaws from V2.0-Upgraded/gripper/jaws/files in their place.
 
 Run:  python build_sheet.py     (needs ezdxf, shapely, matplotlib, numpy, opencv-python-headless)
 Everything is on one layer, CUT, in centimetres (like the original MeArm file).
@@ -27,9 +27,9 @@ from shapely.prepared import prep
 HERE = Path(__file__).resolve().parent
 DOCS = HERE.parent
 SOURCE = HERE / "MG996R" / "MeArmV1.0-MG996R.dxf"
-OUT_DIR = HERE / "MG996R-new-claw"
-JAWS, GEARS = DOCS / "gripper" / "jaws" / "files", DOCS / "gripper" / "gears" / "files"
-sys.path.insert(0, str(DOCS / "gripper" / "cut-sheet"))
+OUT_DIR = HERE / "V2.0-Upgraded"
+JAWS, GEARS = OUT_DIR / "gripper" / "jaws" / "files", OUT_DIR / "gripper" / "gears" / "files"
+sys.path.insert(0, str(OUT_DIR / "gripper" / "cut-sheet"))
 import sheet as gripper_sheet          # noqa: E402  (reads the outlines of the gripper DXF files)
 
 FRAME = (-23.96322, -20.71493, 6.03678, -0.71493)              # the 300 x 200 mm guide rectangle (cm)
@@ -324,7 +324,7 @@ def preview(dxf_path, png_path, y_range, dpi=170, show_labels=True):
 
 
 def output_names(jaws):
-    return (OUT_DIR / f"MeArmV1.0-MG996R-newclaw-{jaws}-jaws.dxf", OUT_DIR / f"MeArmV1.0-MG996R-newclaw-{jaws}-jaws-numbered.png")
+    return (OUT_DIR / f"MeArmV2.0-{jaws}-jaws.dxf", OUT_DIR / f"MeArmV2.0-{jaws}-jaws-numbered.png")
 
 
 if __name__ == "__main__":
