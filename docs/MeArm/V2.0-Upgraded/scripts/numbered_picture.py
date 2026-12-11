@@ -10,7 +10,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 HERE = Path(__file__).resolve().parent
-FRAME = (-23.96322, -20.71493, 7.932, -0.71493)    # the sheet outline: 320 x 200 mm, it is also in the DXF (layer SHEET_FRAME)
+FRAME = (-23.96322, -20.71493, 6.03678, -0.71493)    # the sheet outline: 300 x 200 mm, it is also in the DXF (layer SHEET_FRAME)
 RIGHT = FRAME[2]
 BLUE, RED, BLACK, GREY = "#2563eb", "#dc2626", "#111111", "#6b7280"
 PLATES = ((-2.2, -20.59, 4.15, -15.86), (-8.69, -20.6, -2.34, -15.13), (-15.37, -12.13, -9.95, -8.47), (-11.33, -9.46, -11.03, -9.16))
@@ -38,7 +38,7 @@ def colour_of(e):
 
 
 def main(out=HERE.parent / "MeArmV2.0-numbered.png", dpi=200):
-    fig = plt.figure(figsize=(16, 16 * (FRAME[3] - FRAME[1] + 1.5 + 1.5) / (RIGHT - FRAME[0] + 1.4)), dpi=dpi)
+    fig = plt.figure(figsize=(16, 16 * (FRAME[3] - FRAME[1] + 1.5 + 2.0) / (RIGHT - FRAME[0] + 1.4)), dpi=dpi)
     ax = fig.add_axes([0, 0, 1, 1])
     for name, lw, fixed in (("sheet", 0.6, None), ("labels", 0.8, GREY)):
         doc = ezdxf.readfile(HERE.parent / "MeArmV2.0.dxf" if name == "sheet" else HERE / "MeArmV2.0-labels.dxf")
@@ -51,10 +51,11 @@ def main(out=HERE.parent / "MeArmV2.0-numbered.png", dpi=200):
     ax.plot([FRAME[0], FRAME[2], FRAME[2], FRAME[0], FRAME[0]], [FRAME[1], FRAME[1], FRAME[3], FRAME[3], FRAME[1]], color="#a1a1aa", lw=0.5)
     for i, (t, c) in enumerate((("blue: plates changed for the MG996R servos (2, 4, 8, 12)", BLUE),
                                 ("red: new gripper parts (new gears + long 4-8 cm jaws)", RED),
-                                ("black: unchanged original parts (plates, small jaws)", BLACK))):
+                                ("black: unchanged original parts (plates, small jaws)", BLACK),
+                                ("cut from 3 mm acrylic, sheet 300 x 200 mm", "#374151"))):
         ax.text(FRAME[0] + 0.3, FRAME[1] - 0.25 - 0.45 * i, t, color=c, fontsize=11, va="top", weight="bold")
     ax.set_xlim(FRAME[0] - 0.7, RIGHT + 0.7)
-    ax.set_ylim(FRAME[1] - 2.2, FRAME[3] + 0.8)
+    ax.set_ylim(FRAME[1] - 2.7, FRAME[3] + 0.8)
     ax.set_aspect("equal")
     ax.axis("off")
     fig.savefig(out, facecolor="white")

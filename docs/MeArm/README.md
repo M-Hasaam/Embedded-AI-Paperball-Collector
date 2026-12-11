@@ -10,8 +10,7 @@ MeArm/
 
 ## The sheet to cut: `V2.0-Upgraded/`
 
-One 300 x 200 mm sheet (centimetres, like the original), **cuts only**: no part numbers, no text, no guide frame,
-everything on the one layer `CUT`:
+One 300 x 200 mm sheet for **3 mm acrylic** (centimetres, like the original; the slots are 3.0 to 3.3 mm wide, so thicker or thinner sheet will not fit together), **cuts only**: no part numbers and no text, with the sheet outline on its own layer `SHEET_FRAME`:
 
 | File | Contents | Picture with the numbers |
 |---|---|---|
@@ -22,6 +21,9 @@ The MG996R plates (blue) and the new gripper gears — the **jaw gear** (26) and
 long 4 to 8 cm jaws (`27L`, `28L`, red — the ones used on the robot) are packed onto the same sheet. Their shapes come from
 [`V2.0-Upgraded/gripper/gears/files`](V2.0-Upgraded/gripper/gears/files) and [`V2.0-Upgraded/gripper/jaws/files`](V2.0-Upgraded/gripper/jaws/files). Read the gears'
 [README](V2.0-Upgraded/gripper/gears/README.md) before cutting: use acrylic or print them, the teeth are small.
+
+Parts 3 and 5 (two of them), the collars for the MG90 servos of the base and the left and right arms, are left out: the MG996R
+plates (2, 4, 12) hold the servos with their own screw holes. Their space is used by the two long jaws, so the sheet stays 300 x 200 mm.
 
 ![The MeArm V2.0 sheet with its part numbers](V2.0-Upgraded/MeArmV2.0-numbered.png)
 
