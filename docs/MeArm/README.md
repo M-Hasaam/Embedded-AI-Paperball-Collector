@@ -44,6 +44,13 @@ arm axis, so plate 2 is now an oblong:
 holds just the base plate and plate 2, to cut on their own; the whole sheet is `V2.0-Upgraded/MeArmV2.0.dxf`. Check the screw
 positions with calipers before cutting.
 
+## Base plate (part 1) holes
+
+The eight 3 mm holes of the original kit (they held its controller board and wiring) are taken out, and four 3 mm holes are added in the
+corners, 8 mm from both edges, for feet or standoffs (`V2.0-Upgraded/MG996R/base_plate_holes.py`). The free area below the plate 2 posts is
+about 95 x 50 mm: room for two of the usual boards (for example an ESP32-S3 dev board and a buck converter), not for an Arduino Uno.
+Boards are not drilled yet; give the exact module and its hole spacing and I will add the holes.
+
 ## Part numbers
 
 In the original file every part number is drawn as an outline on the cut layer, so the laser cuts the digits into each
