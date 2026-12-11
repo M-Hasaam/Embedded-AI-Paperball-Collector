@@ -3,6 +3,7 @@
     python tools/run_tests.py           the quick tests that match what you changed (against the last commit)
     python tools/run_tests.py --quick   every quick test
     python tools/run_tests.py --all     everything, the slow simulation runs too (before pushing; CI runs this)
+    python tools/run_tests.py --all --fail-fast   stop at the first failing file: the running ones are killed, the rest never start
     python tools/run_tests.py --hook    for Claude Code's Stop hook: silent when nothing fails, and does nothing when no file
                                         has changed since it last passed
 
@@ -14,6 +15,8 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -25,6 +28,7 @@ PASSED = LOGS / "hook-passed.txt"       # what the hook last tested with success
 SLOW = ("test_sim_dashboard", "test_sim_end_to_end", "test_sim_obstacle_runs", "test_sim_speed", "test_arena_dashboard",
         "test_search_memory_runs")       # whole simulated runs: minutes
 TIMEOUT_S = 1800
+STOP = threading.Event()                # set by --fail-fast at the first failure
 
 
 def every_test():
@@ -71,15 +75,27 @@ def fingerprint(files):
 
 
 def run(name):
-    """(name, passed, the lines saying what failed)."""
+    """(name, passed, the lines saying what failed). With --fail-fast a file that has not started does not start, and a running one
+    is killed, once any other file has failed."""
+    if STOP.is_set():
+        return name, True, []
     log = LOGS / f"{name}.log"
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     with open(log, "w", encoding="utf-8") as out:
-        try:
-            code = subprocess.run([sys.executable, "-m", "unittest", f"tests.{name}"], cwd=DASHBOARD, stdout=out,
-                                  stderr=subprocess.STDOUT, timeout=TIMEOUT_S, env=env).returncode
-        except subprocess.TimeoutExpired:
-            return name, False, [f"took more than {TIMEOUT_S} s"]
+        process = subprocess.Popen([sys.executable, "-m", "unittest", f"tests.{name}"], cwd=DASHBOARD, stdout=out,
+                                   stderr=subprocess.STDOUT, env=env)
+        started = time.monotonic()
+        while process.poll() is None:
+            if STOP.is_set():
+                process.kill()
+                process.wait()
+                return name, True, []                                    # stopped on purpose, not a failure of its own
+            if time.monotonic() - started > TIMEOUT_S:
+                process.kill()
+                process.wait()
+                return name, False, [f"took more than {TIMEOUT_S} s"]
+            time.sleep(0.5)
+        code = process.returncode
     if code == 0:
         return name, True, []
     lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -88,12 +104,15 @@ def run(name):
 
 
 def main():
+    global TIMEOUT_S
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--all", action="store_true")
     group.add_argument("--quick", action="store_true")
     parser.add_argument("--hook", action="store_true")
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--fail-fast", action="store_true", help="stop at the first failing test file")
+    parser.add_argument("--timeout", type=int, default=TIMEOUT_S, help="seconds one test file may take (default %(default)s)")
     args = parser.parse_args()
 
     if args.hook:
@@ -120,9 +139,20 @@ def main():
             print("no tests to run for what has changed")
         return 0
 
+    TIMEOUT_S = args.timeout
+    names = sorted(names, key=lambda name: name in SLOW)               # the quick files first: a failure shows up in minutes
     LOGS.mkdir(exist_ok=True)
+
+    def run_and_stop(name):
+        result = run(name)
+        if args.fail_fast and not result[1]:
+            STOP.set()
+        return result
+
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        results = list(pool.map(run, names))
+        results = list(pool.map(run_and_stop, names))
+    if STOP.is_set():
+        print("stopped at the first failure (--fail-fast): the files not shown were not all run", file=sys.stderr if args.hook else sys.stdout)
     failed = [(name, why) for name, passed, why in results if not passed]
     if not failed:
         if seen is not None:

@@ -18,7 +18,7 @@ concurrency:
 jobs:
   dashboard:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,7 +34,8 @@ jobs:
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
           Add-Type -AssemblyName System.Windows.Forms
           [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-      - run: python tools/run_tests.py --all
+      # --fail-fast: stop at the first failing file (quick files run first); 20 minutes at most for one file
+      - run: python tools/run_tests.py --all --fail-fast --timeout 1200
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
