@@ -15,7 +15,7 @@ everything on the one layer `CUT`:
 
 | File | Contents | Picture with the numbers |
 |---|---|---|
-| `MeArmV2.0.dxf` | MG996R plates (4, 8, 12), 2.5:1 gripper gears (26, 29, 30), original small jaws (27, 28) and long 4 to 8 cm jaws (27L, 28L) | `MeArmV2.0-numbered.png` |
+| `MeArmV2.0.dxf` | MG996R plates (2, 4, 8, 12), 2.5:1 gripper gears (26, 29, 30), original small jaws (27, 28) and long 4 to 8 cm jaws (27L, 28L) | `MeArmV2.0-numbered.png` |
 
 The MG996R plates (blue) and the new gripper gears — the **jaw gear** (26) and the two layers of the **servo gear**
 (30 lower, 29 upper, glued together) — replace the old parts, while both the original small jaws (`27`, `28`) and the
@@ -27,13 +27,20 @@ long 4 to 8 cm jaws (`27L`, `28L`, red — the ones used on the robot) are packe
 
 ## Plate 2 for an MG996R base servo
 
-Plate 2 (the diamond) is redrawn for an MG996R turning the base: the 23.0 x 12.2 mm MG90
-opening and its two screw holes are replaced by a 41.4 x 20.4 mm opening and four 2.65 mm screw holes (49.5 x 10 mm apart, as
-in plates 12 and 4). The diamond outline is unchanged. Its four corner holes are now exactly 35 mm from the centre on both diagonals (they were 32.4 to 35.3 mm out), and the four matching holes in the base plate (part 1) are moved to the same 35 mm circle, so the two plates line up. The opening lies
-along the diagonal of the diamond (the long servo does not fit along a side), centred on the plate; the servo shaft is
-therefore about 10 mm off the centre. It is already redrawn in `V2.0-Upgraded/MeArmV2.0.dxf`; the numbered picture still
-shows the old MG90 opening on plate 2. `MG996R/MeArm-MG996R-plates-1-and-2.dxf` holds just the two changed plates, the base plate (part 1) with its four moved holes and plate 2 in it, to cut on their own. `MG996R/MeArm-MG996R-plate-2.png` compares before and after, and
-`python MG996R/plate2_mg996r.py` redraws it. Check the screw positions with calipers before cutting.
+The MG996R output shaft is not in the middle of the body but about 9.6 mm from it (measure yours; `SHAFT_OFFSET` in
+`MG996R/plate2_oblong.py`). A diamond plate 2 turned 45 degrees would put the shaft 6.8 mm forward and 6.8 mm sideways off the old
+arm axis, so plate 2 is now an oblong:
+
+- It is cut **lying down**, 80 x 44 mm, nested in the base plate (part 1), with the 41.4 x 20.4 mm opening and four 2.65 mm screw holes
+  (49.5 x 10 mm apart, as in plates 12 and 4) and four post holes.
+- It is then **turned 90 degrees and stood upright** (long side along the long side of the base plate), servo fitted with the shaft
+  end toward the top of the sheet. The shaft is on the centre line of the base plate, the servo body 9.6 mm below it. The whole group (plate 2, its hole and the post holes) is moved 7 mm toward the top of the sheet, as far from the bottom as the base plate allows (8.4 mm of material left above the upper post holes), so the arm axis is 7 mm above where the old MG90 shaft stood (`SHIFT_UP` in the script).
+- The four small holes in the base plate above and below the hole are the post holes for the upright plate (68 x 20 mm apart), so the
+  plate stands on solid base plate material. Part 14 sits on the shaft, centred on the new axis; plate 2 sticks out about 24 mm below it.
+
+`MG996R/MeArm-MG996R-plate-2.png` shows the cut, the plate standing with the servo, and part 14 above. `MG996R/MeArm-MG996R-plates-1-and-2.dxf`
+holds just the base plate and plate 2, to cut on their own; the whole sheet is `V2.0-Upgraded/MeArmV2.0.dxf`. Check the screw
+positions with calipers before cutting.
 
 ## Part numbers
 
